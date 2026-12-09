@@ -1,0 +1,71 @@
+{
+  "$schema": "https://labs.sonicfield.org/cesta/schemas/0.1.0/cesta-project-bundle.schema.json",
+  "schema_version": "0.1.0",
+  "bundle_id": "urn:uuid:019c0000-0000-7000-8000-000000000900",
+  "exported_at": "2026-08-09T19:00:00.000Z",
+  "content_mode": "metadata_only",
+  "omitted_asset_ids": [],
+  "project": {
+    "id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+    "workspace_id": "urn:uuid:019c0000-0000-7000-8000-000000000001",
+    "slug": "rios-y-comunidades",
+    "title": { "en": "Rivers and communities", "es": "Ríos y comunidades" },
+    "status": "active",
+    "default_language": "es",
+    "default_visibility": "project",
+    "default_location_privacy": "blurred",
+    "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+    "revision": 2,
+    "created_at": "2026-08-01T14:00:00.000Z",
+    "updated_at": "2026-08-09T18:00:00.000Z"
+  },
+  "project_template": {
+    "id": "urn:uuid:019c0000-0000-7000-8000-000000000013",
+    "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+    "name": { "en": "Field recording", "es": "Grabación de campo" },
+    "fields": [
+      {
+        "key": "title",
+        "label": { "en": "Title", "es": "Título" },
+        "visible": true,
+        "requirement": "submission",
+        "editable_by": "participant"
+      }
+    ],
+    "allowed_geometry_types": ["Point", "LineString"],
+    "default_location_privacy": "blurred",
+    "publication_requires_consent": true,
+    "publication_requires_rights_holder": true,
+    "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+    "revision": 1,
+    "created_at": "2026-08-09T14:00:00.000Z",
+    "updated_at": "2026-08-09T18:00:00.000Z"
+  },
+  "activities": [
+    {
+      "id": "urn:uuid:019c0000-0000-7000-8000-000000000020",
+      "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+      "title": { "en": "Market walk 01", "es": "Caminata de mercado 01" },
+      "starts_at": "2026-08-09T14:00:00.000Z",
+      "ends_at": "2026-08-09T17:00:00.000Z",
+      "time_zone": "America/Bogota",
+      "place_label": "Jericó, Antioquia",
+      "municipality": "Jericó",
+      "default_tags": ["market", "water", "walk"],
+      "default_visibility": "project",
+      "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+      "revision": 1,
+      "created_at": "2026-08-01T14:00:00.000Z",
+      "updated_at": "2026-08-09T13:00:00.000Z"
+    }
+  ],
+  "items": [],
+  "manifest": [
+    {
+      "path": "metadata/items/item-listening.cesta.json",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 42,
+      "kind": "metadata"
+    }
+  ]
+}

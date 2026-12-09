@@ -1,0 +1,107 @@
+# Private validation is local-first; hosted runs require an explicit dispatch.
+name: CI
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The PostgreSQL integration tests (RLS, migrations, Shared Pool, attachments) run against
+    # this throwaway database and fail instead of skipping when it is missing.
+    services:
+      postgres:
+        image: postgis/postgis:18-3.6
+        env:
+          POSTGRES_USER: cesta_ci
+          POSTGRES_PASSWORD: cesta-ci-only
+          POSTGRES_DB: cesta_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cesta_ci -d cesta_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CESTA_TEST_POSTGRES_URL: postgres://cesta_ci:cesta-ci-only@localhost:5432/cesta_ci
+      CESTA_REQUIRE_POSTGRES_TESTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changes without skipping the required CI status
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: node .github/scripts/ci-scope.mjs "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+      - name: Verify CI routing policy
+        run: node --test .github/tests/*.test.mjs
+      - name: Validate administrative documentation changes
+        if: steps.scope.outputs.scope == 'documentation'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: git diff --check "$BASE_SHA" "$GITHUB_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.scope.outputs.run_checks == 'true'
+        with:
+          version: 10.34.7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.scope.outputs.run_checks == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        if: steps.scope.outputs.run_full == 'true'
+        with:
+          # Keep in step with rust-toolchain.toml.
+          toolchain: 1.100.1
+          components: clippy,rustfmt
+      - name: Identify the native cache toolchain
+        id: rust-version
+        if: steps.scope.outputs.run_full == 'true'
+        run: printf 'version=%s\n' "$(rustc --version | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and native compilation
+        if: steps.scope.outputs.run_full == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            crates/desktop-native/target
+            apps/desktop/src-tauri/target
+          key: cesta-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-version.outputs.version }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: cesta-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-version.outputs.version }}-
+      # JavaScript worker tests also execute FFmpeg; keep their real media
+      # dependencies on the quick route rather than weakening those assertions.
+      - name: Install media test dependencies
+        if: steps.scope.outputs.run_checks == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg mediainfo
+      - name: Install native desktop build dependencies
+        if: steps.scope.outputs.run_full == 'true'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - run: pnpm install --frozen-lockfile
+        if: steps.scope.outputs.run_checks == 'true'
+      - name: Audit all locked dependency scopes
+        if: steps.scope.outputs.run_checks == 'true'
+        run: pnpm audit --audit-level=low
+      - name: Quick non-release JavaScript and TypeScript verification
+        if: steps.scope.outputs.run_checks == 'true' && steps.scope.outputs.run_full != 'true'
+        run: pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm format:check
+      - name: Complete main or sensitive-change qualification
+        if: steps.scope.outputs.run_full == 'true'
+        run: pnpm check

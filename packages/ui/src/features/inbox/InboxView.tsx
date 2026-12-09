@@ -1,0 +1,423 @@
+import { AlertCircle, FileWarning, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import type { LocalProcessingJob } from '@cesta/client'
+import {
+  collectItemReadinessIssues,
+  type Activity,
+  type BulkMetadataChanges,
+  type ConsentStatus,
+  type Item,
+  type Locale,
+  type Project,
+  type ProjectTemplate,
+  type StableId,
+  type Visibility,
+} from '@cesta/domain'
+import { getLocalizedText, translate } from '@cesta/i18n'
+import { StatusLabel } from '../../components/StatusLabel.js'
+import { activityName, primaryPlace } from '../../utils.js'
+import { ActivitiesView } from '../activities/ActivitiesView.js'
+
+export function InboxView({
+  items,
+  projects,
+  activities,
+  templates,
+  jobs,
+  locale,
+  onOpen,
+  onBulkUpdate,
+  onRetryJob,
+  onCreateActivity,
+}: {
+  items: Item[]
+  projects: Project[]
+  activities: Activity[]
+  templates: ProjectTemplate[]
+  jobs: LocalProcessingJob[]
+  locale: Locale
+  onOpen: (id: StableId) => void
+  onBulkUpdate: (ids: StableId[], changes: BulkMetadataChanges) => Promise<void>
+  onRetryJob: (jobId: string) => Promise<void>
+  onCreateActivity: (title: string, projectId: StableId) => void
+}) {
+  const copy = INBOX_COPY[locale]
+  const [selected, setSelected] = useState<Set<StableId>>(() => new Set())
+  const [activityId, setActivityId] = useState<StableId | ''>('')
+  const [tags, setTags] = useState('')
+  const [visibility, setVisibility] = useState<Visibility | ''>('')
+  const [consentStatus, setConsentStatus] = useState<ConsentStatus | ''>('')
+  const [license, setLicense] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [retryingJobId, setRetryingJobId] = useState('')
+
+  const templateByProject = useMemo(
+    () => new Map(templates.map((template) => [template.projectId, template])),
+    [templates],
+  )
+  const pending = useMemo(
+    () =>
+      items
+        .map((item) => {
+          const template = templateByProject.get(item.projectId)
+          const issues = template ? collectItemReadinessIssues(item, template, 'submission') : []
+          return { item, issues }
+        })
+        .filter(({ item, issues }) => issues.length > 0 || item.status === 'submitted'),
+    [items, templateByProject],
+  )
+  const failedJobs = jobs.filter((job) => job.state === 'failed')
+
+  function toggleItem(id: StableId) {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const selectedProjectIds = useMemo(() => {
+    const ids = new Set<StableId>()
+    for (const { item } of pending) {
+      if (selected.has(item.id)) ids.add(item.projectId)
+    }
+    return ids
+  }, [pending, selected])
+  const commonProjectId = selectedProjectIds.size === 1 ? [...selectedProjectIds][0] : undefined
+  const multipleProjectsSelected = selectedProjectIds.size > 1
+  const eligibleActivities = useMemo(
+    () =>
+      commonProjectId
+        ? activities.filter((activity) => activity.projectId === commonProjectId)
+        : selectedProjectIds.size === 0
+          ? activities
+          : [],
+    [activities, commonProjectId, selectedProjectIds.size],
+  )
+  const effectiveActivityId = eligibleActivities.some((candidate) => candidate.id === activityId)
+    ? activityId
+    : ''
+
+  async function applyBulkEdit() {
+    const activity = eligibleActivities.find((candidate) => candidate.id === effectiveActivityId)
+    const addTags = tags
+      .split(',')
+      .map((tag) => tag.trim())
+      .filter(Boolean)
+    const rights: BulkMetadataChanges['rights'] = {
+      ...(consentStatus ? { consentStatus } : {}),
+      ...(license.trim() ? { license: license.trim() } : {}),
+    }
+    const changes: BulkMetadataChanges = {
+      ...(activity ? { activity } : {}),
+      ...(addTags.length ? { addTags } : {}),
+      ...(visibility ? { visibility } : {}),
+      ...(Object.keys(rights).length ? { rights } : {}),
+    }
+    if (selected.size === 0 || Object.keys(changes).length === 0) return
+    setBusy(true)
+    try {
+      await onBulkUpdate([...selected], changes)
+      setSelected(new Set())
+      setTags('')
+      setVisibility('')
+      setConsentStatus('')
+      setLicense('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="standard-page inbox-page">
+      <header className="page-heading">
+        <div>
+          <h1>{translate(locale, 'inbox')}</h1>
+          <p>{copy.description}</p>
+        </div>
+      </header>
+
+      {pending.length > 0 && (
+        <section className="bulk-editor" aria-label={copy.bulkEditor}>
+          <header>
+            <div>
+              <SlidersHorizontal aria-hidden="true" />
+              <div>
+                <strong>
+                  {selected.size} {copy.selected}
+                </strong>
+                <span>{copy.bulkDescription}</span>
+              </div>
+            </div>
+            <button
+              className="text-button"
+              type="button"
+              onClick={() =>
+                setSelected(
+                  selected.size === pending.length
+                    ? new Set()
+                    : new Set(pending.map(({ item }) => item.id)),
+                )
+              }
+            >
+              {selected.size === pending.length ? copy.clearSelection : copy.selectIncomplete}
+            </button>
+          </header>
+          <div className="bulk-fields">
+            <label className="field">
+              <span>{copy.assignActivity}</span>
+              <select
+                value={effectiveActivityId}
+                disabled={multipleProjectsSelected}
+                onChange={(event) => setActivityId(event.target.value as StableId | '')}
+              >
+                <option value="">
+                  {multipleProjectsSelected
+                    ? translate(locale, 'selectItemsFromOneProject')
+                    : copy.keepCurrent}
+                </option>
+                {projects
+                  .filter((project) => !commonProjectId || project.id === commonProjectId)
+                  .map((project) => {
+                    const projectActivities = eligibleActivities.filter(
+                      (activity) => activity.projectId === project.id,
+                    )
+                    if (projectActivities.length === 0) return null
+                    return (
+                      <optgroup key={project.id} label={getLocalizedText(project.title, locale)}>
+                        {projectActivities.map((activity) => (
+                          <option key={activity.id} value={activity.id}>
+                            {getLocalizedText(activity.title, locale)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )
+                  })}
+              </select>
+            </label>
+            <label className="field">
+              <span>{copy.addTags}</span>
+              <input
+                value={tags}
+                onChange={(event) => setTags(event.target.value)}
+                placeholder={copy.tagsPlaceholder}
+              />
+            </label>
+            <label className="field">
+              <span>{translate(locale, 'visibility')}</span>
+              <select
+                value={visibility}
+                onChange={(event) => setVisibility(event.target.value as Visibility | '')}
+              >
+                <option value="">{copy.keepCurrent}</option>
+                <option value="private">{translate(locale, 'private')}</option>
+                <option value="project">{translate(locale, 'project')}</option>
+                <option value="restricted">{translate(locale, 'restricted')}</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{copy.consent}</span>
+              <select
+                value={consentStatus}
+                onChange={(event) => setConsentStatus(event.target.value as ConsentStatus | '')}
+              >
+                <option value="">{copy.keepCurrent}</option>
+                <option value="pending">{copy.pending}</option>
+                <option value="granted">{copy.granted}</option>
+                <option value="restricted">{translate(locale, 'restricted')}</option>
+                <option value="not_required">{copy.notRequired}</option>
+                <option value="withdrawn">{copy.withdrawn}</option>
+                <option value="unknown">{copy.unknown}</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{copy.license}</span>
+              <input
+                value={license}
+                onChange={(event) => setLicense(event.target.value)}
+                placeholder={copy.keepCurrent}
+              />
+            </label>
+            <button
+              className="button button--primary"
+              type="button"
+              disabled={busy || selected.size === 0}
+              onClick={applyBulkEdit}
+            >
+              {busy ? copy.applying : copy.applyMetadata}
+            </button>
+          </div>
+        </section>
+      )}
+
+      <div className="inbox-columns">
+        <section>
+          <div className="section-heading compact-heading">
+            <h2>{copy.incompleteRecords}</h2>
+            <span>{pending.length}</span>
+          </div>
+          <div className="inbox-list">
+            {pending.map(({ item, issues }) => (
+              <article key={item.id} className="inbox-record" data-selected={selected.has(item.id)}>
+                <label className="inbox-check">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.id)}
+                    onChange={() => toggleItem(item.id)}
+                    aria-label={translate(locale, 'selectTitleForBulkEditing', {
+                      title: item.title,
+                    })}
+                  />
+                </label>
+                <FileWarning aria-hidden="true" />
+                <button type="button" onClick={() => onOpen(item.id)}>
+                  <strong>{item.title}</strong>
+                  <span>
+                    {primaryPlace(item)} · {activityName(activities, item.activityId, locale)}
+                  </span>
+                  <span className="issue-labels">
+                    {issues.slice(0, 3).map((issue) => (
+                      <small key={`${issue.code}:${issue.field}`}>
+                        {getLocalizedText(issue.label, locale)}
+                      </small>
+                    ))}
+                    {item.status === 'submitted' && issues.length === 0 && (
+                      <small>{copy.awaitingReview}</small>
+                    )}
+                  </span>
+                </button>
+                <StatusLabel status={item.status} locale={locale} />
+              </article>
+            ))}
+            {pending.length === 0 && (
+              <div className="empty-state">
+                <AlertCircle aria-hidden="true" />
+                <p>{copy.noAttention}</p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section>
+          <div className="section-heading compact-heading">
+            <h2>{copy.processingErrors}</h2>
+            <span>{failedJobs.length}</span>
+          </div>
+          <div className="processing-error-list">
+            {failedJobs.map((job) => (
+              <article key={job.id}>
+                <AlertCircle aria-hidden="true" />
+                <div>
+                  <strong>{job.sourceName ?? copy.processingJob}</strong>
+                  <span>{job.errorMessage ?? job.errorCode ?? copy.processingStopped}</span>
+                  <small>
+                    {job.stage} · {copy.attempt} {job.attemptCount}
+                  </small>
+                </div>
+                <button
+                  className="button button--quiet"
+                  type="button"
+                  disabled={retryingJobId === job.id}
+                  onClick={async () => {
+                    setRetryingJobId(job.id)
+                    try {
+                      await onRetryJob(job.id)
+                    } finally {
+                      setRetryingJobId('')
+                    }
+                  }}
+                >
+                  <RotateCcw aria-hidden="true" />
+                  {retryingJobId === job.id ? copy.retrying : copy.retry}
+                </button>
+              </article>
+            ))}
+            {failedJobs.length === 0 && (
+              <div className="empty-state compact-empty">
+                <p>{copy.noFailedJobs}</p>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <ActivitiesView
+        embedded
+        activities={activities}
+        projects={projects}
+        items={items}
+        locale={locale}
+        onCreate={onCreateActivity}
+      />
+    </section>
+  )
+}
+
+const INBOX_COPY = {
+  en: {
+    description:
+      'Submission gaps, unresolved rights, processing failures, review work, and activity setup.',
+    bulkEditor: 'Bulk metadata editor',
+    tagsPlaceholder: 'river, walk',
+    selected: 'selected',
+    bulkDescription: 'Apply only the values entered below; other metadata remains unchanged.',
+    clearSelection: 'Clear selection',
+    selectIncomplete: 'Select all incomplete',
+    assignActivity: 'Assign activity / walk',
+    keepCurrent: 'Keep current',
+    addTags: 'Add tags',
+    consent: 'Consent',
+    pending: 'Pending',
+    granted: 'Granted',
+    notRequired: 'Not required',
+    withdrawn: 'Withdrawn',
+    unknown: 'Unknown',
+    license: 'License',
+    applying: 'Applying…',
+    applyMetadata: 'Apply metadata',
+    incompleteRecords: 'Incomplete records',
+    awaitingReview: 'Awaiting review',
+    noAttention: 'No records need attention.',
+    processingErrors: 'Processing errors',
+    processingJob: 'Audio processing job',
+    processingStopped: 'Processing stopped.',
+    attempt: 'attempt',
+    retrying: 'Retrying…',
+    retry: 'Retry',
+    noFailedJobs: 'No failed processing jobs.',
+  },
+  es: {
+    description:
+      'Pendientes de entrega, derechos sin resolver, fallos de procesamiento, revisión y organización de actividades.',
+    bulkEditor: 'Editor de metadatos en lote',
+    tagsPlaceholder: 'río, recorrido',
+    selected: 'seleccionados',
+    bulkDescription:
+      'Aplica solo los valores ingresados; los demás metadatos permanecen sin cambios.',
+    clearSelection: 'Limpiar selección',
+    selectIncomplete: 'Seleccionar todos los incompletos',
+    assignActivity: 'Asignar actividad / recorrido',
+    keepCurrent: 'Mantener actual',
+    addTags: 'Añadir etiquetas',
+    consent: 'Consentimiento',
+    pending: 'Pendiente',
+    granted: 'Concedido',
+    notRequired: 'No requerido',
+    withdrawn: 'Retirado',
+    unknown: 'Desconocido',
+    license: 'Licencia',
+    applying: 'Aplicando…',
+    applyMetadata: 'Aplicar metadatos',
+    incompleteRecords: 'Registros incompletos',
+    awaitingReview: 'En espera de revisión',
+    noAttention: 'Ningún registro requiere atención.',
+    processingErrors: 'Errores de procesamiento',
+    processingJob: 'Tarea de procesamiento de audio',
+    processingStopped: 'El procesamiento se detuvo.',
+    attempt: 'intento',
+    retrying: 'Reintentando…',
+    retry: 'Reintentar',
+    noFailedJobs: 'No hay tareas de procesamiento fallidas.',
+  },
+} as const

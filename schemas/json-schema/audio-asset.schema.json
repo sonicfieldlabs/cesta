@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/audio-asset.schema.json",
+  "title": "Cesta Audio Asset",
+  "type": "object",
+  "required": [
+    "id",
+    "item_id",
+    "role",
+    "original_filename",
+    "storage_uri",
+    "mime_type",
+    "file_size_bytes",
+    "sha256",
+    "embedded_metadata",
+    "raw_extraction",
+    "ingest_status",
+    "created_at"
+  ],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "item_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "role": {
+      "enum": [
+        "original",
+        "preservation_master",
+        "alternate",
+        "attachment",
+        "edited_derivative",
+        "web_preview",
+        "channel_preview",
+        "excerpt",
+        "external_reference"
+      ]
+    },
+    "source_asset_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "edit_recipe_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "original_filename": { "type": "string", "minLength": 1 },
+    "storage_uri": { "type": "string", "minLength": 1 },
+    "mime_type": { "type": "string", "minLength": 1 },
+    "container": { "type": "string" },
+    "codec": { "type": "string" },
+    "file_size_bytes": { "type": "integer", "minimum": 0 },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "sample_rate_hz": { "type": "integer", "minimum": 1 },
+    "bit_depth": { "type": "integer", "minimum": 1 },
+    "channels": { "type": "integer", "minimum": 1 },
+    "channel_layout": { "type": "string" },
+    "embedded_created_at": { "$ref": "common.schema.json#/$defs/situatedDateTime" },
+    "embedded_metadata": { "type": "object" },
+    "raw_extraction": { "type": "object" },
+    "extractor_name": { "type": "string" },
+    "extractor_version": { "type": "string" },
+    "ingest_status": {
+      "enum": ["metadata_only", "selected", "processing", "ready", "error"]
+    },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

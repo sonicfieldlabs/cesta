@@ -1,0 +1,226 @@
+/* Cesta Digital Listening Workstation. Warm archival paper, forest actions,
+   semantic track colors, literary display type, and exact mono metadata. */
+:root {
+  color-scheme: light;
+  --bg: #f7f5ef;
+  --ctl: #fffdf8;
+  --well: #eeeae0;
+  --sel: #e2e9e2;
+  --line: #d9d4c8;
+  --soft: #aaa49a;
+  --primary: #174d37;
+  --primary-ink: #ffffff;
+  --warn: #a47b2d;
+  --bad: #a95243;
+
+  /* Cesta aliases mapped onto the oída palette. */
+  --paper: var(--bg);
+  --paper-raised: var(--bg);
+  --paper-deep: var(--well);
+  --forest: #174d37;
+  --forest-strong: #123e2d;
+  --ink: #1c3028;
+  --muted: #53615a;
+  --quiet: #58645c;
+  --faint: #58645c;
+  --rule: var(--line);
+  --rule-dark: #cbc4b7;
+  --selection: var(--sel);
+  --moss: #55735e;
+  --terracotta: #b86754;
+  --blue: #5b7580;
+  --focus: #1f6b4b;
+
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', sans-serif;
+  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+  --font-mono: var(--mono);
+
+  --rail-width: 220px;
+  --inspector-width: 340px;
+  --radius-s: 8px;
+  --radius: 10px;
+  --radius-sm: 8px;
+  --map-surface: #dfe6dc;
+
+  --z-rail: 30;
+  --z-mobile-topbar: 40;
+  --z-mobile-nav: 45;
+  --z-sheet-backdrop: 46;
+  --z-sheet: 47;
+  --z-dialog: 100;
+  --z-import-drawer: 120;
+  --z-config-drawer: 125;
+  --z-toast: 150;
+  --z-skip-link: 1000;
+
+  font-family: var(--sans);
+  font-synthesis: none;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #1b1b19;
+  --ctl: #242421;
+  --well: #292926;
+  --sel: #363632;
+  --line: #343430;
+  --soft: #5d5d56;
+  --primary: #f1f0eb;
+  --primary-ink: #1b1b19;
+  --warn: #d2a159;
+  --bad: #cb6b61;
+
+  --forest: #f1f0eb;
+  --forest-strong: #f1f0eb;
+  --ink: #f1f0eb;
+  --muted: #c1beb4;
+  --quiet: #b9b7ae;
+  --faint: #b9b7ae;
+  --rule-dark: #3d3d38;
+  --moss: #aaa9a1;
+  --blue: #aaa9a1;
+  --map-surface: #252823;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #1b1b19;
+    --ctl: #242421;
+    --well: #292926;
+    --sel: #363632;
+    --line: #343430;
+    --soft: #5d5d56;
+    --primary: #f1f0eb;
+    --primary-ink: #1b1b19;
+    --warn: #d2a159;
+    --bad: #cb6b61;
+
+    --forest: #f1f0eb;
+    --forest-strong: #f1f0eb;
+    --ink: #f1f0eb;
+    --muted: #c1beb4;
+    --quiet: #b9b7ae;
+    --faint: #b9b7ae;
+    --rule-dark: #3d3d38;
+    --moss: #aaa9a1;
+    --blue: #aaa9a1;
+    --map-surface: #252823;
+  }
+}
+
+hr {
+  display: none;
+}
+
+.item-table tbody tr:nth-child(even),
+.technical-table > div:nth-child(even),
+.context-list > div:nth-child(even),
+.activity-list article:nth-child(even),
+.project-list article:nth-child(even) {
+  background: color-mix(in srgb, var(--well) 58%, transparent);
+}
+
+.maplibre-canvas .maplibregl-ctrl-group {
+  background: var(--ctl);
+}
+
+.inspector-primary-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.inspector-title-row > div {
+  min-width: 0;
+}
+
+.row-export {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.inbox-activities {
+  margin-top: 34px;
+  padding: 24px;
+  background: var(--well);
+}
+
+.inbox-activities .page-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.inbox-activities .activity-list article {
+  background: var(--ctl);
+}
+
+.configuration-hint {
+  max-width: 620px;
+  margin: -4px 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.template-field-list article {
+  grid-template-columns: 28px minmax(210px, 1fr) minmax(150px, 0.7fr) minmax(120px, 0.55fr) auto;
+  gap: 10px;
+  margin-bottom: 5px;
+  padding: 12px;
+  background: var(--well);
+}
+
+.template-field-identity {
+  display: grid;
+  gap: 3px;
+}
+
+.template-field-labels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.template-field-labels input {
+  min-width: 0;
+  padding: 7px 8px;
+  background: var(--ctl);
+  font-size: 11px;
+}
+
+.template-field-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.template-add-field {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 14px;
+  background: var(--sel);
+}
+
+.template-custom-fields {
+  padding: 18px;
+  background: var(--well);
+}
+
+.template-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}

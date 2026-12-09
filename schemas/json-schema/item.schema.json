@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/item.schema.json",
+  "title": "Cesta Item sidecar",
+  "type": "object",
+  "required": [
+    "$schema",
+    "@context",
+    "schema_version",
+    "id",
+    "workspace_id",
+    "project_id",
+    "owner_user_id",
+    "created_by_user_id",
+    "title",
+    "summary",
+    "status",
+    "visibility",
+    "language",
+    "tags",
+    "custom_fields",
+    "provenance",
+    "contributors",
+    "audio_assets",
+    "capture_events",
+    "listening_records",
+    "locations",
+    "rights",
+    "created_at",
+    "updated_at",
+    "revision"
+  ],
+  "properties": {
+    "$schema": { "const": "https://labs.sonicfield.org/cesta/schemas/0.1.0/item.schema.json" },
+    "@context": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "anyOf": [{ "type": "string" }, { "type": "object" }] }
+    },
+    "schema_version": { "const": "0.1.0" },
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "project_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "activity_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "owner_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "created_by_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "title": { "type": "string", "minLength": 1 },
+    "summary": { "type": "string" },
+    "status": { "$ref": "common.schema.json#/$defs/itemStatus" },
+    "visibility": { "$ref": "common.schema.json#/$defs/visibility" },
+    "derived_kind": { "$ref": "common.schema.json#/$defs/derivedKind" },
+    "language": { "enum": ["en", "es"] },
+    "tags": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "recording_category": { "$ref": "common.schema.json#/$defs/recordingCategory" },
+    "acoustic_environment": { "$ref": "common.schema.json#/$defs/acousticEnvironment" },
+    "participants": { "type": "array", "items": { "type": "string" } },
+    "institutional_code": { "type": "string" },
+    "custom_fields": { "type": "object" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/provenanceEntry" }
+    },
+    "contributors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["actor_id", "roles"],
+        "properties": {
+          "actor_id": { "$ref": "common.schema.json#/$defs/stableId" },
+          "user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+          "roles": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "recordist",
+                "listener",
+                "facilitator",
+                "editor",
+                "cataloger",
+                "researcher",
+                "participant",
+                "rights_holder",
+                "uploader",
+                "other"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "audio_assets": {
+      "type": "array",
+      "items": { "$ref": "audio-asset.schema.json" }
+    },
+    "attachments": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/mediaAttachment" }
+    },
+    "edit_recipes": {
+      "type": "array",
+      "items": { "$ref": "audio-edit-recipe.schema.json" }
+    },
+    "capture_events": {
+      "type": "array",
+      "items": { "$ref": "capture-event.schema.json" }
+    },
+    "listening_records": {
+      "type": "array",
+      "items": { "$ref": "listening-record.schema.json" }
+    },
+    "locations": {
+      "type": "array",
+      "items": { "$ref": "location.schema.json" }
+    },
+    "rights": { "$ref": "common.schema.json#/$defs/rights" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "published_at": { "type": "string", "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "deleted_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "enum": ["submitted", "reviewed", "published", "archived"] } },
+        "required": ["status"]
+      },
+      "then": {
+        "anyOf": [
+          { "properties": { "audio_assets": { "type": "array", "minItems": 1 } } },
+          { "properties": { "listening_records": { "type": "array", "minItems": 1 } } },
+          {
+            "properties": { "attachments": { "type": "array", "minItems": 1 } },
+            "required": ["attachments"]
+          }
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}

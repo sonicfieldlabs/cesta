@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/project.schema.json",
+  "title": "Cesta Project",
+  "type": "object",
+  "required": [
+    "id",
+    "workspace_id",
+    "slug",
+    "title",
+    "status",
+    "default_language",
+    "default_visibility",
+    "default_location_privacy",
+    "created_by_user_id",
+    "revision",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+    "title": { "$ref": "common.schema.json#/$defs/localizedText" },
+    "description": { "$ref": "common.schema.json#/$defs/localizedText" },
+    "status": { "enum": ["active", "archived"] },
+    "default_language": { "enum": ["en", "es"] },
+    "default_visibility": { "$ref": "common.schema.json#/$defs/visibility" },
+    "default_location_privacy": { "$ref": "common.schema.json#/$defs/locationPrivacy" },
+    "created_by_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

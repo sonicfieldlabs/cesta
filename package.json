@@ -1,0 +1,55 @@
+{
+  "name": "cesta",
+  "version": "0.1.1",
+  "private": true,
+  "description": "A digital listening workstation for sound, text, listening records, and coded silence.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "packageManager": "pnpm@10.34.7",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@7": "7.1.2",
+      "esbuild": "0.28.2",
+      "fast-uri@3": "3.1.9",
+      "minimatch@10": "11.0.10",
+      "minimatch@11": "11.0.10",
+      "zod@4": "4.6.7",
+      "brace-expansion@^5": "^5.0.12",
+      "source-map-js@^1": "^1.2.2",
+      "undici@^8": "^8.10.2"
+    }
+  },
+  "scripts": {
+    "dev": "pnpm dev:web",
+    "dev:web": "pnpm build:packages && pnpm --filter @cesta/web dev",
+    "dev:desktop": "pnpm build:packages && pnpm --filter @cesta/desktop dev:tauri",
+    "dev:desktop:web": "pnpm build:packages && pnpm --filter @cesta/desktop dev",
+    "dev:api": "pnpm build:packages && pnpm --filter @cesta/api dev",
+    "build": "pnpm build:packages && pnpm build:apps",
+    "build:packages": "pnpm --filter './packages/**' --workspace-concurrency=1 -r build",
+    "build:apps": "pnpm --filter './apps/**' --workspace-concurrency=1 -r build",
+    "lint": "eslint apps packages --max-warnings=0",
+    "typecheck": "pnpm --filter './packages/**' --workspace-concurrency=1 -r typecheck && pnpm --filter './apps/**' --workspace-concurrency=1 -r typecheck",
+    "test": "pnpm -r --if-present test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check:native": "cargo fmt --manifest-path crates/desktop-native/Cargo.toml --all -- --check && cargo clippy --locked --manifest-path crates/desktop-native/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path crates/desktop-native/Cargo.toml && cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all -- --check && cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "check": "pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm format:check && pnpm check:native"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.14.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.7",
+    "prettier": "^3.10.0",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.72.2",
+    "vitest": "^5.1.0"
+  }
+}

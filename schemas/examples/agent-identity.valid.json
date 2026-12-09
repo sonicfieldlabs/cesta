@@ -1,0 +1,18 @@
+{
+  "id": "urn:uuid:019c0000-0000-7000-8000-000000000901",
+  "workspace_id": "urn:uuid:019c0000-0000-7000-8000-000000000001",
+  "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+  "actor_id": "urn:uuid:019c0000-0000-7000-8000-000000000902",
+  "display_name": "Local listening agent",
+  "provider_or_runtime": "local-moss",
+  "model": "MOSS-Audio",
+  "model_version": "4B",
+  "harness": "oida/gateway/v0.2",
+  "responsible_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+  "responsible_policy": "project-listening-policy/v1",
+  "capabilities": ["get_item", "create_listening_record", "export_record"],
+  "enabled": true,
+  "created_at": "2026-08-10T20:00:00.000Z",
+  "updated_at": "2026-08-10T20:00:00.000Z",
+  "revision": 1
+}

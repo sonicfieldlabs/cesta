@@ -1,0 +1,2004 @@
+/* ============================================================================
+   oída idiom layer
+   ----------------------------------------------------------------------------
+   Appended last so it wins the cascade, the way oída's own stylesheet is
+   authored in append-only layers. Everything above keeps its layout, grid and
+   responsive behaviour; this layer replaces the *language*: one flat surface,
+   hairline separation, fills instead of borders, a single charcoal action, and
+   uppercase mono micro-labels for metadata.
+   ========================================================================== */
+
+/* --- 1. Base ------------------------------------------------------------- */
+
+body {
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+
+/* Controls are distinguished by fill and focus, never by a drawn border. */
+button,
+input,
+select,
+textarea {
+  border: 0;
+  font: inherit;
+  color: inherit;
+}
+
+input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+select,
+textarea {
+  background: var(--well);
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--primary);
+}
+
+input[type='range'] {
+  accent-color: var(--ink);
+}
+
+:focus-visible {
+  border-radius: 4px;
+}
+
+/* Icons: thin, hairline-consistent, always currentColor. */
+svg {
+  stroke-width: 1.35;
+  shape-rendering: geometricPrecision;
+}
+
+/* Scrollbars */
+.item-table-wrap,
+.inspector-scroll,
+.editor-content,
+.context-rail,
+.map-result-list,
+.location-inspector,
+.import-drawer-scroll,
+.configuration-scroll,
+.dialog,
+.capture-dialog,
+.batch-candidate-list,
+.public-project__list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--soft) transparent;
+}
+
+.item-table-wrap::-webkit-scrollbar,
+.inspector-scroll::-webkit-scrollbar,
+.editor-content::-webkit-scrollbar,
+.context-rail::-webkit-scrollbar,
+.map-result-list::-webkit-scrollbar,
+.location-inspector::-webkit-scrollbar,
+.import-drawer-scroll::-webkit-scrollbar,
+.configuration-scroll::-webkit-scrollbar,
+.dialog::-webkit-scrollbar,
+.capture-dialog::-webkit-scrollbar,
+.batch-candidate-list::-webkit-scrollbar,
+.public-project__list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.item-table-wrap::-webkit-scrollbar-track,
+.inspector-scroll::-webkit-scrollbar-track,
+.editor-content::-webkit-scrollbar-track,
+.context-rail::-webkit-scrollbar-track,
+.map-result-list::-webkit-scrollbar-track,
+.location-inspector::-webkit-scrollbar-track,
+.import-drawer-scroll::-webkit-scrollbar-track,
+.configuration-scroll::-webkit-scrollbar-track,
+.dialog::-webkit-scrollbar-track,
+.capture-dialog::-webkit-scrollbar-track,
+.batch-candidate-list::-webkit-scrollbar-track,
+.public-project__list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.item-table-wrap::-webkit-scrollbar-thumb,
+.inspector-scroll::-webkit-scrollbar-thumb,
+.editor-content::-webkit-scrollbar-thumb,
+.context-rail::-webkit-scrollbar-thumb,
+.map-result-list::-webkit-scrollbar-thumb,
+.location-inspector::-webkit-scrollbar-thumb,
+.import-drawer-scroll::-webkit-scrollbar-thumb,
+.configuration-scroll::-webkit-scrollbar-thumb,
+.dialog::-webkit-scrollbar-thumb,
+.capture-dialog::-webkit-scrollbar-thumb,
+.batch-candidate-list::-webkit-scrollbar-thumb,
+.public-project__list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--soft) 72%, transparent);
+}
+
+/* --- 2. Shell and navigation -------------------------------------------- */
+
+.app-shell {
+  background: var(--bg);
+}
+
+.side-rail {
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.wordmark {
+  padding: 16px 14px 14px;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 19px;
+  font-variation-settings: normal;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  border-radius: var(--radius-s);
+  cursor: default;
+  user-select: none;
+}
+
+.side-navigation {
+  gap: 3px;
+  padding: 0 12px;
+}
+
+.nav-item {
+  min-height: 0;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.nav-item::before {
+  display: none;
+}
+
+.nav-item svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--faint);
+  stroke-width: 1.35;
+}
+
+.nav-item:hover {
+  color: var(--ink);
+  background: var(--well);
+}
+
+.nav-item[data-selected='true'] {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.nav-item[data-selected='true'] svg {
+  color: var(--ink);
+}
+
+/* --- 3. Display type ---------------------------------------------------- */
+
+.page-heading h1,
+.map-page-header h1 {
+  font-variation-settings: normal;
+}
+
+.page-heading p,
+.map-page-header p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.inspector-title-row h2,
+.location-inspector h2 {
+  font-family: var(--sans);
+  font-size: 17px;
+  font-variation-settings: normal;
+  font-weight: 620;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.section-heading h2,
+.editor-section > h2,
+.compact-heading h2,
+.project-list h2,
+.activity-list h2,
+.settings-list h2,
+.listening-only-surface h2,
+.context-rail > h2 {
+  font-family: var(--sans);
+  font-size: 14px;
+  font-variation-settings: normal;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.context-rail > h2 {
+  margin-bottom: 14px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dialog > header h2,
+.capture-heading h2,
+.import-drawer-header h2,
+.configuration-drawer > header h2,
+.metadata-review-heading h2,
+.public-player__heading h2 {
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 17px;
+  font-variation-settings: normal;
+  font-weight: 620;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+.dialog-section-heading h3,
+.listening-comparison h3,
+.configuration-scroll h3,
+.import-block-heading h3,
+.progress-title-row h3,
+.metadata-card header h3,
+.location-comparison h3,
+.file-list h3 {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.title-cell strong,
+.inbox-record > button strong,
+.inbox-list > button strong,
+.timeline-list article > button strong,
+.map-result-list > button > strong,
+.metadata-identity-card strong,
+.public-project__list strong,
+.geometry-card > strong,
+.progress-title-row > strong,
+.map-empty-state strong,
+.location-inspector-empty strong {
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-variation-settings: normal;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.editor-title-input {
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 19px;
+  font-variation-settings: normal;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.editor-title-input:hover {
+  background: var(--well);
+}
+
+.editor-title-input:focus {
+  background: var(--well);
+  box-shadow: none;
+}
+
+.loading-screen .wordmark,
+.capture-topbar .wordmark,
+.mobile-topbar .wordmark {
+  padding: 0;
+  font-size: 19px;
+}
+
+/* Kickers, eyebrows and micro-labels: uppercase mono in --faint. */
+.eyebrow,
+.public-kicker,
+.map-result-kicker,
+.public-project__count,
+.map-result-heading,
+.listening-only-inspector > span,
+.record-annotations header strong,
+.location-facts dt,
+.geometry-card > div {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* --- 4. Buttons --------------------------------------------------------- */
+
+.button {
+  min-height: 0;
+  gap: 7px;
+  padding: 7px 16px;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  background: var(--ctl);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.button:hover {
+  background: var(--sel);
+}
+
+.button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.35;
+  opacity: 0.85;
+}
+
+/* The one filled action in the app. */
+.button--primary {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+
+.button--primary:hover {
+  color: var(--primary-ink);
+  background: var(--primary);
+  opacity: 0.82;
+}
+
+.button--quiet {
+  color: var(--ink);
+  background: var(--ctl);
+}
+
+.button--quiet:hover {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.button--icon {
+  width: 30px;
+  min-width: 30px;
+  height: 28px;
+  padding: 0;
+}
+
+.button-plus {
+  padding-left: 8px;
+  border-left: 0;
+  font-size: 15px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.danger-button:hover,
+.record-remove:hover {
+  color: var(--bad);
+  background: var(--well);
+}
+
+.icon-button {
+  min-width: 30px;
+  min-height: 28px;
+  gap: 6px;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: var(--faint);
+  background: transparent;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.icon-button:hover {
+  color: var(--ink);
+  background: var(--well);
+}
+
+.icon-button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.35;
+}
+
+.text-button,
+.location-button {
+  gap: 6px;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  transition: color 0.12s ease;
+}
+
+.text-button:hover,
+.location-button:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.text-button svg,
+.location-button svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.35;
+  opacity: 0.85;
+}
+
+.listening-heading-actions .text-button[data-active='true'] {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.play-button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--ink);
+  background: transparent;
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--ink) 21%, transparent);
+  transition: box-shadow 0.12s ease;
+}
+
+.play-button:hover {
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--ink) 38%, transparent);
+}
+
+.play-button:active {
+  transform: scale(0.94);
+}
+
+.play-button svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+
+/* --- 5. Fields ---------------------------------------------------------- */
+
+.field > span,
+.context-field > span,
+.epistemic-fieldset legend,
+.audio-editor__controls legend {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.field input,
+.field select,
+.field textarea,
+.context-field input,
+.context-field select,
+.map-filterbar select,
+.select-filters select,
+.template-field-list select,
+.geometry-card select {
+  min-height: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  background: var(--well);
+  font-size: 13px;
+  appearance: none;
+}
+
+.field textarea {
+  padding: 10px 12px;
+  line-height: 1.55;
+}
+
+.field small,
+.context-field small,
+.bulk-editor > header span,
+.metadata-revision,
+.batch-candidate-list article small,
+.folder-choice small,
+.audio-choice small {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.field input:hover,
+.field select:hover,
+.field textarea:hover,
+.context-field input:hover,
+.context-field select:hover {
+  background: color-mix(in srgb, var(--sel) 70%, var(--well));
+}
+
+.search-field,
+.map-search {
+  min-height: 0;
+  padding: 0 12px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.search-field:focus-within,
+.map-search:focus-within {
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.search-field input,
+.map-search input {
+  height: 38px;
+  background: transparent;
+  font-size: 13.5px;
+}
+
+.search-field svg,
+.map-search svg {
+  width: 15px;
+  height: 15px;
+  color: var(--faint);
+  stroke-width: 1.35;
+}
+
+.checkbox-field,
+.check-row,
+.inbox-check {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.checkbox-field input {
+  width: 16px;
+  height: 16px;
+}
+
+.epistemic-fieldset label {
+  min-height: 0;
+  padding: 5px 10px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.epistemic-fieldset label:has(input:checked) {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.field--timecode input,
+.record-annotations time,
+.file-list code,
+.metadata-stable-id code,
+.checksum-value,
+.time-readout {
+  font-family: var(--mono);
+}
+
+/* --- 6. Surfaces: flat, separated by hairlines -------------------------- */
+
+.library-inspector,
+.context-rail,
+.map-result-rail,
+.location-inspector,
+.public-project__catalog,
+.map-page-header,
+.map-filterbar,
+.map-statusbar {
+  background: var(--bg);
+}
+
+.library-inspector,
+.context-rail,
+.location-inspector {
+  border-left: 1px solid var(--line);
+}
+
+.project-create-form,
+.bulk-editor,
+.audio-editor__version-bar,
+.audio-editor__controls fieldset,
+.audio-editor__recipe-summary,
+.audio-editor__comparison,
+.metadata-identity-card,
+.metadata-card,
+.geometry-card,
+.folder-choice,
+.audio-choice,
+.audio-editor__progress,
+.checksum-value,
+.raw-report pre {
+  border: 0;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--well) 76%, transparent);
+  box-shadow: none;
+}
+
+.folder-choice,
+.audio-choice {
+  min-height: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-s);
+  transition: background 0.12s ease;
+}
+
+.folder-choice:hover,
+.audio-choice:hover {
+  background: var(--sel);
+}
+
+.folder-choice > svg:first-child,
+.audio-choice > svg:first-child,
+.metadata-identity-card > svg,
+.metadata-card > header > svg,
+.project-list article > svg,
+.activity-list article > svg,
+.settings-list article > svg,
+.location-comparison article > svg,
+.file-list article > svg,
+.bulk-editor > header > div > svg,
+.inbox-record > svg,
+.inbox-list > button > svg,
+.processing-error-list article > svg {
+  width: 17px;
+  height: 17px;
+  color: var(--faint);
+  stroke-width: 1.35;
+}
+
+.inbox-record > svg,
+.processing-error-list article > svg {
+  color: var(--warn);
+}
+
+.geometry-card--public {
+  border-style: none;
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--soft) 55%, transparent);
+}
+
+.inheritance-summary {
+  border-left: 2px solid var(--soft);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  color: var(--muted);
+  background: var(--well);
+}
+
+.import-warning,
+.import-error,
+.metadata-caution,
+.rights-summary {
+  border: 0;
+  border-left: 2px solid var(--warn);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  color: var(--muted);
+  background: var(--well);
+}
+
+.import-warning svg,
+.import-error svg,
+.metadata-caution svg,
+.rights-summary > svg {
+  color: var(--warn);
+}
+
+.import-warning strong,
+.import-error strong {
+  color: var(--ink);
+}
+
+.spectrogram-frame {
+  border-bottom: 0;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.audio-editor__waveform {
+  border: 0;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.audio-editor__waveform img {
+  filter: grayscale(1) contrast(1.05);
+  opacity: 0.62;
+}
+
+.row-visual {
+  opacity: 0.62;
+  filter: grayscale(1) contrast(1.05);
+}
+
+/* --- 7. Rows and tables ------------------------------------------------- */
+
+.item-table th {
+  height: 34px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.item-table tbody tr {
+  border-top: 1px solid var(--line);
+  transition: background 0.12s ease;
+}
+
+.item-table tbody tr:hover {
+  background: color-mix(in srgb, var(--well) 55%, transparent);
+}
+
+.item-table tbody tr[data-selected='true'] {
+  background: color-mix(in srgb, var(--well) 82%, transparent);
+  box-shadow: none;
+}
+
+.item-table td {
+  min-height: 0;
+  padding: 11px 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.row-selector {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--well);
+  box-shadow: none;
+}
+
+.row-selector[aria-pressed='true'] {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+
+.map-result-list > button,
+.inbox-list > button,
+.public-project__list button,
+.timeline-list article > button {
+  border-radius: var(--radius-s);
+  transition: background 0.12s ease;
+}
+
+/* Selection reads as a wash, not a drawn marker bar. */
+.map-result-list > button::before {
+  display: none;
+}
+
+.map-result-list > button:hover,
+.inbox-list > button:hover,
+.public-project__list button:hover,
+.timeline-list article > button:hover {
+  background: color-mix(in srgb, var(--well) 55%, transparent);
+}
+
+.map-result-list > button[data-selected='true'],
+.public-project__list button[data-selected='true'] {
+  background: color-mix(in srgb, var(--well) 82%, transparent);
+}
+
+.inbox-record[data-selected='true'] {
+  background: color-mix(in srgb, var(--well) 76%, transparent);
+}
+
+.map-result-list > button > span:not(.map-result-kicker, .map-result-meta),
+.inbox-list > button span,
+.timeline-list article > button span,
+.public-project__list small,
+.activity-place,
+.history-list p,
+.project-list p,
+.activity-list p,
+.settings-list p,
+.settings-list article > span,
+.location-comparison p,
+.file-list p {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.map-result-meta small,
+.batch-candidate-list article > span,
+.library-status,
+.editor-status-line,
+.timeline-list time,
+.activity-list time,
+.activity-list article > strong,
+.context-list dt,
+.context-list dd,
+.technical-list dt,
+.technical-list dd,
+.technical-table dt,
+.technical-table dd,
+.location-facts dd,
+.map-statusbar,
+.public-project__footer,
+.public-player footer,
+.raw-report summary small,
+.processing-error-list span,
+.processing-error-list small {
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.context-list dd,
+.technical-table dd,
+.technical-list dd,
+.location-facts dd {
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.context-list > div,
+.technical-list > div,
+.history-list article,
+.location-comparison article,
+.file-list article,
+.project-list article,
+.activity-list article,
+.settings-list article,
+.template-field-list article,
+.batch-candidate-list article,
+.listening-record,
+.inspector-listening-list article,
+.processing-error-list article,
+.inbox-record,
+.timeline-list article {
+  border-color: var(--line);
+}
+
+.timeline-node {
+  width: 7px;
+  height: 7px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  font-size: 0;
+  justify-self: center;
+}
+
+.timeline-list::before {
+  background: var(--line);
+}
+
+/* Numbered marks: small filled squares, mono. */
+.record-number,
+.inspector-listening-list article > span,
+.record-annotations li > span,
+.annotation-index,
+.annotation-number,
+.compact-heading > span,
+.map-result-heading strong,
+.import-block-heading > div > span {
+  border: 0;
+  border-radius: 4px;
+  color: var(--primary-ink);
+  background: var(--primary);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.compact-heading > span,
+.map-result-heading strong {
+  border-radius: 999px;
+}
+
+.import-block-heading > div > span {
+  color: var(--faint);
+  background: var(--well);
+}
+
+/* --- 8. Status, badges, chips ------------------------------------------- */
+
+.status-label {
+  min-height: 0;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--faint);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* No hue for success: full-contrast ink is "good", amber is caution. */
+.status-label[data-status='draft'] {
+  color: var(--warn);
+}
+
+.status-label[data-status='submitted'],
+.status-label[data-status='reviewed'] {
+  color: var(--muted);
+}
+
+.status-label[data-status='published'] {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.status-label[data-status='archived'] {
+  color: var(--faint);
+}
+
+.readiness-card li,
+.issue-labels small,
+.record-epistemic span,
+.raw-report summary i {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--warn);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.record-epistemic span {
+  color: var(--faint);
+}
+
+.raw-report summary i {
+  color: var(--muted);
+}
+
+.raw-report summary i[data-status='unavailable'],
+.raw-report summary i[data-status='error'] {
+  color: var(--bad);
+}
+
+.preservation-state,
+.context-security,
+.readiness-card > div,
+.checksum-state,
+.capture-local-note,
+.location-privacy-warning,
+.section-heading > span,
+.history-list article > span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+
+.preservation-state svg,
+.context-security svg,
+.readiness-card svg,
+.checksum-state svg,
+.capture-local-note svg,
+.location-privacy-warning svg,
+.map-statusbar svg,
+.map-empty-state svg,
+.location-inspector-empty svg,
+.geometry-card svg,
+.import-block-heading > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--faint);
+  stroke-width: 1.35;
+}
+
+.warning-text,
+.form-error {
+  color: var(--bad);
+}
+
+/* --- 9. Tabs and segmented controls ------------------------------------- */
+
+.inspector-tabs,
+.editor-tabs {
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.inspector-tabs button,
+.editor-tabs button {
+  min-height: 0;
+  padding: 8px 10px;
+  margin-bottom: -1px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  border-bottom: 2px solid transparent;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.inspector-tabs button:hover,
+.editor-tabs button:hover {
+  color: var(--muted);
+}
+
+.inspector-tabs button::after,
+.editor-tabs button::after {
+  display: none;
+}
+
+.inspector-tabs button[data-selected='true'],
+.editor-tabs button[data-selected='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
+/* Inset well + pill thumb. */
+.segmented-control,
+.mode-control,
+.map-scope-control {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--well);
+  overflow: visible;
+}
+
+.segmented-control button,
+.mode-control button,
+.map-scope-control button {
+  min-height: 0;
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 400;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.segmented-control button:first-child,
+.mode-control button:first-child,
+.segmented-control button:last-child,
+.mode-control button:last-child {
+  border-radius: 7px;
+}
+
+.map-scope-control button {
+  border-right: 0;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.segmented-control button:hover,
+.mode-control button:hover,
+.map-scope-control button:hover {
+  color: var(--ink);
+}
+
+.segmented-control button[data-selected='true'],
+.mode-control button[data-selected='true'],
+.map-scope-control button[data-selected='true'] {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+/* Cesta's own theme selector, in oída's segmented idiom. */
+.theme-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--well);
+}
+
+.theme-choice {
+  min-width: 68px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.theme-choice:hover {
+  color: var(--ink);
+}
+
+.theme-choice[data-selected='true'] {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+/* --- 10. Media surface -------------------------------------------------- */
+
+.waveform-button {
+  height: 72px;
+  border-left: 0;
+  border-radius: var(--radius-s);
+  background: var(--well);
+  overflow: hidden;
+}
+
+.waveform-button img {
+  opacity: 0.72;
+  filter: grayscale(1) contrast(1.05);
+}
+
+.waveform-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 5px,
+      color-mix(in srgb, var(--soft) 40%, transparent) 5px 6px
+    ),
+    linear-gradient(
+      180deg,
+      transparent 49.6%,
+      color-mix(in srgb, var(--soft) 60%, transparent) 50%,
+      transparent 50.4%
+    );
+}
+
+.playhead {
+  width: 1px;
+  background: var(--ink);
+}
+
+.annotation-region {
+  border: 0;
+  border-inline: 1px solid color-mix(in srgb, var(--ink) 34%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.media-controls {
+  min-height: 54px;
+  border-bottom: 0;
+}
+
+.control-progress {
+  height: 3px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.control-progress span,
+.progress-track span,
+.audio-editor__progress > span {
+  background: var(--ink);
+}
+
+.progress-track {
+  height: 3px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.audio-editor__progress > span {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.volume-control {
+  accent-color: var(--ink);
+}
+
+.speed-control {
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.speed-control:hover {
+  background: var(--well);
+}
+
+.media-playback-error {
+  color: var(--bad);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.listening-only-surface > div {
+  border: 0;
+  border-radius: 50%;
+  color: var(--faint);
+  background: var(--well);
+}
+
+/* --- 11. Recorder ------------------------------------------------------- */
+
+.recorder-block {
+  gap: 10px;
+}
+
+.recorder-field {
+  display: grid;
+  gap: 8px;
+}
+
+.recorder-start {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  background: var(--ctl);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.recorder-start:hover {
+  background: var(--sel);
+}
+
+.recorder-start svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.35;
+  opacity: 0.85;
+}
+
+.recorder-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.recorder-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: recorder-pulse 1s ease-in-out infinite;
+}
+
+@keyframes recorder-pulse {
+  50% {
+    opacity: 0.3;
+    transform: scale(0.72);
+  }
+}
+
+.recorder-elapsed {
+  flex: none;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.recorder-meter {
+  position: relative;
+  flex: 1;
+  min-width: 60px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.recorder-meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: var(--ink);
+  transition: width 60ms linear;
+}
+
+.recorder-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--primary-ink);
+  background: var(--bad);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.recorder-stop:hover {
+  opacity: 0.85;
+}
+
+.recorder-stop svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.recorder-take {
+  display: grid;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+.recorder-take-meta {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.recorder-take-meta strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recorder-take-meta span {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.recorder-take audio {
+  width: 100%;
+  height: 34px;
+}
+
+.recorder-discard {
+  justify-self: start;
+}
+
+.recorder-upload {
+  display: grid;
+  gap: 6px;
+}
+
+.recorder-upload > span {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.recorder-upload input {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.recorder-field > small {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+/* --- 12. Overlays ------------------------------------------------------- */
+
+.dialog-backdrop,
+.import-drawer-backdrop,
+.configuration-backdrop {
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.dialog,
+.capture-dialog,
+.import-drawer,
+.configuration-drawer {
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 12px 48px rgb(0 0 0 / 26%);
+}
+
+.import-drawer,
+.configuration-drawer {
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 54px rgb(0 0 0 / 16%);
+}
+
+.dialog > header,
+.capture-topbar,
+.import-drawer-header,
+.configuration-drawer > header {
+  border-bottom: 1px solid var(--line);
+}
+
+.dialog > header p,
+.import-drawer-header p,
+.configuration-drawer > header p,
+.capture-heading p,
+.dialog-section-heading p,
+.metadata-review-heading p,
+.metadata-card header p,
+.listening-comparison > header p,
+.preview-boundary,
+.boundary-note,
+.inspector-summary,
+.listening-only-inspector p,
+.public-player__heading p,
+.public-player__unavailable {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.capture-actions,
+.import-drawer-actions {
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.import-drawer-actions .button {
+  min-height: 0;
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+
+.listening-form-section,
+.import-block,
+.configuration-scroll > section,
+.raw-report,
+.settings-list article,
+.batch-candidate-list article {
+  border-color: var(--line);
+}
+
+.template-visible {
+  border: 0;
+  border-radius: 4px;
+  background: var(--well);
+}
+
+.toast,
+.map-notice {
+  border: 0;
+  border-radius: var(--radius-s);
+  color: var(--primary-ink);
+  background: var(--primary);
+  font-family: var(--mono);
+  font-size: 11px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 20%);
+}
+
+.toast--error,
+.map-notice--error {
+  color: #fff;
+  background: var(--bad);
+}
+
+.map-edit-hint,
+.map-provider-error {
+  border: 0;
+  border-radius: var(--radius-s);
+  color: var(--primary-ink);
+  background: var(--primary);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+/* --- 13. Map ------------------------------------------------------------ */
+
+.map-stage,
+.map-loading,
+.public-map,
+.map-page-header,
+.map-filterbar {
+  border-bottom: 1px solid var(--line);
+}
+
+.map-page-header {
+  min-height: 0;
+  padding: 16px 18px 14px;
+}
+
+.map-draw-toolbar,
+.map-legend {
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 14%);
+}
+
+.map-draw-toolbar button {
+  width: 34px;
+  height: 34px;
+  border-right: 0;
+  border-radius: 7px;
+  color: var(--faint);
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.map-draw-toolbar button:hover,
+.map-draw-toolbar button[data-selected='true'] {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.map-draw-toolbar button.map-cancel-draw {
+  color: var(--bad);
+}
+
+.map-draw-toolbar button.map-cancel-draw:hover {
+  color: var(--primary-ink);
+  background: var(--bad);
+}
+
+.map-draw-toolbar svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.35;
+}
+
+.map-finish-draw {
+  min-height: 0;
+  padding: 7px 14px;
+  border-radius: var(--radius-s);
+  color: var(--primary-ink);
+  background: var(--primary);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.map-coordinate-entry {
+  position: absolute;
+  top: 62px;
+  right: 12px;
+  z-index: 7;
+  display: grid;
+  width: min(300px, calc(100% - 24px));
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  background: var(--ctl);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 14%);
+}
+
+.map-coordinate-entry strong {
+  font-size: 12px;
+}
+
+.map-coordinate-entry > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.map-coordinate-entry label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.map-coordinate-entry input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  background: var(--bg);
+}
+
+.map-legend {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.legend-point {
+  border: 2px solid var(--ink);
+  background: var(--bg);
+}
+
+.legend-area {
+  border: 1px dashed var(--ink);
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+
+.legend-route {
+  background: var(--warn);
+}
+
+.maplibre-canvas .maplibregl-ctrl-group {
+  border: 0;
+  border-radius: var(--radius-s);
+  box-shadow: 0 7px 18px rgb(0 0 0 / 12%);
+}
+
+.maplibre-canvas .maplibregl-ctrl-group button {
+  background-color: var(--bg);
+}
+
+.maplibre-canvas .maplibregl-ctrl-attrib {
+  color: var(--faint);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+/* --- 14. Public embed --------------------------------------------------- */
+
+.public-project {
+  background: var(--bg);
+}
+
+.public-project__header,
+.public-project__footer,
+.public-map {
+  border-color: var(--line);
+}
+
+.public-project__header .wordmark {
+  padding: 0;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.public-project__header h1 {
+  font-family: var(--sans);
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+.public-project__header p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+
+.public-project__footer {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+}
+
+.public-project__catalog {
+  background: var(--bg);
+}
+
+/* --- 15. Ingest stages, misc ------------------------------------------- */
+
+.editor-status-line strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.breadcrumb {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.empty-state,
+.map-empty-state span,
+.location-inspector-empty span,
+.empty-note {
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.listening-comparison th,
+.listening-comparison td {
+  border-right: 0;
+  border-top-color: var(--line);
+  font-size: 11px;
+}
+
+.listening-comparison thead th:not(:first-child) {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.listening-comparison th:first-child {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 400;
+}
+
+.listening-record header,
+.record-context,
+.statement,
+.record-annotations p,
+.record-annotations small,
+.inspector-listening-list p,
+.listening-record > div > p {
+  color: var(--muted);
+}
+
+.listening-record header strong {
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.listening-record > div > p,
+.inspector-listening-list p {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--ink);
+}
+
+.raw-report pre,
+.checksum-value {
+  border: 0;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.listening-only-preview {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+/* --- 16. Responsive touch-ups ------------------------------------------ */
+
+@media (max-width: 860px) {
+  .mobile-topbar,
+  .mobile-navigation {
+    border-color: var(--line);
+    background: var(--bg);
+  }
+
+  .mobile-navigation button {
+    color: var(--faint);
+    font-size: 9px;
+    font-weight: 400;
+  }
+
+  .mobile-navigation button[data-selected='true'] {
+    color: var(--ink);
+  }
+
+  .mobile-navigation .mobile-add {
+    color: var(--primary-ink);
+    background: var(--primary);
+  }
+
+  .page-heading h1,
+  .map-page-header h1,
+  .capture-heading h2,
+  .editor-title-input {
+    font-size: 19px;
+  }
+
+  .page-heading p {
+    max-width: none;
+    font-size: 12px;
+  }
+
+  .heading-actions .button--primary,
+  .map-header-actions .button {
+    width: auto;
+    min-width: 0;
+    padding: 7px 14px;
+    font-size: 13px;
+  }
+
+  .heading-actions .button-plus {
+    font-size: 15px;
+  }
+
+  .capture-dialog-backdrop {
+    background: var(--bg);
+  }
+
+  .title-cell strong {
+    font-size: 13.5px;
+  }
+}
+
+@media (max-width: 480px) {
+  .page-heading h1,
+  .capture-heading h2 {
+    font-size: 18px;
+  }
+}
+
+/* --- 17. Mobile overflow sheet ----------------------------------------- */
+
+.mobile-overflow-backdrop {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  /* The FAB is the third child now, so let the remaining buttons flow into
+     their natural columns instead of the legacy fixed placements. */
+  .mobile-navigation button:nth-child(3),
+  .mobile-navigation button:nth-child(4) {
+    grid-column: auto;
+  }
+
+  .mobile-overflow-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-sheet-backdrop);
+    display: block;
+    background: color-mix(in srgb, var(--bg) 62%, transparent);
+    backdrop-filter: blur(8px);
+  }
+
+  .mobile-overflow-sheet {
+    position: fixed;
+    right: 10px;
+    bottom: calc(var(--mobile-nav-height) + 10px);
+    left: 10px;
+    z-index: var(--z-sheet);
+    display: grid;
+    gap: 3px;
+    padding: 8px;
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: 0 16px 44px rgb(0 0 0 / 22%);
+  }
+
+  .mobile-overflow-sheet .nav-item {
+    min-height: 40px;
+  }
+}
+
+/* --- 18. Classes referenced by components that had no rule -------------- */
+
+.back-button {
+  color: var(--faint);
+}
+
+.back-button:hover {
+  color: var(--ink);
+}
+
+.rights-sheet {
+  display: grid;
+  gap: 4px;
+  max-width: 760px;
+}
+
+.geometry-card--exact {
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+/* Page wrappers carry a per-section hook; keep them flush with the shell. */
+.activities-page,
+.inbox-page,
+.projects-page,
+.settings-page,
+.sounds-archive-page,
+.timeline-page {
+  background: var(--bg);
+}
+
+/* --- 19. Corrections ---------------------------------------------------- */
+
+/* Higher-specificity legacy marker bars: selection is a wash in this idiom. */
+.map-result-list > button[data-selected='true']::before,
+.nav-item[data-selected='true']::before {
+  display: none;
+}
+
+/* Inline actions inside wells still need to read as buttons. */
+.geometry-card > button,
+.location-open-item {
+  min-height: 30px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--ctl);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.geometry-card > button:hover {
+  color: var(--ink);
+  background: var(--sel);
+}
+
+.location-open-item {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+
+.location-open-item:hover {
+  color: var(--primary-ink);
+  background: var(--primary);
+  opacity: 0.82;
+}
+
+/* Waveform PNGs are dark ink on light; invert them under the dark theme so
+   they stay legible against the dark surface. */
+:root[data-theme='dark'] .waveform-button img,
+:root[data-theme='dark'] .row-visual,
+:root[data-theme='dark'] .audio-editor__waveform img {
+  filter: grayscale(1) invert(1) contrast(1.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .waveform-button img,
+  :root:not([data-theme='light']) .row-visual,
+  :root:not([data-theme='light']) .audio-editor__waveform img {
+    filter: grayscale(1) invert(1) contrast(1.05);
+  }
+}

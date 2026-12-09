@@ -1,0 +1,24 @@
+{
+  "name": "@cesta/worker",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cesta/audio-contracts": "workspace:*",
+    "@cesta/domain": "workspace:*",
+    "@cesta/export": "workspace:*",
+    "@cesta/server": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cesta/testing": "workspace:*",
+    "@types/pg": "^8.23.1"
+  }
+}

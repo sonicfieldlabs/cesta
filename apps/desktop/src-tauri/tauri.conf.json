@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Cesta",
+  "version": "0.1.1",
+  "identifier": "org.sonicfieldlabs.cesta",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build",
+    "devUrl": "http://127.0.0.1:5174",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Cesta",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com https:; img-src 'self' asset: http://asset.localhost data: blob: https://tiles.openfreemap.org; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      },
+      "capabilities": ["desktop"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"],
+    "macOS": {
+      "signingIdentity": "-"
+    },
+    "shortDescription": "A basket for sounds and listening records.",
+    "longDescription": "Local-first infrastructure for gathering, describing, listening to, organizing, preserving, and exporting sounds and listening records.",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA3N0IxODQ5MDZGRkRFNDAKUldSQTN2OEdTUmg3QitidGE4aHpndC9lbThPUW5oeUhoVkZuZFI4Z2pjM3ZEMFovNlNGY3VqNXoK",
+      "endpoints": ["https://github.com/sonicfieldlabs/cesta/releases/latest/download/latest.json"]
+    }
+  }
+}

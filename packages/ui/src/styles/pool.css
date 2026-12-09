@@ -1,0 +1,203 @@
+/* Phase 6 — Shared Pool (LAN / Self-Hosted) & Workshop Join QR */
+
+.pool-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pool-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-family: var(--mono);
+}
+
+.pool-status-pill svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pool-status-pill.is-connected {
+  background: var(--sel);
+  border-color: var(--primary);
+  color: var(--ink);
+}
+
+.pool-card {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--ctl);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pool-note {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.pool-note svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--primary);
+}
+
+.pool-join-form,
+.pool-connected {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pool-field-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .pool-field-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pool-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+}
+
+.pool-field > span {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pool-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.pool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pool-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-s);
+  background: var(--well);
+}
+
+@media (max-width: 700px) {
+  .pool-facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pool-facts dt {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.pool-facts dd {
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  word-break: break-all;
+}
+
+.pool-sync-metrics {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.pool-qr-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  padding: 14px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.pool-qr-svg {
+  width: 164px;
+  height: 164px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.pool-qr-details {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pool-qr-code {
+  font-family: var(--mono);
+  font-size: 1.5rem;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+}
+
+.pool-qr-details p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.pool-status-message {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--sel);
+  color: var(--ink);
+  font-size: 0.84rem;
+}
+
+.pool-error-message {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--bad);
+  color: var(--bad);
+  font-size: 0.84rem;
+}

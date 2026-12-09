@@ -1,0 +1,114 @@
+import { CalendarRange, MapPinned, Plus } from 'lucide-react'
+import { useState } from 'react'
+import type { Activity, Item, Locale, Project, StableId } from '@cesta/domain'
+import { getLocalizedText, translate } from '@cesta/i18n'
+import { formatDate, projectName } from '../../utils.js'
+
+export function ActivitiesView({
+  activities,
+  projects,
+  items,
+  locale,
+  onCreate,
+  embedded = false,
+}: {
+  activities: Activity[]
+  projects: Project[]
+  items: Item[]
+  locale: Locale
+  onCreate: (title: string, projectId: StableId) => void
+  embedded?: boolean
+}) {
+  const [adding, setAdding] = useState(false)
+  const [title, setTitle] = useState('')
+  const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id)
+  const projectId =
+    selectedProjectId && projects.some((project) => project.id === selectedProjectId)
+      ? selectedProjectId
+      : projects[0]?.id
+  return (
+    <section
+      className={embedded ? 'inbox-activities activities-page' : 'standard-page activities-page'}
+    >
+      <header className="page-heading">
+        <div>
+          {embedded ? (
+            <h2>{translate(locale, 'activities')}</h2>
+          ) : (
+            <h1>{translate(locale, 'activities')}</h1>
+          )}
+          <p>{translate(locale, 'walksWorkshopsFieldSessionsAndStudio')}</p>
+        </div>
+        <button
+          className="button button--primary"
+          type="button"
+          disabled={projects.length === 0}
+          onClick={() => setAdding(true)}
+        >
+          {translate(locale, 'addActivity')}
+          <Plus aria-hidden="true" />
+        </button>
+      </header>
+      {projects.length === 0 && (
+        <p className="field-hint">{translate(locale, 'createAProjectBeforeAddingActivities')}</p>
+      )}
+      {adding && projectId && (
+        <form
+          className="inline-create"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (title.trim()) {
+              onCreate(title.trim(), projectId)
+              setTitle('')
+              setAdding(false)
+            }
+          }}
+        >
+          <label className="field">
+            <span>{translate(locale, 'title')}</span>
+            <input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>{translate(locale, 'project')}</span>
+            <select
+              value={projectId}
+              onChange={(event) => setSelectedProjectId(event.target.value as StableId)}
+            >
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {projectName(projects, project.id, locale)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="button button--primary" type="submit">
+            {translate(locale, 'createActivity')}
+          </button>
+          <button className="text-button" type="button" onClick={() => setAdding(false)}>
+            {translate(locale, 'close')}
+          </button>
+        </form>
+      )}
+      <div className="activity-list">
+        {activities.map((activity) => (
+          <article key={activity.id}>
+            <CalendarRange aria-hidden="true" />
+            <div>
+              <h2>{getLocalizedText(activity.title, locale)}</h2>
+              <p>{projectName(projects, activity.projectId, locale)}</p>
+            </div>
+            <div className="activity-place">
+              <MapPinned aria-hidden="true" />
+              <span>{activity.placeLabel ?? translate(locale, 'noPlaceRequired')}</span>
+            </div>
+            <time>{formatDate(activity.startsAt, locale)}</time>
+            <strong>
+              {items.filter((item) => item.activityId === activity.id).length}{' '}
+              {translate(locale, 'items')}
+            </strong>
+          </article>
+        ))}
+      </div>
+    </section>
+  )
+}

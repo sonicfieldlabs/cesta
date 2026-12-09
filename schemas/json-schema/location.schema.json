@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/location.schema.json",
+  "title": "Cesta Location",
+  "type": "object",
+  "required": ["id", "role", "label", "source", "privacy", "created_at", "updated_at"],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "role": {
+      "enum": [
+        "capture",
+        "listening",
+        "activity_route",
+        "representative",
+        "publication",
+        "source_described",
+        "other"
+      ]
+    },
+    "geometry": { "$ref": "common.schema.json#/$defs/geoJsonGeometry" },
+    "public_geometry": { "$ref": "common.schema.json#/$defs/geoJsonGeometry" },
+    "bbox": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "items": false
+    },
+    "label": { "type": "string", "minLength": 1 },
+    "accuracy_m": { "type": "number", "minimum": 0 },
+    "altitude_m": { "type": "number" },
+    "source": { "enum": ["manual", "device", "embedded", "inherited", "import"] },
+    "privacy": { "$ref": "common.schema.json#/$defs/locationPrivacy" },
+    "municipality": { "type": "string" },
+    "administrative_area": { "type": "string" },
+    "country_code": { "type": "string", "pattern": "^[A-Z]{2}$" },
+    "notes": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

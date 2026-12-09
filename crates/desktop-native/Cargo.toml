@@ -1,0 +1,27 @@
+[package]
+name = "cesta-desktop-native"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Native local-library and audio-ingestion core for Cesta Desktop."
+
+[dependencies]
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "serde"] }
+mime_guess = "2.0.5"
+rusqlite = { version = "0.42.0", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149", features = ["preserve_order"] }
+sha2 = "0.11.1"
+thiserror = "2.0.18"
+uuid = { version = "1.21.0", features = ["serde", "v7"] }
+
+[dev-dependencies]
+tempfile = "3.26.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+

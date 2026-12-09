@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Cesta">
+  <rect width="512" height="512" rx="112" fill="#f0ede5"/>
+  <path d="M104 196h304l-25 198a36 36 0 0 1-36 32H165a36 36 0 0 1-36-32z" fill="#252b2a"/>
+  <path d="M176 197c5-57 34-101 80-101s75 44 80 101" fill="none" stroke="#252b2a" stroke-linecap="round" stroke-width="28"/>
+  <path d="M176 270c29 21 53 21 80 0 27-21 51-21 80 0" fill="none" stroke="#e56c42" stroke-linecap="round" stroke-width="18"/>
+  <path d="M176 326c29 21 53 21 80 0 27-21 51-21 80 0" fill="none" stroke="#f0ede5" stroke-linecap="round" stroke-width="18"/>
+</svg>

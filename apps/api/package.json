@@ -1,0 +1,29 @@
+{
+  "name": "@cesta/api",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cesta/api-contract": "workspace:*",
+    "@cesta/domain": "workspace:*",
+    "@cesta/export": "workspace:*",
+    "@cesta/integrations": "workspace:*",
+    "@cesta/server": "workspace:*",
+    "fastify": "^5.12.8",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cesta/client": "workspace:*",
+    "@cesta/testing": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  }
+}

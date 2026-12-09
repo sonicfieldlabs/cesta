@@ -1,0 +1,363 @@
+import { describe, expect, it } from 'vitest'
+import {
+  createStableId,
+  type ListeningScore,
+  type SoundTrack,
+  type SoundTrackCue,
+  type StableId,
+} from '@cesta/domain'
+import { cloneSeedItems } from '@cesta/testing'
+import type { SoundCueRuntime } from '../src/features/workstation/store.js'
+import {
+  SOURCE_DRIFT_TOLERANCE_SECONDS,
+  collectScoreReferences,
+  listeningReferenceEntries,
+  cueIsAudible,
+  isPlaybackInterruption,
+  resolvePlaybackOrigin,
+  shouldSetSourceTime,
+  soundCueIsAudible,
+  soundCueVolume,
+  trackIsAudible,
+} from '../src/features/composer/playback.js'
+
+const scoreId = createStableId(1_723_300_000_000)
+const trackId = createStableId(1_723_300_000_001)
+const cueId = createStableId(1_723_300_000_002)
+
+function soundCue(overrides: Partial<SoundTrackCue> = {}): SoundTrackCue {
+  return {
+    id: cueId,
+    trackId,
+    kind: 'sound',
+    order: 0,
+    startMs: 1_000,
+    durationMs: 10_000,
+    audioAssetId: createStableId(1_723_300_000_003),
+    sourceStartMs: 0,
+    sourceEndMs: 10_000,
+    ...overrides,
+  }
+}
+
+function cueRuntime(overrides: Partial<SoundCueRuntime> = {}): SoundCueRuntime {
+  return { cueId, gainDb: 0, muted: false, solo: false, normalized: false, ...overrides }
+}
+
+function soundTrack(overrides: Partial<SoundTrack['mixer']> = {}): SoundTrack {
+  return {
+    id: trackId,
+    scoreId,
+    kind: 'sound',
+    name: 'Sound',
+    order: 0,
+    mixer: { gainDb: 0, pan: 0, muted: false, solo: false, ...overrides },
+    automationLanes: [],
+    cues: [],
+  }
+}
+
+function audibleState() {
+  return {
+    playheadMs: 2_000,
+    trackAudible: true,
+    codedSilenceActive: false,
+    assetResolved: true,
+  }
+}
+
+describe('resolvePlaybackOrigin', () => {
+  it('keeps the same anchor between seeks so timing stays drift-free', () => {
+    const anchor = resolvePlaybackOrigin(undefined, 5_000, 2_000, 0)
+    expect(anchor).toEqual({ origin: 3_000, seekGeneration: 0 })
+    expect(resolvePlaybackOrigin(anchor, 5_016, 2_016, 0)).toBe(anchor)
+  })
+
+  it('re-anchors from the moved playhead when the seek generation changes', () => {
+    const anchor = resolvePlaybackOrigin(undefined, 5_000, 2_000, 0)
+    const reanchored = resolvePlaybackOrigin(anchor, 5_016, 30_000, 1)
+    expect(reanchored).toEqual({ origin: -24_984, seekGeneration: 1 })
+    expect(5_016 - reanchored.origin).toBe(30_000)
+  })
+})
+
+describe('shouldSetSourceTime', () => {
+  it('snaps exactly on entry into the cue window regardless of drift', () => {
+    expect(shouldSetSourceTime(false, 1.5, 1.5)).toBe(true)
+    expect(shouldSetSourceTime(false, 0, 0.2)).toBe(true)
+  })
+
+  it('corrects only drift beyond the tolerance while inside the window', () => {
+    expect(SOURCE_DRIFT_TOLERANCE_SECONDS).toBe(0.08)
+    expect(shouldSetSourceTime(true, 1.5, 1.55)).toBe(false)
+    expect(shouldSetSourceTime(true, 1.5, 1.6)).toBe(true)
+    expect(shouldSetSourceTime(true, 1.6, 1.5)).toBe(true)
+  })
+})
+
+describe('isPlaybackInterruption', () => {
+  it('recognizes only AbortError-class play() interruptions', () => {
+    expect(isPlaybackInterruption(new DOMException('interrupted', 'AbortError'))).toBe(true)
+    expect(isPlaybackInterruption(new DOMException('unsupported', 'NotSupportedError'))).toBe(false)
+    expect(isPlaybackInterruption(new Error('network'))).toBe(false)
+    expect(isPlaybackInterruption(undefined)).toBe(false)
+  })
+})
+
+describe('soundCueIsAudible', () => {
+  it('is inaudible when the referenced asset cannot be resolved', () => {
+    expect(soundCueIsAudible(soundCue(), cueRuntime(), audibleState())).toBe(true)
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), { ...audibleState(), assetResolved: false }),
+    ).toBe(false)
+  })
+
+  it('lets an active coded silence override an otherwise audible cue', () => {
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), {
+        ...audibleState(),
+        codedSilenceActive: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('treats cue windows as start-inclusive and end-exclusive', () => {
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), { ...audibleState(), playheadMs: 999 }),
+    ).toBe(false)
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), { ...audibleState(), playheadMs: 1_000 }),
+    ).toBe(true)
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), { ...audibleState(), playheadMs: 11_000 }),
+    ).toBe(false)
+  })
+
+  it('ignores cue-level solo while honoring cue mute and track state', () => {
+    // A migrated solo:true cue must not silence its unsoloed neighbors.
+    expect(cueIsAudible(cueRuntime({ solo: true }))).toBe(true)
+    expect(cueIsAudible(cueRuntime({ solo: false }))).toBe(true)
+    expect(cueIsAudible(cueRuntime({ muted: true, solo: true }))).toBe(false)
+    expect(soundCueIsAudible(soundCue(), cueRuntime({ muted: true }), audibleState())).toBe(false)
+    expect(
+      soundCueIsAudible(soundCue(), cueRuntime(), { ...audibleState(), trackAudible: false }),
+    ).toBe(false)
+  })
+
+  it('honors track-level mixer solo exactly as before', () => {
+    expect(trackIsAudible(soundTrack({ solo: true }), true)).toBe(true)
+    expect(trackIsAudible(soundTrack({ solo: false }), true)).toBe(false)
+    expect(trackIsAudible(soundTrack({ solo: false }), false)).toBe(true)
+    expect(trackIsAudible(soundTrack({ muted: true, solo: true }), true)).toBe(false)
+  })
+})
+
+describe('soundCueVolume', () => {
+  it('applies the normalization preview only when normalization is on', () => {
+    const cue = soundCue()
+    const stored = cueRuntime({ normalized: false, normalizationGainDb: -6 })
+    expect(soundCueVolume(cue, stored, 5_000, 0)).toBe(1)
+    const applied = cueRuntime({ normalized: true, normalizationGainDb: -6 })
+    expect(soundCueVolume(cue, applied, 5_000, 0)).toBeCloseTo(Math.pow(10, -6 / 20))
+  })
+
+  it('keeps fade math unchanged at cue boundaries', () => {
+    const cue = soundCue({
+      fadeIn: { durationMs: 2_000, curve: 'linear' },
+      fadeOut: { durationMs: 2_000, curve: 'linear' },
+    })
+    const runtime = cueRuntime()
+    expect(soundCueVolume(cue, runtime, 0, 0)).toBe(0)
+    expect(soundCueVolume(cue, runtime, 1_000, 0)).toBeCloseTo(0.5)
+    expect(soundCueVolume(cue, runtime, 5_000, 0)).toBe(1)
+    expect(soundCueVolume(cue, runtime, 9_000, 0)).toBeCloseTo(0.5)
+    expect(soundCueVolume(cue, runtime, 10_000, 0)).toBe(0)
+    expect(soundCueVolume(cue, runtime, 5_000, -6)).toBeCloseTo(Math.pow(10, -6 / 20))
+  })
+})
+
+describe('collectScoreReferences', () => {
+  it('keeps superseded Listening IDs resolvable for existing score cues', () => {
+    const item = cloneSeedItems().find((candidate) => candidate.listeningRecords.length > 0)!
+    const earlier = item.listeningRecords[0]!
+    const current = {
+      ...earlier,
+      id: createStableId(1_723_300_000_099),
+      revisesRecordId: earlier.id,
+      body: 'Revised listening',
+    }
+    item.listeningRecords = [earlier, current]
+    const entries = listeningReferenceEntries([item])
+    expect(entries.get(earlier.id)?.record.body).toBe(earlier.body)
+    expect(entries.get(current.id)?.record.body).toBe('Revised listening')
+    const now = new Date().toISOString()
+    const listeningTrackId = createStableId(1_723_300_000_100)
+    const score: ListeningScore = {
+      id: scoreId,
+      workspaceId: createStableId(1_723_300_000_101),
+      title: 'Historical Listening score',
+      durationMs: 10_000,
+      tracks: [
+        {
+          id: listeningTrackId,
+          scoreId,
+          kind: 'listening',
+          name: 'Listening',
+          order: 0,
+          cues: [
+            {
+              id: createStableId(1_723_300_000_102),
+              trackId: listeningTrackId,
+              kind: 'listening',
+              order: 0,
+              startMs: 0,
+              durationMs: 5_000,
+              listeningRecordId: earlier.id,
+            },
+          ],
+        },
+      ],
+      codedSilences: [],
+      createdByUserId: createStableId(1_723_300_000_103),
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    }
+    expect(
+      collectScoreReferences(score, {
+        resolveNote: () => undefined,
+        resolveListeningRecord: (id) => entries.get(id)?.record,
+        resolveAudioAsset: () => undefined,
+      }).listeningRecords,
+    ).toEqual([earlier])
+  })
+
+  it('collects deduped references across every track of each kind', () => {
+    const items = cloneSeedItems()
+    const soundItem = items.find((item) => item.audioAssets.length > 0)!
+    const asset = soundItem.audioAssets[0]!
+    const listeningItem = items.find((item) => item.listeningRecords.length > 0)!
+    const record = listeningItem.listeningRecords[0]!
+    const now = new Date().toISOString()
+    const note = {
+      id: createStableId(1_723_300_000_010),
+      workspaceId: createStableId(1_723_300_000_011),
+      body: 'Listening note',
+      language: 'en' as const,
+      tags: [],
+      createdByUserId: createStableId(1_723_300_000_012),
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    }
+    const missingId = createStableId(1_723_300_000_013)
+    const textCue = (id: StableId, ownTrackId: StableId, noteId: StableId) => ({
+      id,
+      trackId: ownTrackId,
+      kind: 'text' as const,
+      order: 0,
+      startMs: 0,
+      durationMs: 1_000,
+      noteId,
+    })
+    const trackIds = Array.from({ length: 6 }, (_, index) =>
+      createStableId(1_723_300_000_020 + index),
+    ) as [StableId, StableId, StableId, StableId, StableId, StableId]
+    const score: ListeningScore = {
+      id: scoreId,
+      workspaceId: createStableId(1_723_300_000_011),
+      title: 'Score',
+      durationMs: 60_000,
+      tracks: [
+        {
+          id: trackIds[0],
+          scoreId,
+          kind: 'text',
+          name: 'Text',
+          order: 0,
+          cues: [textCue(createStableId(1_723_300_000_030), trackIds[0], note.id)],
+        },
+        {
+          id: trackIds[1],
+          scoreId,
+          kind: 'text',
+          name: 'Text 2',
+          order: 1,
+          cues: [
+            textCue(createStableId(1_723_300_000_031), trackIds[1], note.id),
+            textCue(createStableId(1_723_300_000_032), trackIds[1], missingId),
+          ],
+        },
+        {
+          id: trackIds[2],
+          scoreId,
+          kind: 'listening',
+          name: 'Listening',
+          order: 2,
+          cues: [
+            {
+              id: createStableId(1_723_300_000_033),
+              trackId: trackIds[2],
+              kind: 'listening',
+              order: 0,
+              startMs: 0,
+              durationMs: 1_000,
+              listeningRecordId: record.id,
+            },
+          ],
+        },
+        {
+          id: trackIds[3],
+          scoreId,
+          kind: 'listening',
+          name: 'Listening 2',
+          order: 3,
+          cues: [
+            {
+              id: createStableId(1_723_300_000_034),
+              trackId: trackIds[3],
+              kind: 'listening',
+              order: 0,
+              startMs: 2_000,
+              durationMs: 1_000,
+              listeningRecordId: record.id,
+            },
+          ],
+        },
+        {
+          ...soundTrack(),
+          id: trackIds[4],
+          order: 4,
+          cues: [soundCue({ trackId: trackIds[4], audioAssetId: asset.id })],
+        },
+        {
+          ...soundTrack(),
+          id: trackIds[5],
+          name: 'Sound 2',
+          order: 5,
+          cues: [
+            soundCue({
+              id: createStableId(1_723_300_000_035),
+              trackId: trackIds[5],
+              audioAssetId: asset.id,
+            }),
+          ],
+        },
+      ],
+      codedSilences: [],
+      createdByUserId: createStableId(1_723_300_000_012),
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    }
+
+    const references = collectScoreReferences(score, {
+      resolveNote: (id) => (id === note.id ? note : undefined),
+      resolveListeningRecord: (id) => (id === record.id ? record : undefined),
+      resolveAudioAsset: (id) => (id === asset.id ? asset : undefined),
+    })
+    expect(references.notes).toEqual([note])
+    expect(references.listeningRecords).toEqual([record])
+    expect(references.audioAssets).toEqual([asset])
+  })
+})

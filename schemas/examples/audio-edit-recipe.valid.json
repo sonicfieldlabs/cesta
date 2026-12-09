@@ -1,0 +1,22 @@
+{
+  "id": "urn:uuid:019c0000-0000-7000-8000-000000000811",
+  "family_id": "urn:uuid:019c0000-0000-7000-8000-000000000811",
+  "item_id": "urn:uuid:019c0000-0000-7000-8000-000000000003",
+  "source_asset_id": "urn:uuid:019c0000-0000-7000-8000-000000000101",
+  "version": 1,
+  "name": "Listening excerpt",
+  "operations": [
+    { "type": "trim", "start_ms": 1200, "end_ms": 73400 },
+    { "type": "fade_in", "duration_ms": 250, "curve": "qsin" },
+    { "type": "fade_out", "duration_ms": 1200, "curve": "qsin" },
+    { "type": "gain", "db": -1.5 }
+  ],
+  "output": {
+    "container": "wav",
+    "codec": "pcm_s24le",
+    "sample_rate_policy": "preserve",
+    "channel_policy": "preserve"
+  },
+  "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000001",
+  "created_at": "2026-08-10T18:00:00.000Z"
+}

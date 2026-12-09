@@ -1,0 +1,141 @@
+/* DAW live auditioning, fade overlays, and 5-stage Parametric EQ modal */
+.audio-editor__audition-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.65rem;
+}
+
+.audio-editor__audition-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.audio-editor__fade-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.audio-editor__playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent, #2e6b5e);
+  pointer-events: none;
+}
+
+.audio-editor__eq-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  border: 1px solid var(--accent, var(--line));
+  color: var(--accent, var(--ink));
+}
+
+.eq-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(14, 15, 13, 0.76);
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+}
+
+.eq-modal {
+  width: min(820px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1.15rem;
+  display: grid;
+  gap: 0.9rem;
+}
+
+.eq-modal__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.eq-modal__title {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.eq-modal__title h3 {
+  margin: 0;
+}
+
+.eq-modal__title small {
+  color: var(--muted);
+}
+
+.eq-modal__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.eq-modal__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.eq-modal__canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  display: block;
+}
+
+.eq-modal__stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.65rem;
+}
+
+.eq-stage {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.65rem;
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.eq-stage legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.eq-slider {
+  display: grid;
+  gap: 0.15rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.eq-slider input[type='range'] {
+  width: 100%;
+}

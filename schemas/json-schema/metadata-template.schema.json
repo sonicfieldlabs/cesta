@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/metadata-template.schema.json",
+  "title": "Cesta Project Metadata Template",
+  "type": "object",
+  "required": [
+    "id",
+    "project_id",
+    "name",
+    "fields",
+    "allowed_geometry_types",
+    "default_location_privacy",
+    "publication_requires_consent",
+    "publication_requires_rights_holder",
+    "created_by_user_id",
+    "revision",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "project_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "name": { "$ref": "#/$defs/bilingualText" },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/templateField" }
+    },
+    "allowed_geometry_types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["Point", "LineString", "Polygon", "MultiPolygon"] }
+    },
+    "default_location_privacy": { "$ref": "common.schema.json#/$defs/locationPrivacy" },
+    "publication_requires_consent": { "type": "boolean" },
+    "publication_requires_rights_holder": { "type": "boolean" },
+    "created_by_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "bilingualText": {
+      "type": "object",
+      "required": ["en", "es"],
+      "properties": {
+        "en": { "type": "string", "minLength": 1 },
+        "es": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "vocabularyEntry": {
+      "type": "object",
+      "required": ["value", "label"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1 },
+        "label": { "$ref": "#/$defs/bilingualText" }
+      },
+      "additionalProperties": false
+    },
+    "templateField": {
+      "type": "object",
+      "required": ["key", "label", "visible", "requirement", "editable_by"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^(title|summary|activityId|eventDate|place|municipality|tags|visibility|rightsHolder|license|consentStatus|sensitivity|publicLocationPolicy|custom:.+)$"
+        },
+        "label": { "$ref": "#/$defs/bilingualText" },
+        "help_text": { "$ref": "#/$defs/bilingualText" },
+        "visible": { "type": "boolean" },
+        "requirement": { "enum": ["optional", "submission", "publication"] },
+        "editable_by": { "enum": ["participant", "coordinator"] },
+        "default_value": true,
+        "vocabulary": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/vocabularyEntry" }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,319 @@
+/* Field Recorder & BirdNET 2.4 Bioacoustics styles */
+.field-recorder-page {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.recorder-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 1.15rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.recorder-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.85rem;
+  align-items: end;
+}
+
+.recorder-device-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.recorder-device-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.recorder-visualizer {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  display: block;
+}
+
+.recorder-meters {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.recorder-meter-row {
+  display: grid;
+  grid-template-columns: 2rem 1fr 5.5rem auto;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+}
+
+.recorder-meter-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+
+.recorder-meter-rms {
+  height: 100%;
+  background: linear-gradient(90deg, #3b8269 0%, #c89d3c 78%, #d45447 95%);
+  transition: width 40ms linear;
+}
+
+.recorder-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+}
+
+.recorder-clip-badge {
+  background: #c83e31;
+  color: #fff;
+  padding: 0.1rem 0.38rem;
+  border-radius: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.recorder-telemetry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-radius: 6px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.03));
+  border: 1px solid var(--line);
+}
+
+.recorder-telemetry div {
+  display: grid;
+  gap: 0.12rem;
+}
+
+.recorder-telemetry small {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.recorder-telemetry strong {
+  font-size: 0.95rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.recorder-bands {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.55rem;
+}
+
+.recorder-band {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.recorder-band__bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+
+.recorder-band__bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent, #2e6b5e);
+}
+
+.recorder-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.recorder-marker-bar {
+  display: flex;
+  flex: 1;
+  min-width: 220px;
+  gap: 0.45rem;
+}
+
+.recorder-marker-bar input {
+  flex: 1;
+}
+
+.recorder-markers-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.recorder-markers-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 0.84rem;
+}
+
+.recorder-markers-list code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted);
+}
+
+.recorder-markers-list input {
+  flex: 1;
+}
+
+.recorder-review__audio {
+  width: 100%;
+}
+
+.recorder-review__actions,
+.recorder-calibration__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.recorder-birdnet-summary {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.03));
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.recorder-birdnet-summary ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+/* BirdNET Settings Section */
+.birdnet-settings {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.birdnet-settings__controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.85rem;
+  align-items: end;
+}
+
+.birdnet-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.birdnet-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.birdnet-status-pill[data-installed='true'] {
+  border-color: var(--accent, #2e6b5e);
+  color: var(--accent, #2e6b5e);
+}
+
+.birdnet-progress {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.birdnet-progress__bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+
+.birdnet-progress__bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent, #2e6b5e);
+  transition: width 120ms ease;
+}
+
+.birdnet-notice {
+  font-size: 0.85rem;
+  color: var(--accent, var(--ink));
+  margin: 0;
+}
+
+.recorder-recovery header {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.recorder-recovery__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.recorder-recovery__list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.recorder-recovery__list li > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.recorder-recovery__actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.recorder-review__download {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+}
+
+.recorder-storage-notice {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--warning, #c9972b);
+  border-radius: 6px;
+  font-size: 0.9rem;
+}

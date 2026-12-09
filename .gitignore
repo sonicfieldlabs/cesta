@@ -1,0 +1,15 @@
+node_modules/
+target/
+apps/desktop/src-tauri/gen/
+dist/
+coverage/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.turbo/
+.vite/
+tmp/
+output/
+apps/desktop/src-tauri/target/

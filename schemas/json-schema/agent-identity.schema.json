@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/agent-identity.schema.json",
+  "title": "Cesta Agent Identity",
+  "type": "object",
+  "required": [
+    "id",
+    "workspace_id",
+    "project_id",
+    "actor_id",
+    "display_name",
+    "provider_or_runtime",
+    "model",
+    "model_version",
+    "harness",
+    "responsible_policy",
+    "capabilities",
+    "enabled",
+    "created_at",
+    "updated_at",
+    "revision"
+  ],
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "project_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "actor_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "display_name": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "provider_or_runtime": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "model_version": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "harness": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "responsible_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "responsible_policy": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "research-integration-policy.schema.json#/$defs/capability" }
+    },
+    "enabled": { "type": "boolean" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1 }
+  },
+  "additionalProperties": false
+}

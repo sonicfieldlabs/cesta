@@ -1,0 +1,6 @@
+# One Rust release for local checks, CI and desktop releases, so a new stable lint cannot turn the
+# gates red without a code change. Update it deliberately, together with the workflow pins.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

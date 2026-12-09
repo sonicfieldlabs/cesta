@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/cesta-project-bundle.schema.json",
+  "title": "Cesta Project Bundle",
+  "type": "object",
+  "required": [
+    "$schema",
+    "schema_version",
+    "bundle_id",
+    "exported_at",
+    "content_mode",
+    "omitted_asset_ids",
+    "project",
+    "project_template",
+    "activities",
+    "items",
+    "manifest"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "https://labs.sonicfield.org/cesta/schemas/0.1.0/cesta-project-bundle.schema.json"
+    },
+    "schema_version": { "const": "0.1.0" },
+    "bundle_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "content_mode": { "enum": ["complete", "metadata_only"] },
+    "omitted_asset_ids": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/stableId" },
+      "uniqueItems": true
+    },
+    "omitted_attachment_ids": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/stableId" },
+      "uniqueItems": true
+    },
+    "project": { "$ref": "project.schema.json" },
+    "project_template": { "$ref": "metadata-template.schema.json" },
+    "activities": { "type": "array", "items": { "$ref": "activity.schema.json" } },
+    "items": { "type": "array", "items": { "$ref": "item.schema.json" } },
+    "manifest": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256", "size_bytes", "kind"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\).+$"
+          },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "kind": { "enum": ["metadata", "asset", "attachment", "export", "documentation"] },
+          "item_id": { "$ref": "common.schema.json#/$defs/stableId" },
+          "asset_id": { "$ref": "common.schema.json#/$defs/stableId" },
+          "attachment_id": { "$ref": "common.schema.json#/$defs/stableId" },
+          "asset_role": {
+            "enum": [
+              "original",
+              "preservation_master",
+              "alternate",
+              "attachment",
+              "edited_derivative",
+              "web_preview",
+              "channel_preview",
+              "excerpt",
+              "external_reference"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

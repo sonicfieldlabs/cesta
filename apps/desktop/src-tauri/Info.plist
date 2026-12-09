@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Cesta uses the microphone only when you choose to record audio into your local Library.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Cesta reads your location only when you ask it to place a recording or record on the map. The exact position stays in your local Library unless you choose to share it.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Cesta reads your location only when you ask it to place a recording or record on the map. The exact position stays in your local Library unless you choose to share it.</string>
+  </dict>
+</plist>

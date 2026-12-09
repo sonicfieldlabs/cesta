@@ -1,0 +1,11 @@
+{
+  "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+  "external_processing_enabled": true,
+  "allowed_agent_ids": ["urn:uuid:019c0000-0000-7000-8000-000000000901"],
+  "allowed_capabilities": ["get_item", "create_listening_record", "export_record"],
+  "allowed_runtimes": ["local-moss"],
+  "require_item_machine_processing_permission": true,
+  "updated_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+  "updated_at": "2026-08-10T20:05:00.000Z",
+  "revision": 1
+}

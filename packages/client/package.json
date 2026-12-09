@@ -1,0 +1,30 @@
+{
+  "name": "@cesta/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cesta/api-contract": "workspace:*",
+    "@cesta/domain": "workspace:*",
+    "@cesta/export": "workspace:*",
+    "@cesta/geospatial": "workspace:*"
+  },
+  "devDependencies": {
+    "@cesta/server": "workspace:*",
+    "@cesta/testing": "workspace:*",
+    "fake-indexeddb": "6.2.8"
+  }
+}

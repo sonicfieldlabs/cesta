@@ -1,0 +1,103 @@
+{
+  "$schema": "https://labs.sonicfield.org/cesta/schemas/0.1.0/item.schema.json",
+  "@context": [
+    "https://schema.org",
+    "https://www.w3.org/ns/anno.jsonld",
+    {
+      "cesta": "https://labs.sonicfield.org/ns/cesta/",
+      "dc": "http://purl.org/dc/terms/"
+    }
+  ],
+  "schema_version": "0.1.0",
+  "id": "urn:uuid:019c0000-0000-7000-8000-000000000100",
+  "workspace_id": "urn:uuid:019c0000-0000-7000-8000-000000000001",
+  "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000010",
+  "activity_id": "urn:uuid:019c0000-0000-7000-8000-000000000020",
+  "owner_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+  "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+  "title": "Under the ceiba after rain",
+  "summary": "A listening-only Item created during a quiet interval.",
+  "status": "reviewed",
+  "visibility": "project",
+  "derived_kind": "listening",
+  "language": "en",
+  "tags": ["rain", "canopy", "road"],
+  "custom_fields": {},
+  "provenance": {
+    "/title": {
+      "source": "user",
+      "actor_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+      "updated_at": "2026-08-05T21:42:00.000Z"
+    }
+  },
+  "contributors": [
+    {
+      "actor_id": "urn:uuid:019c0000-0000-7000-8000-000000000030",
+      "user_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+      "roles": ["listener"]
+    }
+  ],
+  "audio_assets": [],
+  "capture_events": [],
+  "listening_records": [
+    {
+      "id": "urn:uuid:019c0000-0000-7000-8000-000000000300",
+      "item_id": "urn:uuid:019c0000-0000-7000-8000-000000000100",
+      "target": { "type": "item" },
+      "author_identity_id": "urn:uuid:019c0000-0000-7000-8000-000000000040",
+      "actor_kind": "human",
+      "body": "Rain leaves a fine crackle in the canopy. The road is present, but softened.",
+      "language": "en",
+      "listened_at": {
+        "local": "2026-08-05T16:42:00",
+        "time_zone": "America/Bogota",
+        "utc": "2026-08-05T21:42:00.000Z",
+        "source": "user",
+        "confirmed": true
+      },
+      "location_id": "urn:uuid:019c0000-0000-7000-8000-000000000401",
+      "method": "in_situ",
+      "visibility": "project",
+      "epistemic_summary": ["heard"],
+      "statements": [
+        {
+          "id": "urn:uuid:019c0000-0000-7000-8000-000000000310",
+          "category": "heard",
+          "body": "Fine rain above a softened road."
+        }
+      ],
+      "annotations": [],
+      "custom_fields": {},
+      "created_at": "2026-08-05T21:42:00.000Z",
+      "updated_at": "2026-08-05T21:42:00.000Z",
+      "revision": 1
+    }
+  ],
+  "locations": [
+    {
+      "id": "urn:uuid:019c0000-0000-7000-8000-000000000401",
+      "role": "listening",
+      "geometry": { "type": "Point", "coordinates": [-75.638, 6.09] },
+      "public_geometry": { "type": "Point", "coordinates": [-75.638, 6.09] },
+      "label": "Caldas, Antioquia",
+      "source": "manual",
+      "privacy": "blurred",
+      "municipality": "Caldas",
+      "administrative_area": "Antioquia",
+      "country_code": "CO",
+      "created_at": "2026-08-05T21:42:00.000Z",
+      "updated_at": "2026-08-05T21:42:00.000Z"
+    }
+  ],
+  "rights": {
+    "license": "all-rights-reserved",
+    "consent_status": "pending",
+    "sensitivity": "normal",
+    "publication_allowed": false,
+    "machine_processing_allowed": false,
+    "public_location_policy": "blurred"
+  },
+  "created_at": "2026-08-05T21:42:00.000Z",
+  "updated_at": "2026-08-05T21:42:00.000Z",
+  "revision": 4
+}

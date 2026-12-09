@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/common.schema.json",
+  "title": "Cesta common definitions",
+  "$defs": {
+    "stableId": {
+      "type": "string",
+      "pattern": "^urn:uuid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "localizedText": {
+      "type": "object",
+      "properties": {
+        "en": { "type": "string", "minLength": 1 },
+        "es": { "type": "string", "minLength": 1 }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "visibility": {
+      "enum": ["private", "project", "link", "public", "restricted"]
+    },
+    "itemStatus": {
+      "enum": ["draft", "submitted", "reviewed", "published", "archived"]
+    },
+    "derivedKind": {
+      "enum": ["recording", "listening", "media", "mixed"]
+    },
+    "downloadPolicy": {
+      "enum": ["public_original", "pool_only", "preview_only", "none"]
+    },
+    "recordingCategory": {
+      "enum": [
+        "soundscape",
+        "bioacoustics",
+        "testimony",
+        "interview",
+        "traditional_music",
+        "craft_work",
+        "public_space",
+        "water_weather",
+        "experiment",
+        "other"
+      ]
+    },
+    "acousticEnvironment": {
+      "enum": ["natural", "rural", "urban", "indoor", "mixed"]
+    },
+    "mediaAttachment": {
+      "type": "object",
+      "required": [
+        "id",
+        "item_id",
+        "kind",
+        "original_filename",
+        "storage_uri",
+        "mime_type",
+        "file_size_bytes",
+        "sha256",
+        "order",
+        "visibility",
+        "created_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/stableId" },
+        "item_id": { "$ref": "#/$defs/stableId" },
+        "kind": { "enum": ["image", "sketch", "document", "video", "other"] },
+        "original_filename": { "type": "string", "minLength": 1 },
+        "storage_uri": { "type": "string", "minLength": 1 },
+        "preview_uri": { "type": "string", "minLength": 1 },
+        "mime_type": { "type": "string", "minLength": 1 },
+        "file_size_bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "caption": { "type": "string" },
+        "alt_text": { "type": "string" },
+        "is_cover": { "type": "boolean" },
+        "order": { "type": "integer", "minimum": 0 },
+        "exif_stripped": { "type": "boolean" },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "locationPrivacy": {
+      "enum": ["exact", "blurred", "area_only", "hidden"]
+    },
+    "geoJsonGeometry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "properties": {
+            "type": { "const": "Point" },
+            "coordinates": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                { "type": "number", "minimum": -180, "maximum": 180 },
+                { "type": "number", "minimum": -90, "maximum": 90 }
+              ],
+              "items": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "properties": {
+            "type": { "const": "LineString" },
+            "coordinates": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "prefixItems": [
+                  { "type": "number", "minimum": -180, "maximum": 180 },
+                  { "type": "number", "minimum": -90, "maximum": 90 }
+                ],
+                "items": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "properties": {
+            "type": { "const": "Polygon" },
+            "coordinates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 4,
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "prefixItems": [
+                    { "type": "number", "minimum": -180, "maximum": 180 },
+                    { "type": "number", "minimum": -90, "maximum": 90 }
+                  ],
+                  "items": false
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "properties": {
+            "type": { "const": "MultiPolygon" },
+            "coordinates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "array",
+                  "minItems": 4,
+                  "items": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "prefixItems": [
+                      { "type": "number", "minimum": -180, "maximum": 180 },
+                      { "type": "number", "minimum": -90, "maximum": 90 }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "situatedDateTime": {
+      "type": "object",
+      "required": ["source", "confirmed"],
+      "properties": {
+        "local": { "type": "string" },
+        "time_zone": { "type": "string", "minLength": 1 },
+        "utc": { "type": "string", "format": "date-time" },
+        "source": {
+          "enum": [
+            "user",
+            "embedded_bwf",
+            "embedded_ixml",
+            "embedded_generic",
+            "filename",
+            "filesystem",
+            "inherited",
+            "ingest"
+          ]
+        },
+        "confirmed": { "type": "boolean" },
+        "raw": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "provenanceEntry": {
+      "type": "object",
+      "required": ["source", "updated_at"],
+      "properties": {
+        "source": { "enum": ["user", "detected", "inherited", "imported", "agent"] },
+        "source_field": { "type": "string" },
+        "actor_id": { "$ref": "#/$defs/stableId" },
+        "extractor": { "type": "string" },
+        "extractor_version": { "type": "string" },
+        "inherited_from_id": { "$ref": "#/$defs/stableId" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "raw_value": true,
+        "accepted_by_user": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "rights": {
+      "type": "object",
+      "required": [
+        "license",
+        "consent_status",
+        "sensitivity",
+        "publication_allowed",
+        "machine_processing_allowed",
+        "public_location_policy"
+      ],
+      "properties": {
+        "rights_holder": { "type": "string" },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Licence identifier: CC-BY-4.0, CC-BY-NC-4.0, CC-BY-SA-4.0, CC0-1.0 or all-rights-reserved. Cesta writes these identifiers; readers also accept the display spellings older versions stored (for example \"CC BY 4.0\") and keep any other value as a custom licence."
+        },
+        "consent_status": {
+          "enum": ["not_required", "pending", "granted", "restricted", "withdrawn", "unknown"]
+        },
+        "sensitivity": {
+          "enum": ["normal", "personal", "community", "ecological", "confidential"]
+        },
+        "publication_allowed": { "type": "boolean" },
+        "machine_processing_allowed": { "type": "boolean" },
+        "public_location_policy": { "$ref": "#/$defs/locationPrivacy" },
+        "download_policy": { "$ref": "#/$defs/downloadPolicy" },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "partialRights": {
+      "type": "object",
+      "properties": {
+        "rights_holder": { "type": "string" },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Licence identifier: CC-BY-4.0, CC-BY-NC-4.0, CC-BY-SA-4.0, CC0-1.0 or all-rights-reserved. Cesta writes these identifiers; readers also accept the display spellings older versions stored (for example \"CC BY 4.0\") and keep any other value as a custom licence."
+        },
+        "consent_status": {
+          "enum": ["not_required", "pending", "granted", "restricted", "withdrawn", "unknown"]
+        },
+        "sensitivity": {
+          "enum": ["normal", "personal", "community", "ecological", "confidential"]
+        },
+        "publication_allowed": { "type": "boolean" },
+        "machine_processing_allowed": { "type": "boolean" },
+        "public_location_policy": { "$ref": "#/$defs/locationPrivacy" },
+        "download_policy": { "$ref": "#/$defs/downloadPolicy" },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

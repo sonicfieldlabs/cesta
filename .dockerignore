@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/coverage
+**/target
+apps/desktop/src-tauri/gen
+docs/design/*.png
+tmp
+*.log

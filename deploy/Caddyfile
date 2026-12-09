@@ -1,0 +1,36 @@
+{$CESTA_SITE_ADDRESS::80} {
+  encode zstd gzip
+
+  header {
+    -Server
+    X-Content-Type-Options nosniff
+    Referrer-Policy no-referrer
+  }
+
+  @publicEmbed path /public/projects/*
+
+  handle /api/* {
+    header X-Frame-Options DENY
+    header Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+    reverse_proxy api:4310
+  }
+
+  handle @publicEmbed {
+    header Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    header Content-Security-Policy "default-src 'self'; connect-src 'self' https://tiles.openfreemap.org; img-src 'self' data: blob: https://tiles.openfreemap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'self' {$CESTA_PUBLIC_EMBED_ORIGIN:https://example.invalid}; base-uri 'self'; form-action 'self'"
+    root * /srv
+    try_files {path} /index.html
+    file_server
+  }
+
+  handle {
+    header X-Frame-Options DENY
+    header Permissions-Policy "camera=(), microphone=(self), geolocation=(self)"
+    # Place search (Nominatim) and the pinned BirdNET model download run from the browser.
+    header Content-Security-Policy "default-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com; img-src 'self' data: blob: https://tiles.openfreemap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    root * /srv
+    try_files {path} /index.html
+    file_server
+  }
+}

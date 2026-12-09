@@ -1,0 +1,20 @@
+# Local Network (LAN) / Workshop Compose Override
+# Starts the full Cesta Shared Pool stack (PostgreSQL + API + Worker + Caddy)
+# with local internal HTTPS (`tls internal`) so laptops and phones on the same
+# Wi-Fi network can record field audio, share recordings, and join via QR code
+# with zero cloud vendor dependencies.
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.lan.yaml up -d --build
+
+services:
+  web:
+    environment:
+      CESTA_LAN_ADDRESS: ${CESTA_LAN_ADDRESS:-localhost, cesta.local}
+    ports:
+      - '${CESTA_LAN_HTTP_PORT:-8080}:80'
+      - '${CESTA_LAN_HTTPS_PORT:-8443}:443'
+    volumes:
+      - ./deploy/Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config

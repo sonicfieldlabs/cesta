@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://labs.sonicfield.org/cesta/schemas/0.1.0/research-integration-policy.schema.json",
+  "title": "Cesta Research Integration Policy",
+  "$defs": {
+    "capability": {
+      "enum": [
+        "get_item",
+        "search_items",
+        "create_listening_record",
+        "attach_annotation",
+        "list_project_vocabularies",
+        "export_record"
+      ]
+    }
+  },
+  "type": "object",
+  "required": [
+    "project_id",
+    "external_processing_enabled",
+    "allowed_agent_ids",
+    "allowed_capabilities",
+    "allowed_runtimes",
+    "require_item_machine_processing_permission",
+    "updated_by_user_id",
+    "updated_at",
+    "revision"
+  ],
+  "properties": {
+    "project_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "external_processing_enabled": { "type": "boolean" },
+    "allowed_agent_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "common.schema.json#/$defs/stableId" }
+    },
+    "allowed_capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/capability" }
+    },
+    "allowed_runtimes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "require_item_machine_processing_permission": { "type": "boolean" },
+    "updated_by_user_id": { "$ref": "common.schema.json#/$defs/stableId" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1 }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,44 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: '/'
+    schedule:
+      interval: cron
+      cronjob: '0 10 18 * *'
+      timezone: America/Bogota
+    open-pull-requests-limit: 1
+    groups:
+      security-updates:
+        applies-to: security-updates
+        patterns: ['*']
+      compatible-npm:
+        patterns: ['*']
+        update-types: [minor, patch]
+  - package-ecosystem: cargo
+    directories: ['/crates/desktop-native', '/apps/desktop/src-tauri']
+    schedule:
+      interval: cron
+      cronjob: '0 10 18 * *'
+      timezone: America/Bogota
+    open-pull-requests-limit: 1
+    groups:
+      security-updates:
+        applies-to: security-updates
+        patterns: ['*']
+      compatible-cargo:
+        patterns: ['*']
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule:
+      interval: cron
+      cronjob: '0 10 18 * *'
+      timezone: America/Bogota
+    open-pull-requests-limit: 1
+    groups:
+      security-updates:
+        applies-to: security-updates
+        patterns: ['*']
+      compatible-actions:
+        patterns: ['*']
+        update-types: [minor, patch]
