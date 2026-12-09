@@ -32,8 +32,8 @@
     "@cesta/geospatial": "workspace:*",
     "@cesta/i18n": "workspace:*",
     "@tensorflow/tfjs": "4.22.0",
-    "lucide-react": "^1.72.0",
-    "maplibre-gl": "^6.17.0",
+    "lucide-react": "^1.88.0",
+    "maplibre-gl": "^6.21.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -41,10 +41,10 @@
     "@cesta/testing": "workspace:*",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.9",
-    "@types/react": "^19.3.0",
+    "@testing-library/user-event": "^14.6.14",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "fake-indexeddb": "6.2.8",
+    "fake-indexeddb": "6.2.9",
     "jsdom": "^30.1.3",
     "jsqr": "1.4.0"
   }
