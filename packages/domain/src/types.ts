@@ -597,6 +597,7 @@ export interface Item {
 }
 
 export interface CreateItemInput {
+  createdByActorId?: StableId
   workspaceId: StableId
   projectId: StableId
   activityId?: StableId

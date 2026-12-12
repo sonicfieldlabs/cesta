@@ -16,9 +16,13 @@ import {
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { StatusLabel } from '../../components/StatusLabel.js'
 import { activityName, primaryPlace } from '../../utils.js'
+import { prepareBatch, type BatchRow } from './batch.js'
+import { downloadBytes } from '../../cestaAppHelpers.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
 import { ActivitiesView } from '../activities/ActivitiesView.js'
 
 export function InboxView({
+  actor,
   items,
   projects,
   activities,
@@ -37,7 +41,8 @@ export function InboxView({
   jobs: LocalProcessingJob[]
   locale: Locale
   onOpen: (id: StableId) => void
-  onBulkUpdate: (ids: StableId[], changes: BulkMetadataChanges) => Promise<void>
+  actor?: StableId
+  onBulkUpdate: (rows: BatchRow[]) => Promise<BatchRow[]>
   onRetryJob: (jobId: string) => Promise<void>
   onCreateActivity: (title: string, projectId: StableId) => void
 }) {
@@ -99,7 +104,9 @@ export function InboxView({
     ? activityId
     : ''
 
-  async function applyBulkEdit() {
+  const [receipt, setReceipt] = useState<BatchRow[]>([])
+  useDraftGuard(false, undefined, busy)
+  const preview = useMemo(() => {
     const activity = eligibleActivities.find((candidate) => candidate.id === effectiveActivityId)
     const addTags = tags
       .split(',')
@@ -115,11 +122,31 @@ export function InboxView({
       ...(visibility ? { visibility } : {}),
       ...(Object.keys(rights).length ? { rights } : {}),
     }
-    if (selected.size === 0 || Object.keys(changes).length === 0) return
+    if (!selected.size || !Object.keys(changes).length) return []
+    return prepareBatch(
+      pending.map((row) => row.item).filter((item) => selected.has(item.id)),
+      changes,
+      actor,
+    )
+  }, [
+    selected,
+    actor,
+    pending,
+    eligibleActivities,
+    effectiveActivityId,
+    tags,
+    visibility,
+    consentStatus,
+    license,
+  ])
+  async function applyBulkEdit(rows: BatchRow[]) {
+    if (busy || !rows.length) return
     setBusy(true)
     try {
-      await onBulkUpdate([...selected], changes)
+      setReceipt(await onBulkUpdate(rows))
+      if (rows === receipt) return
       setSelected(new Set())
+      setActivityId('')
       setTags('')
       setVisibility('')
       setConsentStatus('')
@@ -129,6 +156,37 @@ export function InboxView({
     }
   }
 
+  function details(rows: BatchRow[]) {
+    return (
+      <details>
+        <summary>
+          {translate(locale, 'batchPreview')} · {rows.length}
+        </summary>
+        {rows.map((row) => (
+          <div key={row.id}>
+            <strong>
+              {row.title} ·{' '}
+              {translate(
+                locale,
+                (
+                  {
+                    ready: 'batchReady',
+                    skipped: 'batchSkipped',
+                    failed: 'batchFailed',
+                    saved: 'batchSaved',
+                  } as const
+                )[row.status],
+              )}
+            </strong>
+            {row.reason && <p>{row.reason}</p>}
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {JSON.stringify(row.diff, null, 2)}
+            </pre>
+          </div>
+        ))}
+      </details>
+    )
+  }
   return (
     <section className="standard-page inbox-page">
       <header className="page-heading">
@@ -138,6 +196,46 @@ export function InboxView({
         </div>
       </header>
 
+      {receipt.length > 0 && (
+        <section className="bulk-editor" aria-live="polite">
+          {details(receipt)}
+          {receipt.some((r) => r.status === 'failed') && (
+            <button
+              className="button"
+              type="button"
+              disabled={busy}
+              onClick={() => void applyBulkEdit(receipt)}
+            >
+              {translate(locale, 'batchRetry')}
+            </button>
+          )}
+          <button
+            className="text-button"
+            type="button"
+            onClick={() =>
+              downloadBytes(
+                new TextEncoder().encode(
+                  JSON.stringify(
+                    receipt.map(({ id, revision, diff, status, next }) => ({
+                      id,
+                      revision,
+                      diff,
+                      status,
+                      savedRevision: status === 'saved' ? next?.revision : undefined,
+                    })),
+                    null,
+                    2,
+                  ),
+                ),
+                'private-batch.json',
+                'application/json',
+              )
+            }
+          >
+            {translate(locale, 'batchReceipt')}
+          </button>
+        </section>
+      )}
       {pending.length > 0 && (
         <section className="bulk-editor" aria-label={copy.bulkEditor}>
           <header>
@@ -151,6 +249,7 @@ export function InboxView({
               </div>
             </div>
             <button
+              disabled={busy}
               className="text-button"
               type="button"
               onClick={() =>
@@ -164,7 +263,8 @@ export function InboxView({
               {selected.size === pending.length ? copy.clearSelection : copy.selectIncomplete}
             </button>
           </header>
-          <div className="bulk-fields">
+          {preview.length > 0 && details(preview)}
+          <fieldset disabled={busy} className="bulk-fields">
             <label className="field">
               <span>{copy.assignActivity}</span>
               <select
@@ -242,12 +342,12 @@ export function InboxView({
             <button
               className="button button--primary"
               type="button"
-              disabled={busy || selected.size === 0}
-              onClick={applyBulkEdit}
+              disabled={busy || !preview.some((row) => row.status === 'ready')}
+              onClick={() => void applyBulkEdit(preview)}
             >
               {busy ? copy.applying : copy.applyMetadata}
             </button>
-          </div>
+          </fieldset>
         </section>
       )}
 
@@ -264,6 +364,7 @@ export function InboxView({
                   <input
                     type="checkbox"
                     checked={selected.has(item.id)}
+                    disabled={busy}
                     onChange={() => toggleItem(item.id)}
                     aria-label={translate(locale, 'selectTitleForBulkEditing', {
                       title: item.title,

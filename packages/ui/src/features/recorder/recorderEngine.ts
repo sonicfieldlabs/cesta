@@ -1,14 +1,15 @@
 import { aWeightingFilter, createLevelStats, toDbfs, type LevelStatsSummary } from './levels.js'
 import { CAPTURE_WORKLET_PROCESSOR_NAME, CAPTURE_WORKLET_SOURCE } from './captureWorkletSource.js'
 import {
-  appendStoredChunk,
+  claimStoredTake,
+  type TakeLease,
+  type TakeReview,
   beginStoredTake,
   readStoredTakeChunks,
   takeStoreAvailable,
-  updateStoredTake,
   type StoredTake,
 } from './takeStore.js'
-import { buildFieldRecordingFilename, encodePcm16ChunksToWav } from './wavEncoder.js'
+import { buildFieldRecordingFilename, wavParts, takeCapacity } from './wavEncoder.js'
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 
 export type CaptureFormat = 'wav' | 'webm'
@@ -35,6 +36,8 @@ export interface FieldMarker {
 export interface FieldTake {
   /** Identity of the crash-safe copy in the take store; absent for compressed takes. */
   takeId?: string
+  lease?: TakeLease
+  review?: TakeReview
   file: File
   startedAt: Date
   durationMs: number
@@ -65,6 +68,7 @@ export type RecorderStorageIssue =
 export interface FieldRecorderCallbacks {
   onMeter: (reading: LiveMeterReading) => void
   onError: (message: string) => void
+  onInterrupt?: (reason: 'limit' | 'disconnected') => void
   onInputChannels?: (channels: number) => void
   /** The crash-safe copy could not be kept; the take continues in memory only. */
   onStorageIssue?: (issue: RecorderStorageIssue) => void
@@ -95,51 +99,50 @@ export function effectiveRecordingChannels(requested: 1 | 2, inputChannels: numb
   return inputChannels > 0 && inputChannels < requested ? 1 : requested
 }
 
-function newTakeId(): string {
-  try {
-    return crypto.randomUUID()
-  } catch {
-    return `take-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  }
-}
-
-/**
- * Encodes PCM chunks into a WAV File with a single copy of the audio bytes:
- * the encoder's buffer is handed to the File as-is.
- */
 export function pcmChunksToWavFile(
   chunks: readonly Int16Array[],
   sampleRate: number,
   channels: number,
   startedAt: Date,
 ): File {
-  const wavBytes = encodePcm16ChunksToWav(chunks, sampleRate, channels)
-  return new File([wavBytes], buildFieldRecordingFilename(startedAt, 'wav'), {
+  const wavBytes = wavParts(chunks, sampleRate, channels)
+  return new File(wavBytes, buildFieldRecordingFilename(startedAt, 'wav'), {
     type: 'audio/wav',
   })
 }
 
 /** Rebuilds a take from its crash-safe copy. Returns null when no audio was stored. */
 export async function recoverStoredTake(stored: StoredTake): Promise<FieldTake | null> {
-  const chunks = await readStoredTakeChunks(stored.id)
-  const channels = Math.max(1, stored.channels)
-  const totalFrames = chunks.reduce((sum, chunk) => sum + Math.floor(chunk.length / channels), 0)
-  if (totalFrames === 0) return null
-  const startedAt = new Date(stored.startedAt)
-  return {
-    takeId: stored.id,
-    file: pcmChunksToWavFile(chunks, stored.sampleRate, channels, startedAt),
-    startedAt,
-    durationMs: Math.round((totalFrames / stored.sampleRate) * 1000),
-    sampleRate: stored.sampleRate,
-    channels,
-    mimeType: 'audio/wav',
-    micLabel: stored.micLabel,
-    levelStats: stored.levelStats,
-    splOffsetDb: stored.splOffsetDb,
-    markers: [...stored.markers],
-    recovered: true,
-    truncated: stored.status === 'recording',
+  const lease = await claimStoredTake(stored)
+  try {
+    const chunks = await readStoredTakeChunks(stored.id)
+    const channels = Math.max(1, stored.channels)
+    const totalFrames = chunks.reduce((sum, chunk) => sum + Math.floor(chunk.length / channels), 0)
+    if (totalFrames === 0) {
+      await lease.release()
+      return null
+    }
+    const startedAt = new Date(stored.startedAt)
+    return {
+      takeId: stored.id,
+      lease,
+      review: stored.review,
+      file: pcmChunksToWavFile(chunks, stored.sampleRate, channels, startedAt),
+      startedAt,
+      durationMs: Math.round((totalFrames / stored.sampleRate) * 1000),
+      sampleRate: stored.sampleRate,
+      channels,
+      mimeType: 'audio/wav',
+      micLabel: stored.micLabel,
+      levelStats: stored.levelStats,
+      splOffsetDb: stored.splOffsetDb,
+      markers: [...stored.markers],
+      recovered: true,
+      truncated: stored.status === 'recording',
+    }
+  } catch (error) {
+    await lease.release()
+    throw error
   }
 }
 
@@ -162,7 +165,8 @@ export class FieldRecorderSession {
   private micLabel = 'Default microphone'
   private fallbackTimer: number | null = null
   private stopResolver: ((take: FieldTake | null) => void) | null = null
-  private takeId: string | null = null
+  private lease?: TakeLease
+  private recordedFrames = 0
   private chunkIndex = 0
   private persistQueue: Promise<void> = Promise.resolve()
   private persistenceBroken = false
@@ -201,7 +205,7 @@ export class FieldRecorderSession {
 
   /** The take store identity of the recording in progress, when one is being kept. */
   getTakeId(): string | null {
-    return this.takeId
+    return this.lease?.id ?? null
   }
 
   async openMonitor(options: {
@@ -211,8 +215,12 @@ export class FieldRecorderSession {
   }): Promise<{ micLabel: string; sampleRate: number }> {
     await this.close()
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Microphone capture is not available in this browser.')
+      throw new DOMException(
+        'Microphone',
+        globalThis.isSecureContext === false ? 'SecurityError' : 'NotSupportedError',
+      )
     }
+    if (globalThis.isSecureContext === false) throw new DOMException('HTTPS', 'SecurityError')
     const rawAudio = options.rawAudio ?? true
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -227,6 +235,17 @@ export class FieldRecorderSession {
     // While the microphone is open nothing else may play: a take must not capture playback.
     this.focus = claimAudioFocus('recorder', () => undefined, { lock: true })
     const track = stream.getAudioTracks()[0]
+    if (!this.focus) {
+      await this.close()
+      throw new DOMException('Microphone', 'NotReadableError')
+    }
+    track?.addEventListener?.(
+      'ended',
+      () => {
+        if (this.stream === stream) this.callbacks.onInterrupt?.('disconnected')
+      },
+      { once: true },
+    )
     this.micLabel = track?.label || 'Default microphone'
     // The worklet reports the real count once audio flows; the track settings cover a take
     // started before that.
@@ -266,6 +285,7 @@ export class FieldRecorderSession {
             aWeighting: aWeightingFilter(context.sampleRate),
           },
         })
+        worklet.onprocessorerror = () => this.callbacks.onInterrupt?.('disconnected')
         worklet.port.onmessage = ({ data }) => this.handleWorkletMessage(data)
         source.connect(worklet)
         this.workletNode = worklet
@@ -324,7 +344,13 @@ export class FieldRecorderSession {
       this.callbacks.onInputChannels?.(data.channels)
       return
     }
+    if (data.type === 'limit') {
+      this.callbacks.onInterrupt?.('limit')
+      return
+    }
     if (data.type === 'level') {
+      if (this.startedAt && data.recordedFrames !== undefined)
+        this.recordedFrames = data.recordedFrames
       if (this.startedAt && this.pauseStartedAt === null) {
         const aWeighted = data.rmsA !== null && data.rmsA !== undefined
         const rmsValue = data.rmsA ?? data.rms?.[0] ?? 0
@@ -354,12 +380,12 @@ export class FieldRecorderSession {
 
   /** Appends the chunk to the crash-safe copy, in order; the first failure is reported once. */
   private persistChunk(chunk: Int16Array, frames: number) {
-    const takeId = this.takeId
-    if (!takeId || this.persistenceBroken) return
+    const lease = this.lease
+    if (!lease || this.persistenceBroken) return
     const index = this.chunkIndex
     this.chunkIndex += 1
     this.persistQueue = this.persistQueue
-      .then(() => appendStoredChunk(takeId, index, frames, chunk.buffer as ArrayBuffer))
+      .then(() => lease.append(index, frames, chunk.buffer as ArrayBuffer))
       .catch((caught: unknown) => {
         if (this.persistenceBroken) return
         this.persistenceBroken = true
@@ -379,13 +405,25 @@ export class FieldRecorderSession {
   async startRecording(options: {
     channels: 1 | 2
     format: CaptureFormat
-  }): Promise<{ channels: 1 | 2 }> {
+  }): Promise<{ channels: 1 | 2; seconds: number }> {
     if (!this.stream) throw new Error('Open microphone monitoring before starting recording.')
     if (options.format === 'wav' && !this.workletNode) throw new LosslessCaptureUnavailableError()
     const channels =
       options.format === 'wav'
         ? effectiveRecordingChannels(options.channels, this.inputChannels)
         : options.channels
+    const budget = takeCapacity(
+      this.getSampleRate(),
+      channels,
+      await navigator.storage?.estimate?.().catch(() => undefined),
+    )
+    if (budget.seconds < 3) throw new DOMException('Recording space', 'QuotaExceededError')
+    if (
+      options.format === 'webm' &&
+      (typeof MediaRecorder === 'undefined' ||
+        !MediaRecorder.isTypeSupported('audio/webm;codecs=opus'))
+    )
+      throw new DOMException('WebM Opus', 'NotSupportedError')
     this.recordingChannels = channels
     this.recordingFormat = options.format
     this.pcmChunks = []
@@ -394,7 +432,7 @@ export class FieldRecorderSession {
     this.startedAt = new Date()
     this.pausedAccumMs = 0
     this.pauseStartedAt = null
-    this.takeId = null
+    this.recordedFrames = 0
     this.chunkIndex = 0
     this.persistenceBroken = false
     this.persistQueue = Promise.resolve()
@@ -404,9 +442,9 @@ export class FieldRecorderSession {
 
     if (options.format === 'wav' && this.workletNode) {
       if (takeStoreAvailable()) {
-        const takeId = newTakeId()
+        const takeId = crypto.randomUUID()
         try {
-          await beginStoredTake({
+          this.lease = await beginStoredTake({
             id: takeId,
             startedAt: this.startedAt.toISOString(),
             sampleRate: this.getSampleRate(),
@@ -416,7 +454,6 @@ export class FieldRecorderSession {
             splOffsetDb: null,
             levelStats: null,
           })
-          this.takeId = takeId
         } catch (caught) {
           const failure = caught as { message?: string; quotaExceeded?: boolean }
           this.callbacks.onStorageIssue?.({
@@ -431,34 +468,35 @@ export class FieldRecorderSession {
       this.workletNode.port.postMessage({
         type: 'record',
         channels,
+        maxFrames: budget.seconds * this.getSampleRate(),
         chunkFrames: Math.round(this.getSampleRate() * 2),
       })
-      return { channels }
+      return { channels, seconds: budget.seconds }
     }
 
-    if (typeof MediaRecorder === 'undefined') {
-      throw new Error('MediaRecorder is unavailable for compressed capture.')
-    }
-    const mime =
-      ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) =>
-        MediaRecorder.isTypeSupported(type),
-      ) ?? ''
-    const recorder = new MediaRecorder(this.stream, mime ? { mimeType: mime } : undefined)
+    const recorder = new MediaRecorder(this.stream, { mimeType: 'audio/webm;codecs=opus' })
+    let bytes = 0
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) this.webmChunks.push(event.data)
+      bytes += event.data.size
+      if (
+        recorder.state === 'recording' &&
+        (bytes >= budget.bytes || this.getElapsedMs() >= budget.seconds * 1000)
+      )
+        this.callbacks.onInterrupt?.('limit')
     }
-    recorder.onerror = () => this.callbacks.onError('Recording failed unexpectedly.')
+    recorder.onerror = () => this.callbacks.onInterrupt?.('disconnected')
     this.mediaRecorder = recorder
     recorder.start(1000)
-    return { channels }
+    return { channels, seconds: budget.seconds }
   }
 
   /** Keeps the markers of the take in progress with its crash-safe copy. */
   setTakeMarkers(markers: FieldMarker[]): void {
-    const takeId = this.takeId
-    if (!takeId || this.persistenceBroken) return
+    const lease = this.lease
+    if (!lease || this.persistenceBroken) return
     this.persistQueue = this.persistQueue
-      .then(() => updateStoredTake(takeId, { markers: [...markers] }))
+      .then(() => lease.update({ markers: [...markers] }))
       .catch(() => undefined)
   }
 
@@ -479,6 +517,8 @@ export class FieldRecorderSession {
 
   getElapsedMs(): number {
     if (!this.startedAt) return 0
+    if (this.recordingFormat === 'wav')
+      return Math.round((this.recordedFrames * 1000) / this.getSampleRate())
     const now = this.pauseStartedAt ?? Date.now()
     return Math.max(0, now - this.startedAt.getTime() - this.pausedAccumMs)
   }
@@ -514,28 +554,31 @@ export class FieldRecorderSession {
         take.markers = [...markers]
         take.splOffsetDb = splOffsetDb
       }
-      const takeId = this.takeId
-      this.takeId = null
-      if (takeId) {
-        if (take) take.takeId = takeId
-        // Let queued chunk writes land, then mark the copy as a finished take.
-        await this.persistQueue.catch(() => undefined)
-        if (!this.persistenceBroken) {
-          await updateStoredTake(takeId, {
-            status: 'stopped',
-            markers: [...markers],
-            splOffsetDb,
-            levelStats: take?.levelStats ?? null,
-          }).catch(() => undefined)
-        }
+      const lease = this.lease
+      this.lease = undefined
+      await this.persistQueue
+      if (lease) {
+        if (take) {
+          take.takeId = lease.id
+          take.lease = lease
+          if (!this.persistenceBroken)
+            await lease
+              .update({
+                status: 'stopped',
+                markers: [...markers],
+                splOffsetDb,
+                levelStats: take.levelStats,
+              })
+              .catch(() => this.callbacks.onStorageIssue?.({ kind: 'unavailable' }))
+        } else await lease.release()
       }
       return take
     }
 
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+    if (this.mediaRecorder) {
       const recorder = this.mediaRecorder
       return new Promise((resolve) => {
-        recorder.onstop = () => {
+        const finish = () => {
           const startedAt = this.startedAt ?? new Date()
           const durationMs = this.getElapsedMs()
           const mimeType = (recorder.mimeType || 'audio/webm').split(';')[0] ?? 'audio/webm'
@@ -563,7 +606,11 @@ export class FieldRecorderSession {
             markers: [...markers],
           })
         }
-        recorder.stop()
+        if (recorder.state === 'inactive') finish()
+        else {
+          recorder.onstop = finish
+          recorder.stop()
+        }
       })
     }
     return null
@@ -637,6 +684,10 @@ export class FieldRecorderSession {
       this.mediaRecorder.stop()
     }
     this.mediaRecorder = null
+    if (this.workletNode) {
+      this.workletNode.onprocessorerror = null
+      this.workletNode.port.onmessage = null
+    }
     this.workletNode?.disconnect()
     this.workletNode = null
     this.analyser?.disconnect()
@@ -655,6 +706,9 @@ export class FieldRecorderSession {
     this.startedAt = null
     this.pauseStartedAt = null
     // A take interrupted here keeps its crash-safe copy with status 'recording'.
-    this.takeId = null
+    const lease = this.lease
+    this.lease = undefined
+    await this.persistQueue
+    await lease?.release().catch(() => undefined)
   }
 }

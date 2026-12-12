@@ -30,8 +30,15 @@ describe('public location output matrix', () => {
         }
         const item: Item = {
           ...source,
+          status: 'published',
+          visibility: 'public',
           locations: [location],
-          rights: { ...source.rights, publicLocationPolicy: itemPolicy },
+          rights: {
+            ...source.rights,
+            consentStatus: 'granted',
+            publicationAllowed: true,
+            publicLocationPolicy: itemPolicy,
+          },
         }
         const effective = strictestLocationPrivacy(locationPrivacy, itemPolicy)
         const projection = createPublicItemProjection(item)

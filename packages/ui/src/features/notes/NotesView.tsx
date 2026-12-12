@@ -27,6 +27,8 @@ export interface NotesViewProps {
   onSelectNote?: (id: StableId) => void
   onCreateNote?: () => WorkstationNote
   onUpdateNote?: (id: StableId, update: Partial<WorkstationNote>, expectedRevision?: number) => void
+  attachFile?: (note: WorkstationNote, file: File) => Promise<MediaAttachment>
+  resolveAttachment?: (attachment: MediaAttachment) => string | undefined
   onDeleteNote?: (id: StableId) => void
 }
 
@@ -41,6 +43,8 @@ export function NotesView({
   onCreateNote,
   onUpdateNote,
   onDeleteNote,
+  attachFile,
+  resolveAttachment,
 }: NotesViewProps) {
   // Controlled embeds (the app) never read the standalone fallback, so the
   // legacy-notes storage parse is skipped for them.
@@ -52,6 +56,10 @@ export function NotesView({
   const activeId = activeNoteId ?? localActiveId
   const [view, setView] = useState<'write' | 'preview' | 'split'>('split')
   const editorRef = useRef<HTMLTextAreaElement>(null)
+  const latestNotes = useRef(notes)
+  useEffect(() => {
+    latestNotes.current = notes
+  }, [notes])
   const active = notes.find((note) => note.id === activeId) ?? notes[0]
 
   // Keystrokes edit a local draft; the shared workstation state receives one
@@ -201,6 +209,10 @@ export function NotesView({
   }
 
   function removeNote(id: StableId) {
+    if (onDeleteNote) {
+      if (commitDraft()) onDeleteNote(id)
+      return
+    }
     // A pending draft for the removed note must not be resurrected by a
     // later flush.
     if (draftRef.current?.id === id) {
@@ -208,10 +220,6 @@ export function NotesView({
       commitTimer.current = undefined
       draftRef.current = undefined
       setDraft(undefined)
-    }
-    if (onDeleteNote) {
-      onDeleteNote(id)
-      return
     }
     const remaining = notes.filter((note) => note.id !== id)
     if (remaining.length) {
@@ -429,19 +437,32 @@ export function NotesView({
 
         <AttachmentsPanel
           compact
+          resolveUrl={resolveAttachment}
           attachments={active.attachments ?? []}
           locale={locale}
           onAddFiles={async (files) => {
             const current = active.attachments ?? []
             const added: MediaAttachment[] = []
-            for (const file of files) {
-              const attachment = await createBrowserMediaAttachment(file, active.id, {
-                order: current.length + added.length,
-                visibility: 'private',
-              })
-              added.push(attachment)
+            try {
+              for (const file of files) {
+                const attachment = attachFile
+                  ? await attachFile(active, file)
+                  : await createBrowserMediaAttachment(file, active.id, { visibility: 'private' })
+                added.push({ ...attachment, order: current.length + added.length })
+              }
+              const latest = latestNotes.current.find((note) => note.id === active.id)
+              if (
+                !latest ||
+                JSON.stringify(latest.attachments ?? []) !== JSON.stringify(current) ||
+                !commitDraft()
+              )
+                throw new Error(translate(locale, 'noteAttachmentConflict'))
+              updateActive({ attachments: [...current, ...added] })
+            } catch (error) {
+              if (!attachFile)
+                for (const entry of added) releaseBrowserAttachment(active.id, entry.id)
+              throw error
             }
-            updateActive({ attachments: [...current, ...added] })
           }}
           onUpdate={async (attachmentId, changes) => {
             const next = (active.attachments ?? []).map((entry) => {
@@ -456,7 +477,6 @@ export function NotesView({
               .filter((entry) => entry.id !== attachmentId)
               .map((entry, index) => ({ ...entry, order: index }))
             updateActive({ attachments: remaining.length > 0 ? remaining : undefined })
-            releaseBrowserAttachment(active.id, attachmentId)
           }}
           onReorder={async (orderedIds) => {
             const byId = new Map((active.attachments ?? []).map((entry) => [entry.id, entry]))

@@ -84,6 +84,10 @@ struct ActiveLibrarySelection {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_id: Option<String>,
     path: PathBuf,
     name: String,
     size_bytes: u64,
@@ -145,6 +149,8 @@ pub fn get_import_candidate(path: PathBuf) -> Result<ImportCandidate, CommandErr
     Ok(ImportCandidate {
         path,
         name,
+        sha256: None,
+        library_id: None,
         size_bytes: metadata.len(),
     })
 }
@@ -162,6 +168,22 @@ pub fn list_import_candidates(path: PathBuf) -> Result<Vec<ImportCandidate>, Com
     collect_import_candidates(&root, 0, &mut candidates)?;
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(candidates)
+}
+
+#[tauri::command]
+pub async fn inventory_objects(
+    app: AppHandle,
+    expected_library_id: String,
+) -> Result<Vec<cesta_desktop_native::StoredObject>, CommandError> {
+    let library = required_library(&app)?;
+    assert_library_scope(&library, &expected_library_id)?;
+    let objects = tauri::async_runtime::spawn_blocking(move || library.inventory_objects())
+        .await
+        .map_err(|error| CommandError {
+            code: "native_task_failed".into(),
+            message: error.to_string(),
+        })??;
+    Ok(objects)
 }
 
 #[tauri::command]
@@ -501,6 +523,7 @@ pub fn finish_upload(app: AppHandle, upload_id: String) -> Result<FinishedUpload
             fs::create_dir_all(&staging)?;
             let path = unique_staging_path(&staging, &filename);
             let size_bytes = completed.size_bytes();
+            let sha256 = Some(completed.sha256().to_owned());
             completed.move_to(&path)?;
             let name = path
                 .file_name()
@@ -508,6 +531,8 @@ pub fn finish_upload(app: AppHandle, upload_id: String) -> Result<FinishedUpload
                 .unwrap_or("recording")
                 .to_owned();
             FinishedUpload::Recording(ImportCandidate {
+                sha256,
+                library_id: Some(library.manifest().library_id.clone()),
                 path,
                 name,
                 size_bytes,
@@ -727,6 +752,8 @@ fn collect_import_candidates(
                 .unwrap_or("recording")
                 .to_owned(),
             path,
+            sha256: None,
+            library_id: None,
             size_bytes: metadata.len(),
         });
     }

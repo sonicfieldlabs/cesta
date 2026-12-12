@@ -10,6 +10,7 @@ export function ProjectsRoute() {
     locale,
     browserArchive,
     exportProject,
+    exportManifest,
     importProject,
     createProject,
     saveProjectConfiguration,
@@ -23,6 +24,7 @@ export function ProjectsRoute() {
       onCreate={createProject}
       onSave={saveProjectConfiguration}
       onExport={exportProject}
+      onManifest={exportManifest}
       onImport={importProject}
       completeExportAvailable={browserArchive || Boolean(localLibrary?.readStoredMedia)}
     />

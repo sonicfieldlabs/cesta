@@ -47,11 +47,11 @@ function poolServer(options: Omit<BuildServerOptions, 'workflow'> = {}) {
 
 describe('Shared Pool HTTP routes', () => {
   it('advertises the configured app origin and validates bodies against the contract', async () => {
-    const { server } = poolServer({ poolAppOrigin: 'https://192.168.1.42:8443/ignored/path' })
+    const { server } = poolServer({ poolAppOrigin: 'https://pool.example.test:8443/ignored/path' })
     const info = await server.inject({ method: 'GET', url: '/api/v1/pool/info' })
     expect(info.json()).toMatchObject({
       mode: 'shared-pool',
-      appOrigin: 'https://192.168.1.42:8443',
+      appOrigin: 'https://pool.example.test:8443',
     })
 
     for (const payload of [

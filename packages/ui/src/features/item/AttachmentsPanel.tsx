@@ -137,6 +137,8 @@ export function AttachmentsPanel({
         <div className="attachments-actions">
           <input
             ref={fileInputRef}
+            tabIndex={-1}
+            aria-label={translate(locale, 'addAttachments')}
             className="sr-only"
             type="file"
             multiple
@@ -148,6 +150,8 @@ export function AttachmentsPanel({
           />
           <input
             ref={cameraInputRef}
+            tabIndex={-1}
+            aria-label={translate(locale, 'capturePhoto')}
             className="sr-only"
             type="file"
             accept="image/*"

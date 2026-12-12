@@ -1,3 +1,6 @@
+import appPackage from '../package.json' with { type: 'json' }
+import { Ajv } from 'ajv'
+import { isStableId } from '@cesta/domain'
 import type { ResearchCapability } from '@cesta/domain'
 
 export const CESTA_MCP_PROTOCOL_VERSION = '2026-07-28' as const
@@ -124,10 +127,18 @@ const toolDefinitions: Record<ResearchCapability, CestaToolDefinition> = {
   },
 }
 
+const validator = new Ajv({ ownProperties: true })
+const tools = new Map(
+  Object.entries(toolDefinitions).map(([name, tool]) => [
+    name,
+    validator.compile(tool.inputSchema),
+  ]),
+)
+
 export function cestaMcpTools(capabilities: ResearchCapability[]): CestaToolDefinition[] {
-  return [...new Set(capabilities)].map((capability) =>
-    structuredClone(toolDefinitions[capability]),
-  )
+  return [...new Set(capabilities)]
+    .filter((name) => tools.has(name))
+    .map((capability) => structuredClone(toolDefinitions[capability]))
 }
 
 export interface McpRequest {
@@ -144,11 +155,12 @@ export interface McpToolResult {
 }
 
 export interface CestaMcpHost<TContext> {
-  capabilities(context: TContext): Promise<ResearchCapability[]>
+  capabilities(context: TContext, signal?: AbortSignal): Promise<ResearchCapability[]>
   call(
     context: TContext,
     capability: ResearchCapability,
     argumentsValue: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>>
 }
 
@@ -167,39 +179,92 @@ function error(id: McpRequest['id'], code: number, message: string, data?: unkno
 export class CestaMcpPrototype<TContext> {
   constructor(private readonly host: CestaMcpHost<TContext>) {}
 
-  async handle(request: McpRequest, context: TContext) {
-    if (request.jsonrpc !== '2.0') return error(request.id, -32600, 'Invalid JSON-RPC request.')
+  async handle(request: McpRequest, context: TContext, parent?: AbortSignal) {
+    if (
+      !object(request) ||
+      request.jsonrpc !== '2.0' ||
+      (request.id !== undefined &&
+        typeof request.id !== 'string' &&
+        !Number.isFinite(request.id)) ||
+      (request.params !== undefined && !object(request.params))
+    )
+      return error(undefined, -32600, 'Invalid JSON-RPC request.')
+    const timeout = AbortSignal.timeout(30000)
+    const signal = parent ? AbortSignal.any([timeout, parent]) : timeout
+    const stopped = () => error(request.id, -32800, 'Request cancelled or timed out.')
+    if (signal.aborted) return stopped()
+    let cancel!: () => void
+    const cancellation = new Promise<ReturnType<typeof stopped>>((resolve) => {
+      cancel = () => resolve(stopped())
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+    try {
+      return await Promise.race([cancellation, this.dispatch(request, context, signal)])
+    } catch {
+      return error(request.id, -32603, 'Research host unavailable.')
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+  private async dispatch(request: McpRequest, context: TContext, signal: AbortSignal) {
+    if (
+      request.params?.protocolVersion !== undefined &&
+      request.params.protocolVersion !== CESTA_MCP_PROTOCOL_VERSION
+    )
+      return error(request.id, -32602, 'Incompatible protocol version.')
     if (request.method === 'server/discover') {
       return response(request.id, {
         protocolVersion: CESTA_MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'cesta-research', version: '0.1.0' },
+        serverInfo: { name: 'cesta-research', version: appPackage.version },
       })
     }
-    const capabilities = await this.host.capabilities(context)
+    const grants = await this.host.capabilities(context, signal)
+    signal.throwIfAborted()
+    const capabilities = Array.isArray(grants) ? grants : []
     if (request.method === 'tools/list') {
       return response(request.id, { tools: cestaMcpTools(capabilities) })
     }
     if (request.method !== 'tools/call') return error(request.id, -32601, 'Method not found.')
     const name = string(request.params?.name)
     const capability = name?.startsWith('cesta.') ? name.slice('cesta.'.length) : undefined
-    if (!capability || !capabilities.includes(capability as ResearchCapability)) {
+    if (
+      !capability ||
+      !tools.has(capability) ||
+      !capabilities.includes(capability as ResearchCapability)
+    ) {
       return error(request.id, -32602, `Unknown or unavailable tool: ${name ?? 'missing'}`)
     }
-    const argumentsValue = object(request.params?.arguments) ?? {}
+    const argumentsValue = object(request.params?.arguments)
+    if (
+      !argumentsValue ||
+      !tools.get(capability)!(argumentsValue) ||
+      Object.entries(argumentsValue).some(
+        ([key, value]) => key.endsWith('Id') && !isStableId(value),
+      ) ||
+      (typeof argumentsValue.endMs === 'number' &&
+        (typeof argumentsValue.startMs !== 'number' ||
+          argumentsValue.endMs < argumentsValue.startMs))
+    )
+      return error(request.id, -32602, 'Invalid tool arguments.')
     try {
-      const result = await this.host.call(context, capability as ResearchCapability, argumentsValue)
+      const result = await this.host.call(
+        context,
+        capability as ResearchCapability,
+        argumentsValue,
+        signal,
+      )
       return response(request.id, {
         content: [{ type: 'text', text: JSON.stringify(result) }],
         structuredContent: result,
         isError: false,
       } satisfies McpToolResult)
-    } catch (caught) {
+    } catch {
       return response(request.id, {
         content: [
           {
             type: 'text',
-            text: caught instanceof Error ? caught.message : 'The Cesta tool call failed.',
+            text: 'The Cesta tool call failed.',
           },
         ],
         isError: true,

@@ -34,6 +34,7 @@ import {
   deleteCustomExercise,
   exportCustomExercisesJson,
   loadCustomExercises,
+  readCustomExercises,
   parseCustomExercisesJson,
   planCustomExerciseImport,
   upsertCustomExercise,
@@ -107,9 +108,8 @@ export function StudyView({
   const [exerciseQuery, setExerciseQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<ExerciseCategory | 'all'>('all')
   const [customOnly, setCustomOnly] = useState(false)
-  const [customExercises, setCustomExercises] = useState<ListeningExercise[]>(() =>
-    loadCustomExercises(),
-  )
+  const [initialState] = useState(readCustomExercises)
+  const [customExercises, setCustomExercises] = useState(initialState.exercises)
   const [runningExercise, setRunningExercise] = useState<ListeningExercise | null>(null)
   const [editingCustom, setEditingCustom] = useState<ListeningExercise | undefined>(undefined)
   const [showCustomModal, setShowCustomModal] = useState(false)
@@ -217,7 +217,7 @@ export function StudyView({
   const audioAssets = filteredItems.flatMap((item) => item.audioAssets)
   const originals = audioAssets.filter((asset) => asset.role === 'original')
   const soundItems = filteredItems.filter((item) => item.audioAssets.length > 0)
-  const listeningRecords = filteredItems.flatMap(currentListeningRecords)
+  const listeningRecords = filteredItems.flatMap((item) => currentListeningRecords(item))
   const knownDurations = audioAssets.flatMap((asset) =>
     asset.durationMs === undefined ? [] : [asset.durationMs],
   )
@@ -236,12 +236,21 @@ export function StudyView({
   }
 
   function handleSaveCustomExercise(input: CustomExerciseInput) {
-    setCustomExercises(upsertCustomExercise(input))
-    setImportFeedback(null)
+    const next = upsertCustomExercise(input, customExercises)
+    setCustomExercises(next)
+    setImportFeedback(
+      next.find((entry) => entry.id === input.id)?.translationReview?.length
+        ? translate(locale, 'exerciseReview')
+        : null,
+    )
   }
 
   function handleDeleteCustomExercise(id: string) {
-    setCustomExercises(deleteCustomExercise(id))
+    try {
+      setCustomExercises(deleteCustomExercise(id))
+    } catch {
+      setImportFeedback(translate(locale, 'exerciseStorage'))
+    }
   }
 
   function handleExportCustom() {
@@ -279,7 +288,12 @@ export function StudyView({
     replaceConflicts: boolean,
     rejected: readonly RejectedExercise[],
   ) {
-    setCustomExercises(applyCustomExerciseImport(plan, replaceConflicts))
+    try {
+      setCustomExercises(applyCustomExerciseImport(plan, replaceConflicts))
+    } catch {
+      setImportFeedback(translate(locale, 'exerciseStorage'))
+      return
+    }
     setPendingImport(null)
     setImportFeedback(importFeedbackText(plan, replaceConflicts, rejected))
   }
@@ -313,10 +327,8 @@ export function StudyView({
         return
       }
       finishImport(plan, false, parsed.rejected)
-    } catch (caught) {
-      setImportFeedback(
-        caught instanceof Error ? caught.message : translate(locale, 'couldNotReadTheJsonFile'),
-      )
+    } catch {
+      setImportFeedback(translate(locale, 'couldNotReadTheJsonFile'))
     }
   }
 
@@ -462,7 +474,12 @@ export function StudyView({
             </div>
           </div>
 
-          {importFeedback && <p className="study-feedback-banner">{importFeedback}</p>}
+          {!initialState.available && <p role="alert">{translate(locale, 'exerciseReadFailed')}</p>}
+          {importFeedback && (
+            <p role="status" className="study-feedback-banner">
+              {importFeedback}
+            </p>
+          )}
           {pendingImport && (
             <div className="study-feedback-banner study-import-confirm" role="alertdialog">
               <p>

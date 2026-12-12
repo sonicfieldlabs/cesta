@@ -57,6 +57,8 @@ export interface PublicExportRateLimit {
 }
 
 export interface BuildServerOptions {
+  ready?: () => Promise<boolean>
+  recordChecksumFailure?: () => void
   workflow: HostedWorkflow
   researchMcp?: CestaMcpPrototype<Principal>
   logger?: boolean
@@ -279,7 +281,17 @@ export function buildServer(options: BuildServerOptions) {
       },
     })
   const server = Fastify({
-    logger: options.logger ?? false,
+    // URLs can include workshop codes and private search queries.
+    logger: options.logger
+      ? {
+          serializers: {
+            req: (request: FastifyRequest) => ({
+              method: request.method,
+              route: request.routeOptions?.url,
+            }),
+          },
+        }
+      : false,
     bodyLimit: 1024 * 1024,
     ...(options.trustProxyHops
       ? { trustProxy: (_address: string, hop: number) => hop < options.trustProxyHops! }
@@ -324,6 +336,12 @@ export function buildServer(options: BuildServerOptions) {
 
   server.setErrorHandler((error, request, reply) => {
     if (error instanceof HostedError) {
+      if (error.code === 'upload_verification_failed') {
+        const details = error.details as
+          { expectedSha256?: string; receivedSha256?: string } | undefined
+        if (details?.expectedSha256 && details.expectedSha256 !== details.receivedSha256)
+          options.recordChecksumFailure?.()
+      }
       if (
         error.statusCode === 416 &&
         error.details &&
@@ -405,6 +423,13 @@ export function buildServer(options: BuildServerOptions) {
   }))
 
   server.get('/api/v1/health', async () => ({ status: 'ok', service: 'cesta-api' }))
+  server.get('/api/v1/ready', async (_request, reply) => {
+    const ready = await options.ready?.().catch(() => false)
+    return reply
+      .header('cache-control', 'no-store')
+      .code(ready ? 200 : 503)
+      .send({ status: ready ? 'ready' : 'unavailable' })
+  })
   server.get('/api/v1/pool/info', async (): Promise<PoolInfo> => ({
     service: 'cesta-api',
     version: appPackage.version,
@@ -478,6 +503,24 @@ export function buildServer(options: BuildServerOptions) {
     },
   )
 
+  server.post<{
+    Params: { itemId: string }
+    Body: { projectId: string; expectedRevision: number }
+  }>(
+    '/api/v1/pool/items/:itemId/withdrawal',
+    { schema: { body: requestSchemas.withdrawPoolItem } },
+    async (request) => {
+      const principal = await principalFor(workflow, request)
+      return {
+        data: await workflow.withdrawPoolItem(
+          principal,
+          parseId(request.params.itemId),
+          parseId(request.body.projectId),
+          request.body.expectedRevision,
+        ),
+      }
+    },
+  )
   server.put<{ Params: { itemId: string }; Body: UpsertPoolItemRequest }>(
     '/api/v1/pool/items/:itemId',
     { schema: { body: fastifyRequestSchemas.upsertPoolItem } },
@@ -497,7 +540,7 @@ export function buildServer(options: BuildServerOptions) {
     { schema: { body: requestSchemas.researchMcp } },
     async (request) => {
       const principal = await principalFor(workflow, request)
-      return researchMcp.handle(asBody<ResearchMcpRequest>(request.body), principal)
+      return researchMcp.handle(asBody<ResearchMcpRequest>(request.body), principal, request.signal)
     },
   )
 
@@ -715,7 +758,7 @@ export function buildServer(options: BuildServerOptions) {
       const dataset = await workflow.getPublicDataset(parseId(request.params.projectId))
       return reply
         .type('application/json; charset=utf-8')
-        .header('cache-control', 'public, max-age=300')
+        .header('cache-control', 'public, no-cache')
         .send(canonicalJson(dataset))
     },
   )
@@ -726,7 +769,7 @@ export function buildServer(options: BuildServerOptions) {
       const dataset = await workflow.getPublicDataset(parseId(request.params.projectId))
       return reply
         .type('text/csv; charset=utf-8')
-        .header('cache-control', 'public, max-age=300')
+        .header('cache-control', 'public, no-cache')
         .header('content-disposition', `attachment; filename="${dataset.project.slug}-items.csv"`)
         .send(publicItemsCsv(dataset.items))
     },
@@ -738,7 +781,7 @@ export function buildServer(options: BuildServerOptions) {
       const dataset = await workflow.getPublicDataset(parseId(request.params.projectId))
       return reply
         .type('application/geo+json; charset=utf-8')
-        .header('cache-control', 'public, max-age=300')
+        .header('cache-control', 'public, no-cache')
         .header(
           'content-disposition',
           `attachment; filename="${dataset.project.slug}-locations.geojson"`,
@@ -771,13 +814,13 @@ export function buildServer(options: BuildServerOptions) {
         return reply
           .code(304)
           .header('etag', etag)
-          .header('cache-control', 'public, max-age=300')
+          .header('cache-control', 'public, no-cache')
           .send()
       }
       return reply
         .type('application/zip')
         .header('etag', etag)
-        .header('cache-control', 'public, max-age=300')
+        .header('cache-control', 'public, no-cache')
         .header(
           'content-disposition',
           `attachment; filename="${archive.dataset.project.slug}-public-dataset.zip"`,

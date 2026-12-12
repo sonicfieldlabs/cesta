@@ -9,21 +9,36 @@ export function ComposerRoute() {
     localContributor,
     items,
     projects,
+    activities,
+    projectTemplates,
+    localLibrary,
     locale,
     workstationState,
-    setOpenItemId,
+    openFromView,
     createWorkstationNote,
     updateScores,
     updateScoreRuntime,
   } = useArchive()
   return (
     <ComposerView
+      onPackage={async (score, runtime) => {
+        const { scorePackage } = await import('../../features/composer/scorePackage.js')
+        return scorePackage(
+          score,
+          runtime,
+          items,
+          workstationState.notes,
+          { projects, activities, projectTemplates, attribution: localContributor },
+          locale,
+          localLibrary,
+        )
+      }}
       items={items}
       projects={projects}
       locale={locale}
       mediaBaseUrl={demoMediaBaseUrl}
       resolveMediaSources={mediaResolver}
-      onOpenItem={setOpenItemId}
+      onOpenItem={openFromView}
       notes={workstationState.notes}
       scores={workstationState.scores}
       scoreRuntime={workstationState.scoreRuntime}

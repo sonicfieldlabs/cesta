@@ -1,7 +1,8 @@
 # Portable exports and public integration
 
-Milestone 7 separates private archival portability from public distribution. They use related
-metadata but are deliberately not interchangeable.
+Check the [capability table](capabilities.md) before choosing an export. A private Item
+sidecar contains metadata, attribution and references. A browser backup also carries
+workstation data and managed files. Public datasets are reduced publications.
 
 ## Project bundle
 
@@ -13,7 +14,7 @@ metadata/project.json
 metadata/project-template.json
 metadata/activities/*.json
 metadata/items/*.cesta.json
-data/<item-id>/<asset-id>/<safe-filename>   # complete mode only
+data/…                            # managed audio and Item attachments in complete mode
 exports/items.csv
 exports/locations.geojson
 manifests/sha256.txt
@@ -22,8 +23,8 @@ README.txt
 
 `content_mode` is either `complete` or `metadata_only`. Complete mode requires every managed Asset
 payload and verifies it against the Asset's declared byte length and SHA-256 before ZIP creation.
-Metadata-only mode records every absent managed Asset ID in `omitted_asset_ids`; omission is never
-presented as preservation. External references remain references in both modes.
+Metadata-only mode records omitted managed Asset IDs in `omitted_asset_ids` and omitted
+attachment IDs in `omitted_attachment_ids`. External references remain references in both modes.
 
 Files are sorted, canonical JSON is used, and ZIP timestamps are fixed for repeatable output. The
 manifest records path, digest, size, kind, and Asset/Item identity where applicable. ZIP packaging
@@ -59,18 +60,27 @@ never a partial one. The desktop exports complete bundles as well, reading each 
 through the same per-record identity check as playback (its own object or its own Asset's
 derivatives); a missing file stops the export.
 
+Project imports use **Projects → Import bundle**. Project ZIPs exclude workstation Notes,
+scores, exercises and preferences. The [browser recovery control](local-backup-restore.md#browser)
+accepts a verified browser backup or private score ZIP. The latter includes the referenced Items
+and their history, the score, Notes, media, attribution and related Project context. A score
+JSON alone cannot restore those files. Keep all these private exports under access controls.
+
 ## Public dataset
 
 A public dataset contains one reduced Project and its eligible Items. An Item must be published,
-public, and affirmatively allowed for publication. The representation includes only:
+public, and affirmatively allowed for publication. Hosted reads additionally require current
+review and publication eligibility under the active template. Local public GeoJSON applies
+local eligibility and cannot confirm the server's current review. The dataset includes
 
-- bibliographic Project/Item fields;
-- public listening records;
-- effective publication geometry, never the separate exact assertion;
-- ready `web_preview` and `excerpt` Assets;
+- bibliographic Project/Item fields,
+- current public listening accounts and eligible public attachment metadata,
+- effective publication geometry, which may be precise when explicitly public,
+- references to ready `web_preview` and `excerpt` Assets,
 - a reduced license/public-location rights statement.
 
-The static ZIP includes canonical JSON, CSV, GeoJSON, and `SHA256SUMS`. Verification recalculates
+The static ZIP includes canonical JSON, CSV, GeoJSON and `SHA256SUMS`. Media bytes require
+separate authorized requests to the public content routes. Verification recalculates
 every digest and re-applies public eligibility/role checks after extraction.
 
 The unauthenticated API and the reusable React player/map consume this same projection. Public

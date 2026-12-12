@@ -1,3 +1,4 @@
+import { blockedConnection } from '../../connectionPolicy.js'
 import { MapPin } from 'lucide-react'
 import { useState } from 'react'
 import type { Locale } from '@cesta/domain'
@@ -20,6 +21,7 @@ export function PlaceSearchSection({ locale }: { locale: Locale }) {
   const [status, setStatus] = useState<'idle' | 'saved' | 'invalid'>('idle')
 
   function save(value: string) {
+    if (blockedConnection(value, locale)) return
     if (!setPlaceSearchEndpoint(value)) {
       setStatus('invalid')
       return
@@ -41,6 +43,7 @@ export function PlaceSearchSection({ locale }: { locale: Locale }) {
             {translate(locale, 'placeSearchPolicyLink')}
           </a>
         </p>
+        {blockedConnection(draft, locale) && <p role="alert">{blockedConnection(draft, locale)}</p>}
         <form
           className="settings-inline-form"
           onSubmit={(event) => {

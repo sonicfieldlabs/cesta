@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ProcessingJob } from '@cesta/audio-contracts'
 import {
   assertValidItem,
+  isPubliclyEligible,
   assertPreservedItemHistory,
   type AuditEvent,
   type Activity,
@@ -76,7 +77,8 @@ export const MAX_JOB_ATTEMPTS = 5
 export const JOB_ATTEMPTS_EXHAUSTED_MESSAGE = `The job lease expired ${MAX_JOB_ATTEMPTS} times; the worker likely fails on this input.`
 
 export type WorkerSaveScope =
-  { kind: 'append_derivative'; asset: AudioAsset } | { kind: 'mark_asset_ready'; asset: AudioAsset }
+  | { kind: 'append_derivative' | 'mark_asset_ready' | 'metadata'; asset: AudioAsset }
+  | { kind: 'peaks' }
 
 function workerStableItemFields(item: Item): Record<string, unknown> {
   const stable: Record<string, unknown> = { ...item }
@@ -87,13 +89,31 @@ function workerStableItemFields(item: Item): Record<string, unknown> {
   return stable
 }
 
-/**
- * A hosted worker save may take exactly two shapes: append one rendered edited
- * derivative, or flip one verified upload's ingestStatus from 'processing' to
- * 'ready'. Everything else on the Item must stay deep-equal so a worker can
- * never rewrite metadata, recipes, or unrelated Assets.
- */
-export function assertWorkerSaveScope(prior: Item, item: Item): WorkerSaveScope {
+function withoutTechnicalFields(asset: AudioAsset) {
+  const fields: Record<string, unknown> = { ...asset }
+  for (const key of [
+    'container',
+    'codec',
+    'durationMs',
+    'sampleRateHz',
+    'bitDepth',
+    'channels',
+    'channelLayout',
+    'extractorName',
+    'extractorVersion',
+    'embeddedMetadata',
+    'rawExtraction',
+  ])
+    delete fields[key]
+  return fields
+}
+
+/** Derive permissions from the locked queue row, never from the submitted Item. */
+export function assertWorkerSaveScope(
+  prior: Item,
+  item: Item,
+  lease?: Pick<ProcessingJob, 'type' | 'payload'>,
+): WorkerSaveScope {
   if (item.revision !== prior.revision + 1) {
     throw new HostedError(
       409,
@@ -106,16 +126,53 @@ export function assertWorkerSaveScope(prior: Item, item: Item): WorkerSaveScope 
   const existingAssets = item.audioAssets.filter((asset) => priorIds.has(asset.id))
   const newAsset = newAssets[0]
   let scope: WorkerSaveScope | undefined
+  const target = lease?.payload.assetId
+  if (lease?.type === 'generate_waveform_peaks' && priorIds.has(target as StableId)) {
+    const key = 'cesta:derivatives'
+    const derivatives = prior.customFields[key]
+    const peaks = (item.customFields[key] as Record<string, unknown> | undefined)?.waveform_peaks
+    const expected = {
+      ...prior,
+      revision: item.revision,
+      updatedAt: item.updatedAt,
+      customFields: {
+        ...prior.customFields,
+        [key]: {
+          ...(derivatives && typeof derivatives === 'object' ? derivatives : {}),
+          waveform_peaks: peaks,
+        },
+      },
+    }
+    if (
+      typeof peaks === 'string' &&
+      /^objects\/sha256\/[a-f0-9]{2}\/[a-f0-9]{64}$/u.test(peaks) &&
+      isDeepStrictEqual(item, expected)
+    )
+      return { kind: 'peaks' }
+  }
   if (
     newAssets.length === 1 &&
     newAsset &&
-    newAsset.role === 'edited_derivative' &&
+    ((newAsset.role === 'web_preview' &&
+      lease?.type === 'generate_preview' &&
+      target === newAsset.sourceAssetId &&
+      !newAsset.editRecipeId &&
+      !prior.audioAssets.some((a) => a.role === 'web_preview' && a.sourceAssetId === target)) ||
+      (newAsset.role === 'edited_derivative' &&
+        (!lease ||
+          (lease.type === 'render_edit_recipe' &&
+            lease.payload.recipeId === newAsset.editRecipeId &&
+            lease.payload.sourceAssetId === newAsset.sourceAssetId)) &&
+        prior.editRecipes?.some(
+          (recipe) =>
+            recipe.id === newAsset.editRecipeId && recipe.sourceAssetId === newAsset.sourceAssetId,
+        ))) &&
     newAsset.itemId === item.id &&
     newAsset.sourceAssetId &&
     priorIds.has(newAsset.sourceAssetId) &&
-    newAsset.editRecipeId &&
-    prior.editRecipes?.some((recipe) => recipe.id === newAsset.editRecipeId) &&
-    newAsset.storageUri.startsWith('objects/sha256/') &&
+    newAsset.storageUri ===
+      'objects/sha256/' + newAsset.sha256.slice(0, 2) + '/' + newAsset.sha256 &&
+    newAsset.ingestStatus === 'ready' &&
     isDeepStrictEqual(existingAssets, prior.audioAssets)
   ) {
     scope = { kind: 'append_derivative', asset: newAsset }
@@ -128,17 +185,26 @@ export function assertWorkerSaveScope(prior: Item, item: Item): WorkerSaveScope 
     if (
       changed.length === 1 &&
       flip &&
+      (!lease || (lease.type === 'validate_audio' && (!target || target === flip.asset.id))) &&
       flip.priorAsset.ingestStatus === 'processing' &&
       isDeepStrictEqual(flip.asset, { ...flip.priorAsset, ingestStatus: 'ready' })
     ) {
       scope = { kind: 'mark_asset_ready', asset: flip.asset }
+    } else if (
+      changed.length === 1 &&
+      flip &&
+      lease?.type === 'extract_metadata' &&
+      target === flip.asset.id &&
+      isDeepStrictEqual(withoutTechnicalFields(flip.asset), withoutTechnicalFields(flip.priorAsset))
+    ) {
+      scope = { kind: 'metadata', asset: flip.asset }
     }
   }
   if (!scope) {
     throw new HostedError(
       409,
       'worker_asset_scope',
-      'The worker may append exactly one edited derivative or mark one processing Asset ready.',
+      'The proposed changes are outside the media job scope.',
     )
   }
   if (!isDeepStrictEqual(workerStableItemFields(item), workerStableItemFields(prior))) {
@@ -326,6 +392,23 @@ export class InMemoryHostedStore implements HostedStore {
   private readonly invitations = new Map<StableId, InvitationRecord>()
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly items = new Map<StableId, Item>()
+  private readonly reviewedTemplates = new Map<StableId, number>()
+
+  private isPublic(item: Item) {
+    const template = this.projectTemplates.get(item.projectId)
+    return (
+      !!template &&
+      this.reviewedTemplates.get(item.id) === template.revision &&
+      isPubliclyEligible(item, template)
+    )
+  }
+
+  private trackPublication(item: Item, reviewed = false) {
+    const template = this.projectTemplates.get(item.projectId)
+    if (!template || !isPubliclyEligible(item, template)) this.reviewedTemplates.delete(item.id)
+    else if (reviewed) this.reviewedTemplates.set(item.id, template.revision)
+  }
+
   private readonly projections = new Map<StableId, ItemProjection>()
   private readonly uploads = new Map<StableId, UploadRecord>()
   private readonly uploadParts = new Map<string, UploadPartRecord>()
@@ -674,7 +757,14 @@ export class InMemoryHostedStore implements HostedStore {
     const item = this.items.get(itemId)
     if (!item || item.deletedAt) return null
     const membership = this.memberships.get(membershipKey(actorUserId, item.projectId))
-    if (!membership || !canReadItem(membership.role, item, actorUserId)) return null
+    if (
+      !membership ||
+      !canReadItem(membership.role, item, actorUserId) ||
+      (item.visibility === 'public' &&
+        !canReadSensitiveItem(membership.role, item, actorUserId) &&
+        !this.isPublic(item))
+    )
+      return null
     return { item, role: membership.role }
   }
 
@@ -698,13 +788,7 @@ export class InMemoryHostedStore implements HostedStore {
 
   async getPublicItem(itemId: StableId): Promise<ItemProjection | null> {
     const item = this.items.get(itemId)
-    if (
-      !item ||
-      item.deletedAt ||
-      item.status !== 'published' ||
-      item.visibility !== 'public' ||
-      !item.rights.publicationAllowed
-    ) {
+    if (!item || !this.isPublic(item)) {
       return null
     }
     const projection = this.projections.get(itemId)
@@ -713,12 +797,7 @@ export class InMemoryHostedStore implements HostedStore {
 
   async getPublicProject(projectId: StableId): Promise<Project | null> {
     const hasPublishedItem = [...this.items.values()].some(
-      (item) =>
-        item.projectId === projectId &&
-        !item.deletedAt &&
-        item.status === 'published' &&
-        item.visibility === 'public' &&
-        item.rights.publicationAllowed,
+      (item) => item.projectId === projectId && this.isPublic(item),
     )
     const project = this.projects.get(projectId)
     return hasPublishedItem && project ? clone(project) : null
@@ -726,14 +805,7 @@ export class InMemoryHostedStore implements HostedStore {
 
   async listPublicItems(projectId: StableId): Promise<ItemProjection[]> {
     return [...this.items.values()]
-      .filter(
-        (item) =>
-          item.projectId === projectId &&
-          !item.deletedAt &&
-          item.status === 'published' &&
-          item.visibility === 'public' &&
-          item.rights.publicationAllowed,
-      )
+      .filter((item) => item.projectId === projectId && this.isPublic(item))
       .sort((left, right) => left.id.localeCompare(right.id))
       .map((item) => this.projections.get(item.id))
       .filter((projection): projection is ItemProjection => Boolean(projection))
@@ -747,7 +819,13 @@ export class InMemoryHostedStore implements HostedStore {
     const membership = this.memberships.get(membershipKey(actorUserId, filters.projectId))
     if (!membership) throw new HostedError(403, 'project_forbidden', 'Project access is required.')
     const candidates = [...this.items.values()]
-      .filter((item) => canReadItem(membership.role, item, actorUserId))
+      .filter(
+        (item) =>
+          canReadItem(membership.role, item, actorUserId) &&
+          (item.visibility !== 'public' ||
+            canReadSensitiveItem(membership.role, item, actorUserId) ||
+            this.isPublic(item)),
+      )
       .filter((item) =>
         matchesFilters(
           item,
@@ -795,6 +873,7 @@ export class InMemoryHostedStore implements HostedStore {
       throw new HostedError(403, 'item_create_forbidden', 'This project role cannot create Items.')
     }
     this.assertLocationIdsOwnedBy(item)
+    this.trackPublication(item, true)
     this.items.set(item.id, clone(item))
     this.projections.set(item.id, clone(projection))
     this.audits.push(clone(audit))
@@ -848,6 +927,7 @@ export class InMemoryHostedStore implements HostedStore {
       }
     }
     for (const input of inputs) {
+      this.trackPublication(input.item, input.audit.eventType === 'publication.published')
       this.items.set(input.item.id, clone(input.item))
       this.projections.set(input.item.id, clone(input.projection))
       this.audits.push(clone(input.audit))
@@ -936,6 +1016,7 @@ export class InMemoryHostedStore implements HostedStore {
     if (current.revision !== input.expectedRevision) {
       throw new RevisionConflictError(input.expectedRevision, current.revision)
     }
+    this.trackPublication(input.item, input.audit.eventType === 'publication.published')
     this.items.set(input.item.id, clone(input.item))
     this.projections.set(input.item.id, clone(input.projection))
     const original = input.item.audioAssets.find(
@@ -968,12 +1049,7 @@ export class InMemoryHostedStore implements HostedStore {
 
   async getPublicAssetObject(assetId: StableId): Promise<AssetObjectAccess | null> {
     for (const item of this.items.values()) {
-      if (
-        item.deletedAt ||
-        item.status !== 'published' ||
-        item.visibility !== 'public' ||
-        !item.rights.publicationAllowed
-      ) {
+      if (!this.isPublic(item)) {
         continue
       }
       const asset = item.audioAssets.find(
@@ -1019,13 +1095,7 @@ export class InMemoryHostedStore implements HostedStore {
     for (const item of this.items.values()) {
       const attachment = item.attachments?.find((candidate) => candidate.id === attachmentId)
       if (!attachment) continue
-      if (
-        item.deletedAt ||
-        item.status !== 'published' ||
-        item.visibility !== 'public' ||
-        !item.rights.publicationAllowed ||
-        !attachment.storageUri.startsWith('objects/sha256/')
-      ) {
+      if (!this.isPublic(item) || !attachment.storageUri.startsWith('objects/sha256/')) {
         return null
       }
       const projected = this.projections
@@ -1197,8 +1267,11 @@ export class InMemoryHostedStore implements HostedStore {
     if (current.revision !== expectedRevision) {
       throw new RevisionConflictError(expectedRevision, current.revision)
     }
-    assertWorkerSaveScope(current, item)
+    const lease = job ? this.jobs.get(job.id)?.job : undefined
+    const scope = assertWorkerSaveScope(current, item, lease)
     const valid = assertValidItem(item)
+    if (lease && scope.kind === 'append_derivative') lease.outputArtifactIds = [scope.asset.id]
+    this.trackPublication(valid)
     this.items.set(valid.id, clone(valid))
     this.projections.set(valid.id, clone(projection))
     return clone(valid)

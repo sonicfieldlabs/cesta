@@ -1,5 +1,7 @@
 import {
   CESTA_SCHEMA_VERSION,
+  isListeningRecordHead,
+  transferSummary,
   isLicenseId,
   LICENSE_LABELS,
   licenseLabel,
@@ -162,7 +164,7 @@ export function createPublicItemProjection(item: Item): PublicItemProjection {
     projectId: item.projectId,
     ...(item.activityId ? { activityId: item.activityId } : {}),
     title: item.title,
-    summary: item.summary,
+    summary: transferSummary(item),
     status: item.status,
     visibility: item.visibility,
     ...(item.derivedKind ? { derivedKind: item.derivedKind } : {}),
@@ -191,7 +193,7 @@ export function createPublicItemProjection(item: Item): PublicItemProjection {
     ...(publicAttachments.length > 0 ? { attachments: publicAttachments } : {}),
     listeningRecords: item.listeningRecords
       .filter((record): record is typeof record & { visibility: 'public' } =>
-        Boolean(record.visibility === 'public'),
+        Boolean(record.visibility === 'public' && isListeningRecordHead(item, record.id)),
       )
       .map((record) => ({
         id: record.id,

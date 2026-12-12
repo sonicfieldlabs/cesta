@@ -19,6 +19,9 @@ export type MapPickerShape = LineStringGeometry | PolygonGeometry | MultiPolygon
 
 export interface MapPickerValue {
   label: string
+  coordinateText?: Partial<Record<'latitude' | 'longitude', string>>
+  drawing?: { mode: 'route' | 'zone'; vertices: [number, number][] }
+  capturedAt?: string
   latitude?: number
   longitude?: number
   /** A route or area; when present it is the exact geometry and the point fields are unused. */
@@ -31,6 +34,22 @@ export interface MapPickerValue {
   privacy: LocationPrivacy
   role: LocationRole
   source: LocationSource
+}
+
+export function incompletePicker(value: MapPickerValue) {
+  if (value.drawing?.vertices.length && !value.shape) return true
+  if (
+    value.latitude === undefined &&
+    value.longitude === undefined &&
+    !value.coordinateText?.latitude &&
+    !value.coordinateText?.longitude
+  )
+    return false
+  return (
+    value.latitude === undefined ||
+    value.longitude === undefined ||
+    !isValidLatLng(value.latitude, value.longitude)
+  )
 }
 
 function sameGeometry(a?: GeoJsonGeometry, b?: GeoJsonGeometry): boolean {

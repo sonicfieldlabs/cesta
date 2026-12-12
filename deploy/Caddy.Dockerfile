@@ -12,3 +12,6 @@ RUN pnpm build:packages && pnpm --filter @cesta/web build
 FROM caddy:2.11.4-alpine
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /workspace/apps/web/dist /srv
+COPY --from=build /workspace/apps/web/dist/index.html /etc/caddy/index.template
+COPY deploy/scripts/serve.sh /etc/caddy/serve.sh
+ENTRYPOINT ["/bin/sh", "/etc/caddy/serve.sh"]

@@ -27,6 +27,9 @@ export interface ListeningExercise {
   title: BilingualString
   subtitle: BilingualString
   summary: BilingualString
+  stepIds?: string[]
+  promptIds?: string[]
+  translationReview?: BilingualString[]
   steps: BilingualString[]
   reflectionPrompts: BilingualString[]
   author: string

@@ -1,5 +1,6 @@
 import { CalendarRange, MapPinned, Plus } from 'lucide-react'
 import { useState } from 'react'
+import { captureDefaults } from '@cesta/domain'
 import type { Activity, Item, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { formatDate, projectName } from '../../utils.js'
@@ -16,10 +17,16 @@ export function ActivitiesView({
   projects: Project[]
   items: Item[]
   locale: Locale
-  onCreate: (title: string, projectId: StableId) => void
+  onCreate: (
+    title: string,
+    projectId: StableId,
+    visibility?: 'project' | 'private',
+    editId?: StableId,
+  ) => void
   embedded?: boolean
 }) {
   const [adding, setAdding] = useState(false)
+  const [audience, setAudience] = useState<'project' | 'private'>()
   const [title, setTitle] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id)
   const projectId =
@@ -58,7 +65,8 @@ export function ActivitiesView({
           onSubmit={(event) => {
             event.preventDefault()
             if (title.trim()) {
-              onCreate(title.trim(), projectId)
+              onCreate(title.trim(), projectId, audience)
+              setAudience(undefined)
               setTitle('')
               setAdding(false)
             }
@@ -81,6 +89,18 @@ export function ActivitiesView({
               ))}
             </select>
           </label>
+          <label className="field">
+            {translate(locale, 'visibility')}
+            <select
+              value={
+                audience ?? captureDefaults(projects.find((p) => p.id === projectId)).visibility
+              }
+              onChange={(e) => setAudience(e.target.value as 'private' | 'project')}
+            >
+              <option value="private">{translate(locale, 'private')}</option>
+              <option value="project">{translate(locale, 'project')}</option>
+            </select>
+          </label>
           <button className="button button--primary" type="submit">
             {translate(locale, 'createActivity')}
           </button>
@@ -96,6 +116,31 @@ export function ActivitiesView({
             <div>
               <h2>{getLocalizedText(activity.title, locale)}</h2>
               <p>{projectName(projects, activity.projectId, locale)}</p>
+              <label>
+                {translate(locale, 'activityAudience')}
+                <select
+                  value={activity.defaultVisibility}
+                  onChange={(e) =>
+                    onCreate(
+                      getLocalizedText(activity.title, locale),
+                      activity.projectId,
+                      e.target.value as 'project' | 'private',
+                      activity.id,
+                    )
+                  }
+                >
+                  {(['private', 'project'] as const).map((v) => (
+                    <option key={v} value={v}>
+                      {translate(locale, v)}
+                    </option>
+                  ))}
+                  {!['private', 'project'].includes(activity.defaultVisibility) && (
+                    <option value={activity.defaultVisibility} disabled>
+                      {translate(locale, activity.defaultVisibility)}
+                    </option>
+                  )}
+                </select>
+              </label>
             </div>
             <div className="activity-place">
               <MapPinned aria-hidden="true" />

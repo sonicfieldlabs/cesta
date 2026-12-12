@@ -255,6 +255,7 @@ export function seedListeningScores(
           order: index,
           startMs: [0, 18_000, 36_000][index] ?? index * 18_000,
           durationMs: 10_000,
+          sourceRevision: note.revision,
           noteId: note.id,
         }
       }),
@@ -282,6 +283,7 @@ export function seedListeningScores(
           order: index,
           startMs: [6_000, 24_000, 42_000][index] ?? 6_000 + index * 18_000,
           durationMs: 12_000,
+          sourceRevision: record.revision,
           listeningRecordId: record.id,
         }
       }),
@@ -324,6 +326,7 @@ export function seedListeningScores(
           order: index,
           startMs: [0, 12_000, 28_000, 42_000][index] ?? index * 14_000,
           durationMs,
+          sourceSha256: asset.sha256,
           audioAssetId: asset.id,
           sourceStartMs: 0,
           sourceEndMs: durationMs,

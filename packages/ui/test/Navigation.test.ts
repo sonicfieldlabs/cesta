@@ -23,7 +23,7 @@ describe('local workstation navigation', () => {
 
   it('opens Settings for a workshop join link unless a view is named', () => {
     const join = new URL(
-      'https://192.168.1.42:8443/?cestaPool=https%3A%2F%2F192.168.1.42%3A8443&cestaCode=CESTA-7K4M9P',
+      'https://pool.example.test:8443/?cestaPool=https%3A%2F%2Fpool.example.test%3A8443&cestaCode=CESTA-7K4M9P',
     )
     expect(readAppNavigation(join)).toEqual({ section: 'settings' })
     const next = appNavigationUrl(join, { section: 'settings' })

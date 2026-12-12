@@ -17,13 +17,27 @@ export interface RevisionedLocalArchiveState {
   value: LocalArchiveState
 }
 
+export interface MediaRelease {
+  itemId: string
+  id: string
+}
 export interface LocalArchiveStateRepository {
+  cleanupQueue?(finished?: MediaRelease[]): Promise<MediaRelease[]>
+  replaceArchive?(
+    items: Item[],
+    value: LocalArchiveState,
+    expectedRevision: number,
+    previous: Item[],
+    operationId: string,
+  ): Promise<RevisionedLocalArchiveState>
+  lastReplacement?(): Promise<string | undefined>
   scopeId(): Promise<string | null>
   load(expectedScope?: string | null): Promise<RevisionedLocalArchiveState | null>
   save(
     value: LocalArchiveState,
     expectedRevision: number,
     expectedScope?: string | null,
+    releases?: MediaRelease[],
   ): Promise<RevisionedLocalArchiveState>
   commitBundle?(
     items: Item[],
@@ -78,6 +92,7 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
     value: LocalArchiveState,
     expectedRevision: number,
     expectedScope?: string | null,
+    releases: MediaRelease[] = [],
   ): Promise<RevisionedLocalArchiveState> {
     if (expectedScope && expectedScope !== this.databaseName)
       throw new Error('The browser archive changed before saving.')
@@ -94,6 +109,12 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
         format: 'cesta-local-archive@1',
         revision: actual + 1,
         value: structuredClone(value),
+      }
+      if (releases.length) {
+        const queue = await requestValue<{ entries: MediaRelease[] } | undefined>(
+          store.get('media-cleanup'),
+        )
+        store.put({ key: 'media-cleanup', entries: [...(queue?.entries ?? []), ...releases] })
       }
       store.put(next)
       await completed
@@ -157,6 +178,94 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       throw caught
     } finally {
       database.close()
+    }
+  }
+
+  async cleanupQueue(finished: MediaRelease[] = []): Promise<MediaRelease[]> {
+    const db = await openArchiveDatabase(this.databaseName)
+    try {
+      const tx = db.transaction('state', 'readwrite')
+      const done = transactionDone(tx)
+      const store = tx.objectStore('state')
+      const queue = await requestValue<{ entries: MediaRelease[] } | undefined>(
+        store.get('media-cleanup'),
+      )
+      const entries = (queue?.entries ?? []).filter(
+        (entry) => !finished.some((f) => f.itemId === entry.itemId && f.id === entry.id),
+      )
+      if (finished.length) store.put({ key: 'media-cleanup', entries })
+      await done
+      return entries
+    } finally {
+      db.close()
+    }
+  }
+
+  async lastReplacement(): Promise<string | undefined> {
+    const db = await openArchiveDatabase(this.databaseName)
+    try {
+      return (
+        await requestValue<{ id: string } | undefined>(
+          db.transaction('state').objectStore('state').get('replacement'),
+        )
+      )?.id
+    } finally {
+      db.close()
+    }
+  }
+
+  /** Replace the snapshot only if both the workstation and the full Item set are unchanged. */
+  async replaceArchive(
+    items: Item[],
+    value: LocalArchiveState,
+    expectedRevision: number,
+    previous: Item[],
+    operationId: string,
+  ): Promise<RevisionedLocalArchiveState> {
+    const valid = items.map(assertValidItem)
+    const db = await openArchiveDatabase(this.databaseName)
+    const tx = db.transaction(['state', 'items'], 'readwrite')
+    const done = transactionDone(tx)
+    try {
+      const state = tx.objectStore('state')
+      const records = tx.objectStore('items')
+      const [document, current] = await Promise.all([
+        requestValue<StoredState | undefined>(state.get('archive')),
+        requestValue<Item[]>(records.getAll()),
+      ])
+      const revision = document?.revision ?? 0
+      if (revision !== expectedRevision) throw new RevisionConflictError(expectedRevision, revision)
+      const versions = new Map(previous.map((item) => [item.id, item.revision]))
+      if (
+        current.length !== versions.size ||
+        current.some((item) => !versions.has(item.id) || versions.get(item.id) !== item.revision)
+      )
+        throw new Error('The Library changed. Reload before replacing it.')
+      const next: StoredState = {
+        key: 'archive',
+        format: 'cesta-local-archive@1',
+        revision: revision + 1,
+        value: structuredClone(value),
+      }
+      records.clear()
+      for (const item of valid) records.add(item)
+      state.put(next)
+      state.put({ key: 'replacement', id: operationId })
+      state.delete('media-cleanup')
+      await done
+      this.channel?.postMessage(next.revision)
+      this.itemChannel?.postMessage('changed')
+      return { format: next.format, revision: next.revision, value: next.value }
+    } catch (error) {
+      try {
+        tx.abort()
+      } catch {
+        /* Transaction already closed. */
+      }
+      await done.catch(() => undefined)
+      throw error
+    } finally {
+      db.close()
     }
   }
 

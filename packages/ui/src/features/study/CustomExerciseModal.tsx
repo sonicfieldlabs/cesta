@@ -1,8 +1,18 @@
+import { otherLocale } from '@cesta/i18n'
 import { Plus, Save, X } from 'lucide-react'
 import { useState } from 'react'
 import type { Locale } from '@cesta/domain'
-import type { CustomExerciseInput } from './customExercisesStore.js'
-import type { ExerciseCategory, ExerciseSetting, ListeningExercise } from './studyTypes.js'
+import {
+  ExerciseStorageError,
+  exportCustomExercisesJson,
+  type CustomExerciseInput,
+} from './customExercisesStore.js'
+import type {
+  BilingualString,
+  ExerciseCategory,
+  ExerciseSetting,
+  ListeningExercise,
+} from './studyTypes.js'
 import { translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
 
@@ -43,49 +53,53 @@ export function CustomExerciseModal({
   const [author, setAuthor] = useState(initial?.author ?? '')
   const [citation, setCitation] = useState(initial?.citation ?? '')
   const [summary, setSummary] = useState(initial?.summary[locale] ?? '')
-  const [stepsText, setStepsText] = useState(
-    initial ? initial.steps.map((step) => step[locale]).join('\n') : '',
+  const [steps, setSteps] = useState(() => makeRows(initial?.steps, initial?.stepIds, locale))
+  const [prompts, setPrompts] = useState(() =>
+    makeRows(initial?.reflectionPrompts, initial?.promptIds, locale),
   )
-  const [promptsText, setPromptsText] = useState(
-    initial ? initial.reflectionPrompts.map((prompt) => prompt[locale]).join('\n') : '',
-  )
+  const [failedDraft, setFailedDraft] = useState<string>()
   const [tagsText, setTagsText] = useState(initial ? initial.tags.join(', ') : '')
 
   const dialogRef = useModalFocusTrap<HTMLDivElement>(true, onClose)
 
-  const parsedSteps = stepsText
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-  const parsedPrompts = promptsText
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const parsedSteps = splitRows(steps)
+  const parsedPrompts = splitRows(prompts)
   const parsedTags = tagsText
     .split(',')
     .map((tag) => tag.trim())
     .filter(Boolean)
 
-  const isValid = title.trim().length > 0 && summary.trim().length > 0 && parsedSteps.length > 0
+  const isValid =
+    title.trim().length > 0 &&
+    summary.trim().length > 0 &&
+    parsedSteps.some((row) => row.value.trim())
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (!isValid) return
-    onSubmit({
-      ...(initial ? { id: initial.id } : {}),
-      language: locale,
-      title: title.trim(),
-      subtitle: subtitle.trim() || undefined,
-      summary: summary.trim(),
-      steps: parsedSteps,
-      reflectionPrompts: parsedPrompts,
-      category,
-      setting,
-      durationMinutes: Number(durationMinutes) || 10,
-      author: author.trim() || translate(locale, 'facilitator'),
-      citation: citation.trim() || undefined,
-      tags: parsedTags,
-    })
+    try {
+      onSubmit({
+        ...(initial ? { id: initial.id } : {}),
+        language: locale,
+        title: title.trim(),
+        subtitle: subtitle.trim() || undefined,
+        summary: summary.trim(),
+        steps: parsedSteps.map((row) => row.value),
+        stepIds: parsedSteps.map((row) => row.id),
+        reflectionPrompts: parsedPrompts.map((row) => row.value),
+        promptIds: parsedPrompts.map((row) => row.id),
+        category,
+        setting,
+        durationMinutes: Number(durationMinutes) || 10,
+        author: author.trim() || translate(locale, 'facilitator'),
+        citation: citation.trim() || undefined,
+        tags: parsedTags,
+      })
+    } catch (error) {
+      if (!(error instanceof ExerciseStorageError)) throw error
+      setFailedDraft(exportCustomExercisesJson(error.draft))
+      return
+    }
     onClose()
   }
 
@@ -218,26 +232,39 @@ export function CustomExerciseModal({
             />
           </label>
 
-          <label className="study-field">
-            <span>{translate(locale, 'procedureStepsOnePerLine')}</span>
-            <textarea
-              rows={4}
-              value={stepsText}
-              onChange={(event) => setStepsText(event.target.value)}
-              placeholder={translate(locale, 'customExerciseStepsPlaceholder')}
-              required
-            />
-          </label>
-
-          <label className="study-field">
-            <span>{translate(locale, 'reflectionPromptsOnePerLineOptional')}</span>
-            <textarea
-              rows={3}
-              value={promptsText}
-              onChange={(event) => setPromptsText(event.target.value)}
-            />
-          </label>
-
+          <TranslationRows
+            locale={locale}
+            label={translate(locale, 'procedureStepsOnePerLine')}
+            rows={steps}
+            change={setSteps}
+          />
+          <TranslationRows
+            locale={locale}
+            label={translate(locale, 'reflectionPromptsOnePerLineOptional')}
+            rows={prompts}
+            change={setPrompts}
+          />
+          {initial?.translationReview?.length ? (
+            <details>
+              <summary>{translate(locale, 'exerciseReview')}</summary>
+              {initial.translationReview.map((row, i) => (
+                <p key={i}>
+                  {row.en} / {row.es}
+                </p>
+              ))}
+            </details>
+          ) : null}
+          {failedDraft && (
+            <div role="alert">
+              {translate(locale, 'exerciseStorage')}{' '}
+              <a
+                download="cesta-draft.json"
+                href={'data:application/json;charset=utf-8,' + encodeURIComponent(failedDraft)}
+              >
+                {translate(locale, 'exerciseDownload')}
+              </a>
+            </div>
+          )}
           <label className="study-field">
             <span>{translate(locale, 'tagsCommaSeparated')}</span>
             <input
@@ -260,5 +287,80 @@ export function CustomExerciseModal({
         </form>
       </div>
     </div>
+  )
+}
+
+type Row = { id: string; value: string; other: string }
+const newRow = (): Row => ({ id: crypto.randomUUID(), value: '', other: '' })
+function makeRows(
+  values: BilingualString[] | undefined,
+  ids: string[] | undefined,
+  locale: Locale,
+): Row[] {
+  return values?.length
+    ? values.map((row, i) => ({
+        id: ids?.[i] ?? 'legacy-' + i,
+        value: row[locale],
+        other: row[otherLocale(locale)],
+      }))
+    : [newRow()]
+}
+function splitRows(rows: Row[]) {
+  return rows.flatMap((row) =>
+    row.value.split('\n').map((value, i) => ({ value, id: i ? '' : row.id })),
+  )
+}
+function TranslationRows({
+  rows,
+  change,
+  label,
+  locale,
+}: {
+  rows: Row[]
+  change: (next: Row[]) => void
+  label: string
+  locale: Locale
+}) {
+  return (
+    <fieldset className="study-field">
+      <legend>{label}</legend>
+      {rows.map((row, i) => (
+        <div key={row.id}>
+          {row.other && <p lang={otherLocale(locale)}>{row.other}</p>}
+          <textarea
+            rows={2}
+            aria-label={label + ' ' + (i + 1)}
+            value={row.value}
+            onChange={(event) =>
+              change(rows.map((r) => (r === row ? { ...r, value: event.target.value } : r)))
+            }
+          />
+          {i > 0 && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                const next = rows.slice()
+                next.splice(i, 1)
+                next.splice(i - 1, 0, row)
+                change(next)
+              }}
+            >
+              {translate(locale, 'exerciseMoveRow')} {i + 1}
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => change(rows.filter((r) => r !== row))}
+          >
+            {translate(locale, 'remove')} {i + 1}
+          </button>
+        </div>
+      ))}
+      <button type="button" className="text-button" onClick={() => change([...rows, newRow()])}>
+        {translate(locale, 'exerciseAddRow')}
+      </button>
+    </fieldset>
   )
 }

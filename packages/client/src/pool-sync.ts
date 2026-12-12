@@ -3,6 +3,7 @@ import {
   assertValidItem,
   createItemDraft,
   normalizeLicense,
+  transferSummary,
   updateItem,
   type Item,
   type Location,
@@ -10,9 +11,14 @@ import {
   type StableId,
 } from '@cesta/domain'
 import { canonicalJson, publicLicenseFields, type PublicItemProjection } from '@cesta/export'
-import { publicLocationFor } from '@cesta/geospatial'
+import {
+  publicLocationFor,
+  strictestLocationPrivacy,
+  publicGridCellForPoint,
+} from '@cesta/geospatial'
 import {
   isFullPoolItem,
+  PoolRequestError,
   type PoolConnectionConfig,
   type PoolRemoteRecord,
   type PoolSyncTransport,
@@ -43,6 +49,7 @@ export type PoolForm = 'full' | 'projection'
  * An empty fingerprint means "never agreed" (a conflict that still needs an answer).
  */
 export interface PoolLedgerEntry {
+  remoteRevision?: number
   form: PoolForm
   base: Record<PoolField, string>
   syncedAt: string
@@ -89,6 +96,8 @@ export interface PoolSyncSummary {
 }
 
 export interface SyncItemsOptions {
+  signal?: AbortSignal
+  onReceipt?: (id: StableId, entry: PoolLedgerEntry) => void
   transport: PoolSyncTransport
   config: PoolConnectionConfig
   localItems: readonly Item[]
@@ -130,7 +139,13 @@ function definedEntries<T extends object>(value: T): T {
 
 function poolRights(rights: RightsRecord): RightsRecord {
   return definedEntries({
-    ...rights,
+    rightsHolder: rights.rightsHolder,
+    consentStatus: rights.consentStatus,
+    sensitivity: rights.sensitivity,
+    publicationAllowed: rights.publicationAllowed,
+    machineProcessingAllowed: rights.machineProcessingAllowed,
+    publicLocationPolicy: rights.publicLocationPolicy,
+    downloadPolicy: rights.downloadPolicy,
     license: normalizeLicense(rights.license) || 'all-rights-reserved',
   })
 }
@@ -178,7 +193,45 @@ function poolLocation(
       notes: location.notes,
     })
   }
-  const publicLocation = publicLocationFor(location, itemPolicy)
+  // Rebuild from a point. Never trust a stored route or a polygon derived from exact geometry.
+  if (location.geometry && location.geometry.type !== 'Point') return undefined
+  const publicLocation = publicLocationFor(
+    location,
+    strictestLocationPrivacy(itemPolicy, 'blurred'),
+  )
+  if (!location.geometry && publicLocation) {
+    if (
+      publicLocation.geometry.type !== 'Polygon' ||
+      publicLocation.privacy === 'exact' ||
+      publicLocation.privacy === 'hidden'
+    )
+      return undefined
+    const ring = publicLocation.geometry.coordinates[0]
+    const low = ring?.[0],
+      high = ring?.[2]
+    if (
+      !low ||
+      !high ||
+      canonicalJson(
+        publicGridCellForPoint(
+          { type: 'Point', coordinates: [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2] },
+          publicLocation.privacy,
+        ),
+      ) !== canonicalJson(publicLocation.geometry)
+    )
+      return undefined
+  }
+  if (
+    location.geometry?.type === 'Point' &&
+    publicLocation?.geometry.type === 'Polygon' &&
+    publicLocation.geometry.coordinates.some((ring) =>
+      ring.some(
+        ([x, y]) =>
+          x === location.geometry?.coordinates[0] && y === location.geometry.coordinates[1],
+      ),
+    )
+  )
+    return undefined
   if (!publicLocation) return undefined
   return definedEntries({
     id: location.id,
@@ -197,7 +250,7 @@ function poolLocation(
 export function poolPayloadFor(item: Item, policy: PoolSharePolicy): PoolPayload {
   return {
     title: item.title.trim() || 'Untitled',
-    summary: item.summary.trim(),
+    summary: transferSummary(item).trim(),
     visibility: item.visibility,
     language: item.language,
     tags: cleanTags(item.tags),
@@ -260,7 +313,7 @@ function localComparable(item: Item, form: PoolForm, policy: PoolSharePolicy): C
   }
   return {
     title: item.title.trim() || 'Untitled',
-    summary: item.summary.trim(),
+    summary: transferSummary(item).trim(),
     visibility: item.visibility,
     language: item.language,
     tags: cleanTags(item.tags),
@@ -286,20 +339,14 @@ function localComparable(item: Item, form: PoolForm, policy: PoolSharePolicy): C
   }
 }
 
-function remoteComparable(record: PoolRemoteRecord): Comparable {
+function remoteComparable(record: PoolRemoteRecord, policy: PoolSharePolicy): Comparable {
+  if (isFullPoolItem(record)) return localComparable(record, 'full', policy)
   const common = {
     title: record.title.trim() || 'Untitled',
     summary: record.summary.trim(),
     visibility: record.visibility,
     language: record.language,
     tags: cleanTags(record.tags),
-  }
-  if (isFullPoolItem(record)) {
-    return {
-      ...common,
-      rights: poolRights(record.rights),
-      locations: record.locations.map(fullLocationForm),
-    }
   }
   return {
     ...common,
@@ -316,22 +363,6 @@ function fingerprints(value: Comparable): Record<PoolField, string> {
 
 function formOf(record: PoolRemoteRecord): PoolForm {
   return isFullPoolItem(record) ? 'full' : 'projection'
-}
-
-/**
- * The share policy protects this participant's own locations. An Item owned by someone else
- * came from the pool with whatever its owner shared, so it is compared and sent back as the
- * pool holds it; sanitizing it here would erase the owner's data on the server.
- */
-function policyFor(
-  record: PoolRemoteRecord | undefined,
-  config: PoolConnectionConfig,
-  policy: PoolSharePolicy,
-): PoolSharePolicy {
-  if (record && isFullPoolItem(record) && record.ownerUserId !== config.userId) {
-    return { shareExactLocations: true }
-  }
-  return policy
 }
 
 /** Mirrors the server's edit rule (`canEditItem`), so the client only pushes what it may. */
@@ -395,7 +426,8 @@ function remoteLocations(
 }
 
 function remoteRights(record: PoolRemoteRecord, current?: RightsRecord): RightsRecord {
-  if (isFullPoolItem(record)) return poolRights(record.rights)
+  if (isFullPoolItem(record))
+    return { ...poolRights(record.rights), ...(current?.notes ? { notes: current.notes } : {}) }
   return {
     consentStatus: 'unknown',
     sensitivity: 'normal',
@@ -418,6 +450,7 @@ export function localItemFromPool(
       projectId: context.localProjectId,
       ownerUserId: context.ownerUserId,
       createdByUserId: context.ownerUserId,
+      createdByActorId: context.actorId,
       title: record.title.trim() || 'Untitled',
       summary: record.summary,
       visibility: record.visibility,
@@ -477,12 +510,17 @@ export function applyPoolFields(
  * for that location, or removed it). That is never done silently.
  */
 function wouldDropExactGeometry(local: Item, record: PoolRemoteRecord): boolean {
-  const remoteExact = new Set<StableId>(
+  const remoteExact = new Map<StableId, string>(
     isFullPoolItem(record)
-      ? record.locations.filter((location) => location.geometry).map((location) => location.id)
+      ? record.locations
+          .filter((location) => location.geometry)
+          .map((location) => [location.id, canonicalJson(location.geometry)])
       : [],
   )
-  return local.locations.some((location) => location.geometry && !remoteExact.has(location.id))
+  return local.locations.some(
+    (location) =>
+      location.geometry && remoteExact.get(location.id) !== canonicalJson(location.geometry),
+  )
 }
 
 function errorMessage(caught: unknown, fallback: string): string {
@@ -502,6 +540,8 @@ export async function syncItemsWithPool({
   config,
   localItems,
   ledger: previousLedger,
+  signal,
+  onReceipt,
   context,
   saveLocalItem,
   includePrivate = false,
@@ -533,7 +573,11 @@ export async function syncItemsWithPool({
     ...remoteItems.map((record) => record.id),
   ])
 
+  const checkStopped = () => {
+    if (signal?.aborted) throw new PoolRequestError('Pool request cancelled.', 0, 'cancelled')
+  }
   for (const id of ids) {
+    checkStopped()
     const local = localById.get(id)
     const remote = remoteById.get(id)
     const entry = ledger[id]
@@ -545,27 +589,31 @@ export async function syncItemsWithPool({
       continue
     }
 
+    if (local?.visibility === 'private' && (!includePrivate || entry || remote)) {
+      summary.skippedPrivate += 1
+      continue
+    }
     if (local && !remote) {
       if (entry) {
         summary.missingInPool += 1
         continue
       }
-      if (local.visibility === 'private' && !includePrivate) {
-        summary.skippedPrivate += 1
-        continue
-      }
       try {
         const payload = poolPayloadFor(local, policy)
-        await transport.upsertItem(config, id, payload)
+        const saved = await transport.upsertItem(config, id, payload)
         ledger[id] = {
           form: 'full',
+          remoteRevision: saved.revision,
           base: fingerprints(localComparable(local, 'full', policy)),
           syncedAt,
         }
         summary.pushed += 1
       } catch (caught) {
+        if (caught instanceof PoolRequestError && (caught.status === 401 || caught.status === 0))
+          throw caught
         summary.errors.push(errorMessage(caught, `Failed to push "${local.title}".`))
       }
+      if (ledger[id]) onReceipt?.(id, ledger[id])
       continue
     }
 
@@ -578,22 +626,24 @@ export async function syncItemsWithPool({
         await saveLocalItem(localItemFromPool(remote, context, now()), null)
         ledger[id] = {
           form: formOf(remote),
-          base: fingerprints(remoteComparable(remote)),
+          remoteRevision: remote.revision,
+          base: fingerprints(remoteComparable(remote, policy)),
           syncedAt,
         }
         summary.pulled += 1
       } catch (caught) {
         summary.errors.push(errorMessage(caught, `Failed to pull "${remote.title}".`))
       }
+      if (ledger[id]) onReceipt?.(id, ledger[id])
       continue
     }
 
     if (!local || !remote) continue
 
     const form = formOf(remote)
-    const itemPolicy = policyFor(remote, config, policy)
+    const itemPolicy = policy
     const localPrints = fingerprints(localComparable(local, form, itemPolicy))
-    const remotePrints = fingerprints(remoteComparable(remote))
+    const remotePrints = fingerprints(remoteComparable(remote, policy))
     const base = entry?.form === form ? entry.base : undefined
     const nextBase = { ...(base ?? {}) } as Record<PoolField, string>
     const pull: PoolField[] = []
@@ -633,21 +683,41 @@ export async function syncItemsWithPool({
         summary.errors.push(errorMessage(caught, `Failed to pull "${remote.title}".`))
       }
     }
+    let remoteRevision = remote.revision
+    let pushed = false
+    if (pull.length && !pullFailed) {
+      ledger[id] = { form, base: { ...nextBase }, syncedAt, remoteRevision }
+      onReceipt?.(id, ledger[id])
+    }
+    checkStopped()
     if (push.length > 0) {
-      if (conflicts.length > 0 || pullFailed) {
+      if (current.visibility === 'private') {
+        summary.skippedPrivate += 1
+      } else if (conflicts.length > 0 || pullFailed) {
         // Pushing now would overwrite the pool's side (a conflict waiting for an answer, or
         // pool changes that did not reach this device). Try again on the next sync.
       } else if (canPushToPool(remote, config)) {
         try {
-          await transport.upsertItem(
+          const saved = await transport.upsertItem(
             config,
             id,
-            poolPayloadFor(current, itemPolicy),
+            {
+              ...poolPayloadFor(current, itemPolicy),
+              ...(!push.includes('locations')
+                ? { locations: [], locationMode: 'preserve' as const }
+                : !policy.shareExactLocations
+                  ? { locationMode: 'generalized' as const }
+                  : {}),
+            },
             remote.revision,
           )
+          remoteRevision = saved.revision
+          pushed = true
           for (const field of push) nextBase[field] = localPrints[field]
           summary.pushed += 1
         } catch (caught) {
+          if (caught instanceof PoolRequestError && (caught.status === 401 || caught.status === 0))
+            throw caught
           summary.errors.push(errorMessage(caught, `Failed to push "${local.title}".`))
         }
       } else {
@@ -658,7 +728,8 @@ export async function syncItemsWithPool({
       summary.conflicts.push({ itemId: id, title: local.title, fields: conflicts, remote })
     }
     if (pull.length === 0 && push.length === 0 && conflicts.length === 0) summary.unchanged += 1
-    ledger[id] = { form, base: nextBase, syncedAt }
+    ledger[id] = { form, base: nextBase, syncedAt, remoteRevision }
+    if (pushed) onReceipt?.(id, ledger[id])
   }
 
   summary.syncedAt = now().toISOString()
@@ -689,11 +760,17 @@ export function resolvePoolConflict({
   config,
   now = new Date(),
 }: ResolvePoolConflictOptions): { entry: PoolLedgerEntry; item?: Item } {
-  const policy = policyFor(conflict.remote, config, {
-    shareExactLocations: config.shareExactLocations === true,
-  })
+  if (
+    local.visibility === 'private' ||
+    local.projectId !== context.localProjectId ||
+    local.id !== conflict.itemId ||
+    conflict.remote.id !== local.id ||
+    conflict.remote.projectId !== config.projectId
+  )
+    throw new Error('This conflict no longer belongs to the selected sharing scope.')
+  const policy = { shareExactLocations: config.shareExactLocations === true }
   const form = formOf(conflict.remote)
-  const remotePrints = fingerprints(remoteComparable(conflict.remote))
+  const remotePrints = fingerprints(remoteComparable(conflict.remote, policy))
   const localPrints = fingerprints(localComparable(local, form, policy))
   const base = { ...(entry?.form === form ? entry.base : localPrints) }
   for (const field of conflict.fields) base[field] = remotePrints[field]

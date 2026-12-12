@@ -8,7 +8,11 @@ import { seedActivities, seedProjects } from '@cesta/testing'
 import { useAppNavigation } from '../src/app/useAppNavigation.js'
 import { FieldRecorderView } from '../src/features/recorder/FieldRecorderView.js'
 import { FieldRecorderSession } from '../src/features/recorder/recorderEngine.js'
-import { deleteStoredTake, listRecoverableTakes } from '../src/features/recorder/takeStore.js'
+import {
+  deleteStoredTake,
+  listRecoverableTakes,
+  listStoredTakes,
+} from '../src/features/recorder/takeStore.js'
 
 /**
  * The recorder flow in a DOM: the view, the real session and the real IndexedDB take store, with
@@ -63,7 +67,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   vi.restoreAllMocks()
-  for (const take of await listRecoverableTakes()) await deleteStoredTake(take.id)
+  await vi.waitFor(async () => expect((await listStoredTakes()).some((t) => t.writer)).toBe(false))
+  for (const take of await listRecoverableTakes()) await deleteStoredTake(take)
 })
 
 /** The recorder inside the app's navigation guard, with a way to try leaving it. */
@@ -92,7 +97,7 @@ describe('recorder flow', () => {
   it('records, holds the leave guard, stops into review and announces each phase', async () => {
     const user = userEvent.setup()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    render(<RecorderPage />)
+    const first = render(<RecorderPage />)
 
     const record = screen.getByRole('button', { name: t('recordFromMicrophone') })
     record.focus()
@@ -131,6 +136,39 @@ describe('recorder flow', () => {
     await user.click(screen.getByRole('button', { name: 'Go to Library' }))
     expect(confirm).toHaveBeenCalledOnce()
     expect(screen.getByLabelText('Section')).toHaveTextContent('recorder')
+    const title = screen.getByRole('textbox', { name: t('title') })
+    await user.clear(title)
+    await user.type(title, 'Wetlands')
+    await user.type(screen.getByRole('textbox', { name: t('listeningNote') }), 'private notes')
+    const marker = screen.getByDisplayValue('owl')
+    await user.type(marker, ' call')
+    await user.click(screen.getByRole('button', { name: /discard/i }))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('unsaved'))
+    expect(screen.getByDisplayValue('Wetlands')).toBeInTheDocument()
+    first.unmount()
+    await vi.waitFor(async () =>
+      expect((await listRecoverableTakes())[0]?.review?.title).toBe('Wetlands'),
+    )
+    render(<RecorderPage />)
+    await user.click(await screen.findByRole('button', { name: t('recover') }))
+    expect(await screen.findByDisplayValue('owl call')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('private notes')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Wetlands')).toBeInTheDocument()
+  })
+
+  it('stays idle on denial and allows a clean retry', async () => {
+    vi.mocked(FieldRecorderSession.prototype.openMonitor).mockRejectedValueOnce(
+      new DOMException('denied', 'NotAllowedError'),
+    )
+    const start = vi.spyOn(FieldRecorderSession.prototype, 'startRecording')
+    const user = userEvent.setup()
+    render(<RecorderPage />)
+    const button = screen.getByRole('button', { name: t('recordFromMicrophone') })
+    await user.click(button)
+    expect(await screen.findByText(/Microphone permission/)).toBeInTheDocument()
+    expect(start).not.toHaveBeenCalled()
+    await user.click(button)
+    expect(await screen.findByRole('button', { name: t('stopRecording') })).toBeInTheDocument()
   })
 
   it('offers an interrupted take again after a reload and rebuilds it from the stored chunks', async () => {
@@ -141,14 +179,18 @@ describe('recorder flow', () => {
     const port = ports.at(-1)!
     act(() => port.emit({ type: 'chunk', data: pcm(8_000, 64), frames: 8_000 }))
     await waitFor(async () =>
-      expect((await listRecoverableTakes())[0]).toMatchObject({
+      expect((await listStoredTakes()).find((t) => t.status === 'recording')).toMatchObject({
         status: 'recording',
         totalFrames: 8_000,
       }),
     )
 
     // The tab goes away mid-take: no stop reaches the worklet.
+    expect((await listRecoverableTakes()).filter((t) => t.status === 'recording')).toHaveLength(0)
     first.unmount()
+    await waitFor(async () =>
+      expect((await listRecoverableTakes()).some((t) => t.status === 'recording')).toBe(true),
+    )
     render(<RecorderPage />)
 
     await screen.findByRole('heading', { name: t('unsavedTakes') })

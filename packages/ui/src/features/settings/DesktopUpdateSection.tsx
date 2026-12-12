@@ -30,9 +30,9 @@ export function DesktopUpdateSection({
   updater,
   availableUpdate,
 }: DesktopUpdateSectionProps) {
-  const [state, setState] = useState<UpdateState>(() =>
-    availableUpdate ? { kind: 'available', update: availableUpdate } : { kind: 'idle' },
-  )
+  // A startup result can arrive after Settings opens. A manual operation owns the
+  // row from then on, including an in-flight install and its retry target.
+  const [state, setState] = useState<UpdateState>({ kind: 'idle' })
 
   async function check() {
     setState({ kind: 'checking' })
@@ -58,7 +58,9 @@ export function DesktopUpdateSection({
   const update =
     state.kind === 'available' || state.kind === 'installing' || state.kind === 'install-failed'
       ? state.update
-      : undefined
+      : state.kind === 'idle'
+        ? availableUpdate
+        : undefined
 
   return (
     <article data-testid="desktop-updates">
@@ -73,6 +75,8 @@ export function DesktopUpdateSection({
                 {translate(locale, 'desktopUpdateAvailable')}: v{update.version}
               </strong>
             </p>
+            <p>{translate(locale, 'desktopUpdateSource')}</p>
+            <p role="note">{translate(locale, 'desktopUpdateRestartWarning')}</p>
             {update.notes && <p className="desktop-update-notes">{update.notes}</p>}
           </>
         )}

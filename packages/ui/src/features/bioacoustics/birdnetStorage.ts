@@ -49,11 +49,11 @@ export async function getBirdnetInstallStatus(): Promise<BirdnetInstallStatus> {
     }
   }
   const cache = await caches.open(BIRDNET_CACHE_NAME)
-  const keys = new Set((await cache.keys()).map((request) => request.url))
+  // A cache key alone cannot prove that the stored weights are intact.
   const missingFiles: string[] = []
   let cachedBytes = 0
   for (const file of BIRDNET_FILE_LIST) {
-    if (keys.has(cacheKeyFor(file))) {
+    if (await verifiedBytes(cache, file)) {
       cachedBytes += BIRDNET_MANIFEST.files[file]!.size
     } else {
       missingFiles.push(file)
@@ -101,10 +101,12 @@ export async function downloadBirdnetModel(
     }
     const spec = BIRDNET_MANIFEST.files[file]!
     const targetKey = cacheKeyFor(file)
-    const cached = await cache.match(targetKey)
+    const cached = await verifiedBytes(cache, file)
     if (!cached) {
       const response = await fetcher(`${baseUrl}/${file}`, {
         cache: 'no-cache',
+        credentials: 'omit',
+        redirect: 'error',
         signal: options.signal,
       })
       if (!response.ok) {
@@ -117,6 +119,7 @@ export async function downloadBirdnetModel(
           `SHA-256 mismatch for ${file}: expected ${spec.sha256.slice(0, 12)}…, received ${actualHash.slice(0, 12)}….`,
         )
       }
+      options.signal?.throwIfAborted()
       await cache.put(
         targetKey,
         new Response(bytes, {
@@ -212,18 +215,30 @@ export async function removeBirdnetModel(): Promise<void> {
   }
 }
 
+async function verifiedBytes(cache: Cache, path: string) {
+  const spec = BIRDNET_MANIFEST.files[path]
+  if (!spec) return null
+  const key = cacheKeyFor(path)
+  const hit = await cache.match(key)
+  if (!hit) return null
+  const bytes = await hit.arrayBuffer()
+  if (bytes.byteLength === spec.size && (await sha256Hex(bytes)) === spec.sha256) return bytes
+  await cache.delete(key)
+  return null
+}
+
 export async function readCachedBirdnetText(relativePath: string): Promise<string | null> {
   if (typeof caches === 'undefined') return null
   const cache = await caches.open(BIRDNET_CACHE_NAME)
-  const hit = await cache.match(cacheKeyFor(relativePath))
-  return hit ? hit.text() : null
+  const hit = await verifiedBytes(cache, relativePath)
+  return hit ? new TextDecoder().decode(hit) : null
 }
 
 /** A verified model file from the cache, as bytes; throws when it is missing. */
 export async function readCachedBirdnetBytes(relativePath: string): Promise<ArrayBuffer> {
   if (typeof caches === 'undefined') throw new Error('The BirdNET model cache is not available.')
   const cache = await caches.open(BIRDNET_CACHE_NAME)
-  const hit = await cache.match(cacheKeyFor(relativePath))
+  const hit = await verifiedBytes(cache, relativePath)
   if (!hit) throw new Error(`BirdNET model file ${relativePath} is missing from the cache.`)
-  return hit.arrayBuffer()
+  return hit
 }

@@ -1,11 +1,16 @@
 # Qualifying BirdNET analysis
 
-BirdNET 2.4 analysis runs on the user's device with TensorFlow.js, on weights the user downloads
-and Cesta verifies file by file (`packages/ui/src/features/bioacoustics/birdnetManifest.ts`). The
+The optional BirdNET 2.4 runner uses TensorFlow.js locally with weights downloaded or imported
+by the user and verified file by file (`packages/ui/src/features/bioacoustics/birdnetManifest.ts`). The
 weights are CC BY-NC-SA 4.0 and are never committed or bundled.
 
 The Analyze actions stay hidden (`BIRDNET_ANALYSIS_AVAILABLE = false`) until an analysis has run
 end to end in each runtime below and the evidence is recorded.
+
+Use authorized model files and reference recordings with explicit machine-processing permission.
+Keep qualification separate from user Libraries. Declare the expected species, comparison tolerance
+and backend before the run. Verify denial without permission, cancellation, offline restart,
+machine attribution and local removal. Never infer authorization from a model download.
 
 ## 1. Node, CPU backend (the model and the analysis code)
 
@@ -42,5 +47,6 @@ WebKit webview must provide the Cache API and WebGL; record what it reports.
 
 ## After qualification
 
-Set `BIRDNET_ANALYSIS_AVAILABLE` to `true`, update the Settings text, the README and the CHANGELOG
-in the same change, and record the evidence.
+Keep `BIRDNET_ANALYSIS_AVAILABLE` false until both runtime results have been reviewed. Any
+activation requires a separate decision with recorded evidence and matching updates to Settings,
+the capability table, README and CHANGELOG.

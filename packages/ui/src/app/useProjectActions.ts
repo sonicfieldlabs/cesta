@@ -1,6 +1,8 @@
 import { clearPersistedBrowserAudio } from '@cesta/client'
+import { resetBrowserArchive, resetInProgress } from '../features/workstation/browserBackup.js'
 import {
   assertValidProjectTemplate,
+  captureDefaults,
   createStableId,
   createDefaultProjectTemplate,
   type Activity,
@@ -53,6 +55,13 @@ export function useProjectActions(
     setOpenItemId,
     workstationStateRef,
     stageLocalArchive,
+    localStateRevisionRef,
+    localStateScopeRef,
+    localStateWriteRef,
+    localStateValueRef,
+    localStatePersistedRef,
+    items,
+    localStateConflict,
     loadLocalArchive,
   } = context
   function createProject(value: { title: Project['title']; description?: Project['description'] }) {
@@ -100,7 +109,12 @@ export function useProjectActions(
     const validatedTemplate = assertValidProjectTemplate(template)
     const nextProjects = projects.map((candidate) =>
       candidate.id === project.id
-        ? { ...project, revision: candidate.revision + 1, updatedAt: now }
+        ? {
+            ...project,
+            defaultLocationPrivacy: validatedTemplate.defaultLocationPrivacy,
+            revision: candidate.revision + 1,
+            updatedAt: now,
+          }
         : candidate,
     )
     const nextTemplates = projectTemplates.map((candidate) =>
@@ -114,32 +128,69 @@ export function useProjectActions(
     notify(translate(locale, 'projectTemplateSaved'))
   }
 
-  function createActivity(title: string, projectId: StableId) {
+  function createActivity(
+    title: string,
+    projectId: StableId,
+    visibility?: 'project' | 'private',
+    editId?: StableId,
+  ) {
     const owner = localContributor
     if (!owner) return
     const now = new Date().toISOString()
-    const nextActivities: Activity[] = [
-      ...activities,
-      {
-        id: createStableId(),
-        projectId,
-        title: { [locale]: title },
-        defaultTags: [],
-        defaultVisibility: 'project',
-        createdByUserId: owner.id,
-        revision: 1,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ]
+    const defaults = captureDefaults(
+      projects.find((p) => p.id === projectId),
+      undefined,
+      projectTemplates.find((t) => t.projectId === projectId),
+    )
+    const nextActivities: Activity[] = editId
+      ? activities.map((a) =>
+          a.id === editId && a.projectId === projectId
+            ? {
+                ...a,
+                defaultVisibility: visibility ?? defaults.visibility,
+                updatedAt: now,
+                revision: a.revision + 1,
+              }
+            : a,
+        )
+      : [
+          ...activities,
+          {
+            id: createStableId(),
+            projectId,
+            title: { [locale]: title },
+            defaultTags: [],
+            defaultVisibility: visibility ?? defaults.visibility,
+            createdByUserId: owner.id,
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]
     setActivities(nextActivities)
     stageLocalArchive({ activities: nextActivities })
     notify(translate(locale, 'activitySavedInTheLocalArchive'))
   }
 
+  async function refreshAfterReset() {
+    const restored = await repository.list()
+    await loadLocalArchive(restored)
+    setItems(restored)
+    setSelectedId(restored[0]?.id)
+    setOpenItemId(undefined)
+  }
+
   async function resetWorkspace() {
-    const resetItems = await repository.reset()
+    await localStateWriteRef.current
+    const scope = localStateScopeRef.current
+    if (
+      localStateRepository &&
+      (localStateConflict ||
+        JSON.stringify(localStateValueRef.current) !== localStatePersistedRef.current)
+    )
+      throw new Error(translate(locale, 'backupBlocked'))
     if (localLibrary?.mode === 'native') {
+      const resetItems = await repository.reset()
       await loadLocalArchive(resetItems)
       setItems(resetItems)
       setSelectedId(resetItems[0]?.id)
@@ -147,7 +198,42 @@ export function useProjectActions(
       notify(translate(locale, 'localLibraryReloaded'))
       return
     }
-    await clearPersistedBrowserAudio().catch(() => undefined)
+    if (scope && localStateRepository?.replaceArchive && repository.starterItems) {
+      const starter = repository.starterItems()
+      const value = {
+        projects: initialProjects,
+        activities: initialActivities,
+        projectTemplates: defaultProjectTemplates,
+        attribution: localContributor,
+        workstation: serializeWorkstationState(
+          createEphemeralWorkstationState(starter, effectiveUsers, workspace),
+        ),
+      }
+      try {
+        await resetBrowserArchive(
+          {
+            state: localStateRepository,
+            repository,
+            scope,
+            previous: items,
+            revision: localStateRevisionRef.current,
+          },
+          starter,
+          value,
+        )
+        await refreshAfterReset()
+        notify(translate(locale, 'localWorkspaceReset'))
+      } catch (error) {
+        if (resetInProgress(scope)) {
+          await refreshAfterReset()
+          throw new Error(translate(locale, 'resetPending'), { cause: error })
+        }
+        throw error
+      }
+      return
+    }
+    const resetItems = await repository.reset()
+    if (typeof indexedDB !== 'undefined') await clearPersistedBrowserAudio()
     setProjects(initialProjects)
     setActivities(initialActivities)
     setProjectTemplates(defaultProjectTemplates)

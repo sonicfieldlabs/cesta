@@ -1,3 +1,4 @@
+import { publicPlaceLabel } from './placeLabel.js'
 import { MapPin, ShieldCheck } from 'lucide-react'
 import { lazy, Suspense, useMemo, useState } from 'react'
 import type { Locale, StableId } from '@cesta/domain'
@@ -51,7 +52,7 @@ export function PublicProjectMap({
             itemId: item.id,
             locationId: location.id,
             title: item.title,
-            label: location.label,
+            label: publicPlaceLabel(location, locale),
             role: location.role,
             privacy: location.privacy,
             source: 'import' as const,
@@ -60,7 +61,7 @@ export function PublicProjectMap({
         })),
       ),
     }),
-    [items],
+    [items, locale],
   )
 
   const selectedItem = useMemo(
@@ -115,7 +116,7 @@ export function PublicProjectMap({
           <strong>{selectedItem.title}</strong>
           <small>
             <MapPin aria-hidden="true" />
-            {selectedLocation.label}
+            {publicPlaceLabel(selectedLocation, locale)}
           </small>
           <small>
             <ShieldCheck aria-hidden="true" />

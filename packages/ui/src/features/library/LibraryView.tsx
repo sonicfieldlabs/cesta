@@ -1,12 +1,7 @@
-import {
-  Check,
-  ChevronDown,
-  Play,
-  Search,
-  SlidersHorizontal,
-  Upload,
-  AudioLines,
-} from 'lucide-react'
+import { orderLibrary, createTextFilter } from './archiveIndex.js'
+import { ArchiveFilters } from '../../components/ArchiveFilters.js'
+import { currentListeningRecords } from '../../utils.js'
+import { Check, ChevronDown, Play, Search, Upload, AudioLines } from 'lucide-react'
 import { memo, useMemo, useRef, useState } from 'react'
 import {
   deriveItemKind,
@@ -15,7 +10,7 @@ import {
   type StableId,
   type Visibility,
 } from '@cesta/domain'
-import type { MediaSources } from '@cesta/client'
+import { isBrowserMediaUri, type MediaSources } from '@cesta/client'
 import { translate } from '@cesta/i18n'
 import { MediaSurface } from '../../components/MediaSurface.js'
 import { StatusLabel } from '../../components/StatusLabel.js'
@@ -24,7 +19,6 @@ import type { ArchiveContext } from '../../types.js'
 import {
   activityName,
   formatDate,
-  compareByEventDateDesc,
   itemEventDate,
   primaryAudioAsset,
   primaryPlace,
@@ -32,6 +26,7 @@ import {
 } from '../../utils.js'
 
 interface LibraryViewProps extends ArchiveContext {
+  libraryMode?: 'native' | 'preview'
   items: Item[]
   selectedId?: StableId
   mediaBaseUrl?: string
@@ -50,6 +45,7 @@ const PAGE_SIZE = 50
 
 export function LibraryView({
   items,
+  libraryMode,
   selectedId,
   projects,
   activities,
@@ -64,6 +60,7 @@ export function LibraryView({
   onPlayInMiniPlayer,
   resolveMediaSources,
 }: LibraryViewProps) {
+  const [history, setHistory] = useState(false)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<KindFilter>('all')
   const [projectId, setProjectId] = useState('all')
@@ -75,35 +72,36 @@ export function LibraryView({
   const selectRow = useStableCallback(onSelect)
   const exportRow = useStableCallback(onExport)
 
-  const filteredItems = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase()
-    const matching = items.filter((item) => {
-      if (normalizedQuery) {
-        const text = [
-          item.title,
-          item.summary,
-          ...item.tags,
-          ...item.listeningRecords.map((record) => record.body),
-          ...item.locations.map((location) => location.label),
-        ]
-          .join(' ')
-          .toLocaleLowerCase()
-        if (!text.includes(normalizedQuery)) return false
-      }
-      if (kind !== 'all' && deriveItemKind(item) !== kind) return false
-      if (projectId !== 'all' && item.projectId !== projectId) return false
-      if (activityId !== 'all' && item.activityId !== activityId) return false
-      if (status !== 'all' && item.status !== status) return false
-      if (visibility !== 'all' && item.visibility !== visibility) return false
-      return true
-    })
-    return matching.sort(compareByEventDateDesc)
-  }, [activityId, items, kind, projectId, query, status, visibility])
+  const ordered = useMemo(() => orderLibrary(items), [items])
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const matchesText = useMemo(() => createTextFilter(ordered, history), [ordered, history])
+  const filteredItems = useMemo(
+    () =>
+      ordered.filter((item, index) => {
+        if (normalizedQuery && !matchesText(index, normalizedQuery)) return false
+        if (kind !== 'all' && deriveItemKind(item) !== kind) return false
+        if (projectId !== 'all' && item.projectId !== projectId) return false
+        if (activityId !== 'all' && item.activityId !== activityId) return false
+        if (status !== 'all' && item.status !== status) return false
+        if (visibility !== 'all' && item.visibility !== visibility) return false
+        return true
+      }),
+    [ordered, matchesText, normalizedQuery, activityId, kind, projectId, status, visibility],
+  )
 
   const pageCount = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE))
   const selectedIndex = filteredItems.findIndex((item) => item.id === selectedId)
   const selectionPage = selectedIndex >= 0 ? Math.floor(selectedIndex / PAGE_SIZE) : 0
-  const pageKey = [query, kind, projectId, activityId, status, visibility, selectedId].join('\0')
+  const pageKey = [
+    history,
+    query,
+    kind,
+    projectId,
+    activityId,
+    status,
+    visibility,
+    selectedId,
+  ].join('\0')
   const visiblePage =
     pageChoice?.key === pageKey && pageChoice.items === items
       ? Math.min(pageChoice.page, pageCount - 1)
@@ -116,6 +114,7 @@ export function LibraryView({
   const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0] ?? null
 
   function clearFilters() {
+    setHistory(false)
     setQuery('')
     setKind('all')
     setProjectId('all')
@@ -131,6 +130,16 @@ export function LibraryView({
           <div>
             <h1>{translate(locale, 'library')}</h1>
             <p>{translate(locale, 'libraryDescription')}</p>
+            <small>
+              {translate(
+                locale,
+                libraryMode === 'native'
+                  ? 'nativeLimits'
+                  : libraryMode === 'preview'
+                    ? 'previewLimits'
+                    : 'browserLimits',
+              )}
+            </small>
           </div>
           <div className="heading-actions">
             <input
@@ -165,6 +174,10 @@ export function LibraryView({
             </button>
           </div>
         </header>
+        <label className="checkbox-field">
+          <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+          {translate(locale, 'historyMode')}
+        </label>
 
         <div className="search-field">
           <Search aria-hidden="true" />
@@ -174,82 +187,101 @@ export function LibraryView({
             placeholder={translate(locale, 'searchPlaceholder')}
             aria-label={translate(locale, 'searchPlaceholder')}
           />
-          <SlidersHorizontal aria-hidden="true" />
         </div>
 
-        <div className="filter-band">
-          <div className="segmented-control" aria-label={translate(locale, 'composition')}>
-            {(['all', 'recording', 'listening', 'media', 'mixed'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                data-selected={kind === value}
-                onClick={() => setKind(value)}
-              >
-                {translate(locale, value)}
-              </button>
-            ))}
-          </div>
-          <div className="select-filters">
-            <label>
-              <span className="sr-only">{translate(locale, 'project')}</span>
-              <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                <option value="all">{translate(locale, 'allProjects')}</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {projectName(projects, project.id, locale)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </label>
-            <label>
-              <span className="sr-only">{translate(locale, 'activity')}</span>
-              <select value={activityId} onChange={(event) => setActivityId(event.target.value)}>
-                <option value="all">{translate(locale, 'allActivities')}</option>
-                {activities.map((activity) => (
-                  <option key={activity.id} value={activity.id}>
-                    {activityName(activities, activity.id, locale)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </label>
-            <label>
-              <span className="sr-only">{translate(locale, 'status')}</span>
-              <select
-                value={status}
-                onChange={(event) => setStatus(event.target.value as 'all' | ItemStatus)}
-              >
-                <option value="all">{translate(locale, 'allStatuses')}</option>
-                {(['draft', 'submitted', 'reviewed', 'published', 'archived'] as const).map(
-                  (value) => (
-                    <option key={value} value={value}>
-                      {translate(locale, value)}
+        <ArchiveFilters
+          locale={locale}
+          filters={[
+            [query.trim(), () => setQuery('')],
+            [history && translate(locale, 'historyMode'), () => setHistory(false)],
+            [
+              projectId !== 'all' && projectName(projects, projectId as StableId, locale),
+              () => setProjectId('all'),
+            ],
+            [kind !== 'all' && translate(locale, kind), () => setKind('all')],
+            [
+              activityId !== 'all' && activityName(activities, activityId as StableId, locale),
+              () => setActivityId('all'),
+            ],
+            [status !== 'all' && translate(locale, status), () => setStatus('all')],
+            [visibility !== 'all' && translate(locale, visibility), () => setVisibility('all')],
+          ]}
+          clear={clearFilters}
+        >
+          <div className="filter-band">
+            <div className="segmented-control" aria-label={translate(locale, 'composition')}>
+              {(['all', 'recording', 'listening', 'media', 'mixed'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={kind === value}
+                  data-selected={kind === value}
+                  onClick={() => setKind(value)}
+                >
+                  {translate(locale, value)}
+                </button>
+              ))}
+            </div>
+            <div className="select-filters">
+              <label>
+                <span className="sr-only">{translate(locale, 'project')}</span>
+                <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                  <option value="all">{translate(locale, 'allProjects')}</option>
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {projectName(projects, project.id, locale)}
                     </option>
-                  ),
-                )}
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </label>
-            <label>
-              <span className="sr-only">{translate(locale, 'visibility')}</span>
-              <select
-                value={visibility}
-                onChange={(event) => setVisibility(event.target.value as 'all' | Visibility)}
-              >
-                <option value="all">{translate(locale, 'allVisibility')}</option>
-                <option value="private">{translate(locale, 'private')}</option>
-                <option value="project">{translate(locale, 'project')}</option>
-                <option value="link">{translate(locale, 'link')}</option>
-                <option value="public">{translate(locale, 'public')}</option>
-                <option value="restricted">{translate(locale, 'restricted')}</option>
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </label>
+                  ))}
+                </select>
+                <ChevronDown aria-hidden="true" />
+              </label>
+              <label>
+                <span className="sr-only">{translate(locale, 'activity')}</span>
+                <select value={activityId} onChange={(event) => setActivityId(event.target.value)}>
+                  <option value="all">{translate(locale, 'allActivities')}</option>
+                  {activities.map((activity) => (
+                    <option key={activity.id} value={activity.id}>
+                      {activityName(activities, activity.id, locale)}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown aria-hidden="true" />
+              </label>
+              <label>
+                <span className="sr-only">{translate(locale, 'status')}</span>
+                <select
+                  value={status}
+                  onChange={(event) => setStatus(event.target.value as 'all' | ItemStatus)}
+                >
+                  <option value="all">{translate(locale, 'allStatuses')}</option>
+                  {(['draft', 'submitted', 'reviewed', 'published', 'archived'] as const).map(
+                    (value) => (
+                      <option key={value} value={value}>
+                        {translate(locale, value)}
+                      </option>
+                    ),
+                  )}
+                </select>
+                <ChevronDown aria-hidden="true" />
+              </label>
+              <label>
+                <span className="sr-only">{translate(locale, 'visibility')}</span>
+                <select
+                  value={visibility}
+                  onChange={(event) => setVisibility(event.target.value as 'all' | Visibility)}
+                >
+                  <option value="all">{translate(locale, 'allVisibility')}</option>
+                  <option value="private">{translate(locale, 'private')}</option>
+                  <option value="project">{translate(locale, 'project')}</option>
+                  <option value="link">{translate(locale, 'link')}</option>
+                  <option value="public">{translate(locale, 'public')}</option>
+                  <option value="restricted">{translate(locale, 'restricted')}</option>
+                </select>
+                <ChevronDown aria-hidden="true" />
+              </label>
+            </div>
           </div>
-        </div>
-
+        </ArchiveFilters>
         <div className="item-table-wrap">
           <table className="item-table">
             <thead>
@@ -267,6 +299,7 @@ export function LibraryView({
             <tbody>
               {visibleItems.map((item) => (
                 <LibraryRow
+                  history={history}
                   key={item.id}
                   item={item}
                   isSelected={selected?.id === item.id}
@@ -283,9 +316,6 @@ export function LibraryView({
           {filteredItems.length === 0 && (
             <div className="empty-state">
               <p>{translate(locale, 'noResults')}</p>
-              <button className="text-button" type="button" onClick={clearFilters}>
-                {translate(locale, 'clearFilters')}
-              </button>
             </div>
           )}
         </div>
@@ -338,6 +368,7 @@ export function LibraryView({
 
       {selected && (
         <LibraryInspector
+          history={history}
           item={selected}
           projects={projects}
           activities={activities}
@@ -359,6 +390,7 @@ export function LibraryView({
 }
 
 function LibraryInspector({
+  history,
   item,
   projects,
   activities,
@@ -369,6 +401,7 @@ function LibraryInspector({
   onExport,
   onPlayInMiniPlayer,
 }: {
+  history: boolean
   item: Item
   projects: ArchiveContext['projects']
   activities: ArchiveContext['activities']
@@ -381,12 +414,15 @@ function LibraryInspector({
 }) {
   const [tab, setTab] = useState<'overview' | 'listening'>('overview')
   const asset = primaryAudioAsset(item)
-  const note = item.listeningRecords[0]?.body ?? item.summary
+  const note = currentListeningRecords(item, history)[0]?.body ?? item.summary
   const capturePlace = primaryPlace(item, 'capture')
   const listeningPlace = primaryPlace(item, 'listening')
 
   return (
-    <aside className="library-inspector" aria-label={`${item.title} details`}>
+    <aside
+      className="library-inspector"
+      aria-label={`${item.title} ${translate(locale, 'inspectorDetails')}`}
+    >
       <div className="inspector-scroll">
         <div className="inspector-title-row">
           <div>
@@ -485,7 +521,7 @@ function LibraryInspector({
           </>
         ) : (
           <div className="inspector-listening-list">
-            {item.listeningRecords.map((record, index) => (
+            {currentListeningRecords(item, history).map((record, index) => (
               <article key={record.id}>
                 <span>{index + 1}</span>
                 <p>{record.body}</p>
@@ -499,6 +535,7 @@ function LibraryInspector({
 }
 
 interface LibraryRowProps {
+  history: boolean
   item: Item
   isSelected: boolean
   activityLabel: string
@@ -510,6 +547,7 @@ interface LibraryRowProps {
 
 /** One archive row; it re-renders only when its own Item, label or selection changes. */
 const LibraryRow = memo(function LibraryRow({
+  history,
   item,
   isSelected,
   activityLabel,
@@ -520,7 +558,10 @@ const LibraryRow = memo(function LibraryRow({
 }: LibraryRowProps) {
   const itemKind = deriveItemKind(item) ?? 'draft'
   const originalAsset = primaryAudioAsset(item)
-  const rowMedia = originalAsset ? resolveMediaSources?.(item, originalAsset) : undefined
+  const rowMedia =
+    originalAsset && !isBrowserMediaUri(originalAsset.storageUri, originalAsset.id)
+      ? resolveMediaSources?.(item, originalAsset)
+      : undefined
   return (
     <tr data-selected={isSelected}>
       <td className="selection-cell">
@@ -543,7 +584,7 @@ const LibraryRow = memo(function LibraryRow({
             <span className="waveform-placeholder" aria-hidden="true" />
           ) : (
             <span className="listening-only-preview">
-              “{item.listeningRecords[0]?.body ?? item.summary}”
+              “{currentListeningRecords(item, history)[0]?.body ?? item.summary}”
             </span>
           )}
         </button>

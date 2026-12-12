@@ -1,6 +1,8 @@
-import { Check, Play, Search, SlidersHorizontal } from 'lucide-react'
+import { ArchiveFilters } from '../../components/ArchiveFilters.js'
+import { currentListeningRecords } from '../../utils.js'
+import { Check, Play, Search } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
-import type { MediaSources } from '@cesta/client'
+import { isBrowserMediaUri, type MediaSources } from '@cesta/client'
 import type { Activity, AudioAsset, Item, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
 import { MediaSurface } from '../../components/MediaSurface.js'
@@ -41,6 +43,7 @@ export function SoundsArchiveView({
   onPlayInMiniPlayer,
 }: SoundsArchiveViewProps) {
   const soundItems = useMemo(() => items.filter((item) => item.audioAssets.length > 0), [items])
+  const [history, setHistory] = useState(false)
   const [query, setQuery] = useState('')
   const [projectId, setProjectId] = useState('all')
   const [tag, setTag] = useState('all')
@@ -67,7 +70,7 @@ export function SoundsArchiveView({
         item.summary,
         ...item.tags,
         ...item.audioAssets.map((asset) => asset.originalFilename),
-        ...item.listeningRecords.map((record) => record.body),
+        ...currentListeningRecords(item, history).flatMap((record) => [record.title, record.body]),
       ]
         .join(' ')
         .toLocaleLowerCase()
@@ -80,7 +83,7 @@ export function SoundsArchiveView({
       if (dateTo && (!date || date > dateTo)) return false
       return true
     })
-  }, [dateFrom, dateRole, dateTo, projectId, query, soundItems, tag])
+  }, [history, dateFrom, dateRole, dateTo, projectId, query, soundItems, tag])
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleLimit),
@@ -93,6 +96,7 @@ export function SoundsArchiveView({
   const originalBytes = preservedOriginalBytes(soundItems)
 
   function clearFilters() {
+    setHistory(false)
     setQuery('')
     setProjectId('all')
     setTag('all')
@@ -116,6 +120,10 @@ export function SoundsArchiveView({
             </span>
           </div>
         </header>
+        <label className="checkbox-field">
+          <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+          {translate(locale, 'historyMode')}
+        </label>
 
         <div className="search-field">
           <Search aria-hidden="true" />
@@ -125,65 +133,85 @@ export function SoundsArchiveView({
             placeholder={translate(locale, 'searchSoundsFilesOrTags')}
             aria-label={translate(locale, 'searchSoundsArchive')}
           />
-          <SlidersHorizontal aria-hidden="true" />
         </div>
 
-        <div className="filter-band" role="group" aria-label={translate(locale, 'soundFilters')}>
-          <div className="select-filters">
-            <label>
-              <span className="sr-only">{translate(locale, 'project')}</span>
-              <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                <option value="all">{translate(locale, 'allProjects')}</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {getLocalizedText(project.title, locale)}
-                  </option>
-                ))}
-              </select>
+        <ArchiveFilters
+          locale={locale}
+          filters={[
+            [query.trim(), () => setQuery('')],
+            [history && translate(locale, 'historyMode'), () => setHistory(false)],
+            [
+              projectId !== 'all' &&
+                (getLocalizedText(projects.find((p) => p.id === projectId)?.title ?? {}, locale) ||
+                  projectId),
+              () => setProjectId('all'),
+            ],
+            [tag !== 'all' && tag, () => setTag('all')],
+            [
+              dateRole !== 'capture' && dateRoleLabel(dateRole, locale),
+              () => setDateRole('capture'),
+            ],
+            [dateFrom && translate(locale, 'from') + ' ' + dateFrom, () => setDateFrom('')],
+            [dateTo && translate(locale, 'to') + ' ' + dateTo, () => setDateTo('')],
+          ]}
+          clear={clearFilters}
+        >
+          <div className="filter-band" role="group" aria-label={translate(locale, 'soundFilters')}>
+            <div className="select-filters">
+              <label>
+                <span className="sr-only">{translate(locale, 'project')}</span>
+                <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                  <option value="all">{translate(locale, 'allProjects')}</option>
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {getLocalizedText(project.title, locale)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="sr-only">{translate(locale, 'tag')}</span>
+                <select value={tag} onChange={(event) => setTag(event.target.value)}>
+                  <option value="all">{translate(locale, 'allTags')}</option>
+                  {tags.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="sr-only">{translate(locale, 'dateRole')}</span>
+                <select
+                  value={dateRole}
+                  onChange={(event) => setDateRole(event.target.value as SoundDateRole)}
+                >
+                  <option value="capture">{translate(locale, 'captureDate')}</option>
+                  <option value="created">{translate(locale, 'createdDate')}</option>
+                  <option value="updated">{translate(locale, 'updatedDate')}</option>
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span>{translate(locale, 'from')}</span>
+              <input
+                type="date"
+                value={dateFrom}
+                max={dateTo || undefined}
+                onChange={(event) => setDateFrom(event.target.value)}
+              />
             </label>
-            <label>
-              <span className="sr-only">{translate(locale, 'tag')}</span>
-              <select value={tag} onChange={(event) => setTag(event.target.value)}>
-                <option value="all">{translate(locale, 'allTags')}</option>
-                {tags.map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="sr-only">{translate(locale, 'dateRole')}</span>
-              <select
-                value={dateRole}
-                onChange={(event) => setDateRole(event.target.value as SoundDateRole)}
-              >
-                <option value="capture">{translate(locale, 'captureDate')}</option>
-                <option value="created">{translate(locale, 'createdDate')}</option>
-                <option value="updated">{translate(locale, 'updatedDate')}</option>
-              </select>
+            <label className="field">
+              <span>{translate(locale, 'to')}</span>
+              <input
+                type="date"
+                value={dateTo}
+                min={dateFrom || undefined}
+                onChange={(event) => setDateTo(event.target.value)}
+              />
             </label>
           </div>
-          <label className="field">
-            <span>{translate(locale, 'from')}</span>
-            <input
-              type="date"
-              value={dateFrom}
-              max={dateTo || undefined}
-              onChange={(event) => setDateFrom(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>{translate(locale, 'to')}</span>
-            <input
-              type="date"
-              value={dateTo}
-              min={dateFrom || undefined}
-              onChange={(event) => setDateTo(event.target.value)}
-            />
-          </label>
-        </div>
-
+        </ArchiveFilters>
         <div className="item-table-wrap">
           <table className="item-table">
             <thead>
@@ -234,9 +262,6 @@ export function SoundsArchiveView({
           {filteredItems.length === 0 && (
             <div className="empty-state">
               <p>{translate(locale, 'noSoundsMatchTheseFilters')}</p>
-              <button className="text-button" type="button" onClick={clearFilters}>
-                {translate(locale, 'clearFilters')}
-              </button>
             </div>
           )}
         </div>
@@ -257,7 +282,10 @@ export function SoundsArchiveView({
       </section>
 
       {selected && selectedAsset && (
-        <aside className="library-inspector" aria-label={`${selected.title} details`}>
+        <aside
+          className="library-inspector"
+          aria-label={`${selected.title} ${translate(locale, 'inspectorDetails')}`}
+        >
           <div className="inspector-scroll">
             <div className="inspector-title-row">
               <div>
@@ -320,7 +348,7 @@ export function SoundsArchiveView({
               </div>
               <div>
                 <dt>{translate(locale, 'listeningRecords')}</dt>
-                <dd>{selected.listeningRecords.length}</dd>
+                <dd>{currentListeningRecords(selected, history).length}</dd>
               </div>
               <div>
                 <dt>{translate(locale, 'tags')}</dt>
@@ -389,7 +417,10 @@ const SoundRow = memo(function SoundRow({
   onOpenItem,
 }: SoundRowProps) {
   const asset = primaryAudioAsset(item)
-  const media = asset ? resolveMediaSources?.(item, asset) : undefined
+  const media =
+    asset && !isBrowserMediaUri(asset.storageUri, asset.id)
+      ? resolveMediaSources?.(item, asset)
+      : undefined
   const waveformUrl = media?.waveformUrl ?? undefined
   return (
     <tr data-selected={isSelected}>

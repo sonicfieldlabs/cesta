@@ -155,22 +155,237 @@ const en = {
   useCurrentLocation: 'Use current location',
   rightsAcknowledgement: 'I have reviewed the project’s consent and rights guidance.',
   draftLocalNote: 'Saved locally as a draft until marked ready for review.',
+  mapExactNotice: 'Includes precise locations. Keep this export private. {count} features.',
+  mapPublicNotice: 'Published and public only · {count} features',
+  activityAudience: 'Default for future assignments',
+  poolWithdraw: 'Withdraw Pool copy',
+  poolWithdrawHint:
+    'Make the server copy private and return it to draft? Staff can still access it. Earlier downloads remain.',
+  poolReceipt: 'Withdrawn · {id} · revision {revision} · {time}',
+  poolPreview:
+    'Review fields for {project} · Eligible Items {count}. Title, summary, tags, language, visibility, rights holder, permissions and locations may be sent. Internal rights notes and Listening Records stay local.',
+  poolChooseProject: 'Select a local Project to sync',
+  poolDisconnectScope:
+    'Previously synced Items · {count}. Disconnecting leaves copies on both sides. Earlier downloads remain.',
+  privacyReview: 'Review earlier sharing',
+  privacyRepair:
+    'Make private and clear the summary if it exactly matches a Listening Record? The original record stays in the Library.',
+  localPrivateCopy:
+    'Keep this private archive secure. It may include exact locations, contact details and internal notes.',
+  noteCueRemoval: 'Deleting this Note also removes {count} text cues from scores. Continue?',
+  savePending: 'Saving changes…',
+  archiveSaved: 'Workstation saved',
+  saveFailed: 'Changes have not been saved. Retry or download a recovery copy.',
+  retrySave: 'Retry save',
+  recoverCopies: 'Recovery copies · {count}',
+  recoverSnapshot: 'Restore this revision',
+  recoverPrompt:
+    'Load this writer’s changes into the current revision? Confirm only after closing the other tab.',
+  nativeStorageSummary: 'SQLite · Library files',
+  backupSteps: 'How to check a backup',
+  backupInspect:
+    'Check stored files. Review missing or unlinked files and save the inventory privately.',
+  backupKeep:
+    'Download the verified backup. Store the unencrypted ZIP securely outside this browser.',
+  backupOpen:
+    'Open Cesta in a fresh browser profile. In Settings, use Restore browser backup with this ZIP or a private score ZIP. Import a Project ZIP in Projects.',
+  backupCompare:
+    'Reload, compare the inventory, open a Note attachment and play a recording before removing any copy.',
+  backupHeading: 'Backup and recovery',
+  nativeBackupGuide:
+    'Finish pending saves and copy legacy Note files into the Library. Quit Cesta and copy the entire folder, including hidden files. Keep the original intact. Open a separate copy to verify files and playback. Device preferences and custom exercises stay on this device.',
+  backupContents:
+    'The private ZIP includes the archive, stored media, Notes, scores, custom exercises and selected preferences. Save takes and finish edits first. Keep external files separately. Pool credentials and recorder recovery takes are excluded.',
+  verifyBackup: 'Download verified backup',
+  restoreBackup: 'Restore browser backup',
+  cleanProfile:
+    'Restore in an empty or unchanged demo workspace. Save or export any pending edits and recordings first.',
+  restoreConfirm: 'Items {items} · Files {files}. Restore this backup in the clean workspace?',
+  storageInventory: 'Check stored files',
+  storageReport:
+    'Stored files {files} · Unlinked {unlinked} · Missing or external {missing} · Damaged objects {damaged}',
+  repairLegacyNote: 'Copy legacy Note files into this Library',
+  verifyComplete: 'Verified the saved records and file checksums.',
+  resetImpact:
+    'Reset replaces this archive and removes stored media and custom exercises. Items {items} · Notes {notes} · Scores {scores} · Files {files}. Preferences and recovery takes stay here.',
+  resetPending: 'Reset incomplete. Resume to finish removing the listed files.',
+  resumeReset: 'Resume reset',
+  clearDemoOnly: 'Remove unchanged demo Items',
+  demoClearConfirm:
+    'Remove {count} unchanged demonstration Items? Edited and referenced Items will stay.',
+  bundleContents:
+    'A Project ZIP includes records and settings for this Project. Complete adds managed audio and Item attachments. Both omit workstation Notes, scores, custom exercises and preferences.',
+  fileManifest: 'Download file checklist',
+  retryCleanup: 'Retry file cleanup',
+  verifyFailed: 'Verification failed. The source files were retained.',
+  backupBlocked:
+    'Finish saving changes and recorder takes before continuing. Review any recovery copies.',
+  backupReview:
+    'Review missing or external files before export. The checklist lists the IDs and storage status.',
+  savedSnapshot: 'Revision {revision} · {time}',
+  recoveryDiscard: 'Discard this recovery copy?',
+  audienceSource: 'Audience from {source} · {audience}. Location limit · {policy}.',
+  chosenAudience: 'your selection',
+  projectAudience: 'Default Item audience',
+  projectMediaCounts: 'Items {items} · Audio files {audio} · Attachments {attachments}',
+  confirmMetadata:
+    'Download a private ZIP with metadata only? Audio and attachment files are excluded.',
+  confirmComplete: 'Include verified audio and attachments in this private ZIP?',
+  noteAttachmentConflict: 'This Note changed while adding files. Review it and try again.',
+  restorePending: 'An interrupted restore needs verification. Keep the original backup.',
+  resumeRestore: 'Check interrupted restore',
+  restoreRolledBack: 'The restore did not commit. You can select the backup again.',
+  invalidMapDraft: 'Enter both valid coordinates or finish the shape before saving.',
+  preservedOriginal:
+    'Original · Desktop archiving keeps this file. Deleting the Item in the browser removes its local files.',
+  linkedAudio: 'Used by a score, edit or Listening Record',
+  historyMode: 'Include earlier listening revisions',
+  selectCapture: 'Capture to edit',
+  listenZone: 'Listening time zone (IANA)',
+  invalidWallTime: 'Check the time zone and date. This local time may not exist.',
+  missingMapItem: 'No mapped location for this Item.',
+  listeningTitleField: 'Listening title',
+  primaryRecordistHint: 'Other recordists are preserved.',
+  batchRetry: 'Retry failed rows at their original revision',
+  batchReady: 'Ready',
+  batchSkipped: 'Skipped · unchanged, invalid or newer revision',
+  batchSaved: 'Saved',
+  batchFailed: 'Failed',
+  batchReceipt: 'Download private change history',
+  batchPreview: 'Review changes by Item',
+  recorderRetryHelp: 'Try again or attach an audio file in New Item.',
+  recorderOther: 'Another session is using a take. Recovery waits until it closes.',
+  recorderLimit: 'Take stopped at the recording limit. Save it before starting another.',
+  recorderRemaining: 'Estimated remaining time for this take · {time}',
+  recorderCompressedRisk: 'Lossy compression. This take cannot be recovered after a crash.',
+  recorderUnsavedDiscard: 'Discard this unsaved {time} take and its notes? This cannot be undone.',
+  recorderLowSpace: 'Insufficient space to record.',
+  recorderMissing: 'No matching microphone was found.',
+  recorderDisconnect: 'Microphone disconnected. Only received audio can be saved.',
+  recorderOccupied: 'The microphone is busy or unavailable.',
+  recorderInsecure: 'Microphone capture requires a secure connection.',
+  recorderCodec: 'This device does not support the selected recording format.',
+  recorderJournalError:
+    'Could not update the local recovery copy. Keep this window open until you save.',
+  recorderCleanupFailed: 'The Item was saved. A recovery copy remains.',
+  queuePending: 'Loading audio…',
+  queueBlocked: 'Playback paused while the microphone is open.',
+  queueJump: 'Choose a track',
+  scoreLoop: 'Loop score',
+  audioBudgetExceeded:
+    'Audio exceeds the local decode limit or has no measured duration. Use a shorter source.',
+  scoreReferences: 'Private JSON · references only',
+  scorePortable: 'Private score ZIP',
+  scoreReviewReferences:
+    'Review the following cues before packaging. Remove or update the cue to use the current source.',
+  scoreChanged: 'Changed',
+  scoreMissing: 'Missing',
+  scoreFilesMissing: 'Files missing or different from their recorded hashes.',
+  scoreBlocked: 'A source has restrictions on copying.',
+  scorePackageLarge: 'Sources exceed the local ZIP limit.',
+  scorePackageConfirm:
+    'This unencrypted ZIP contains complete referenced Items, private history, locations, files, Notes and attribution. Keep it private. Restore in Settings in a fresh browser profile. Continue?',
+  scoreDetachItem: 'Remove the linked cues in Composer before removing this Item.',
+  scoreRefresh: 'Accept current sources',
+  fadeShape: 'Curve',
+  samplePeakLimit: 'Sample peak ceiling (dBFS)',
+  localLoudness: 'Integrated loudness · sample peak',
+  archiveFilters: 'Filters',
+  cuePicker: 'Select cue',
+  zoomCue: 'Zoom to selection',
+  nudgeCue: 'Move',
+  resizeCue: 'Duration',
+  cueTrack: 'Track',
+  cueTimingHint: 'Start time and duration',
+  exerciseTargetMissing: 'That item is unavailable. Choose another item or create a new one.',
+  exerciseStorage:
+    'Changes could not be saved. Check storage space and permissions or export the draft.',
+  exerciseReview: 'Removed translations kept for review. Copy them into the matching rows.',
+  exerciseDownload: 'Export draft',
+  exerciseAddRow: 'Add row',
+  exerciseMoveRow: 'Move row up',
+  publicMissing: 'This public Cesta project is unavailable.',
+  publicLoadFailure: 'Could not load the project. Check your connection and retry.',
+  publicCreditFallback: 'Clipboard unavailable. Select and copy the citation below.',
+  publicAllTags: 'Show all tags',
+  publicAllNotes: 'Show all listening notes',
+  publicSingleItem: '1 published item',
+  publicSingleFiltered: '0 of 1 published item',
+  oneComposition: 'composition',
+  oneWithAudio: 'item with audio',
+  oneCurrentRecord: 'current record',
+  oneAvailable: 'item available',
+  oneNote: 'note',
+  snapDisabled: 'Off',
+  cueWord: 'cue',
+  cueWords: 'cues',
+  mixerChannel: 'mixer channel',
+  timeStream: 'timeline',
+  toolReload: 'This tool could not load. Reconnect and reload after saving your changes.',
+  reloadCesta: 'Reload Cesta',
+  previewLimits:
+    'This desktop preview uses a separate browser archive. Native folder imports and renders are simulated. Use the installed app for a real Library.',
+  browserLimits:
+    'Browser edits render to WAV. Demo audio, online search and map tiles may need a connection.',
+  nativeLimits: 'Desktop library. Local originals are stored in the selected library folder.',
+  timelineOverview: 'Item overview',
+  timelineEvents: 'Captures and current listenings',
+  timelineBasis: 'Dates are displayed in UTC. Local times without UTC appear under Undated.',
+  timelineNoDate: 'Undated',
+  timelineFallback: 'Item creation date (fallback)',
+  timelineMetadata: 'Embedded audio date',
+  timelineUnconfirmed: 'unconfirmed',
+  timelineEmpty: 'No events to display.',
+  visualsUnavailable: 'Audio images unavailable. Check your connection.',
+  inspectorDetails: 'details',
+  exerciseReadFailed: 'Could not read saved exercises. Check browser storage before editing.',
+  desktopUpdateSource:
+    'Source · sonicfieldlabs/cesta on GitHub. Cesta verifies the signature before installation.',
+  desktopUpdateRestartWarning:
+    'Save your work and back up the Library first. Restarting can discard unsaved changes. You can keep using this version offline.',
+  poolStopRequest: 'Cancel request',
+  poolCancelled: 'Request cancelled. A sent change may have reached the Pool. Sync again to check.',
+  poolTimedOut:
+    'The Pool did not respond in time. Check your connection and sync again to verify any changes.',
+  poolUnavailable: 'Check the Pool address, network and allowed origins on both servers.',
+  poolStorageUnavailable:
+    'Device storage is unavailable. Saved sign-in and sync receipts may be incomplete. Check storage before continuing.',
+  poolForget: 'Forget this device',
+  poolForgetDetails:
+    'Remove saved Pool sign-in and device keys for this Library in this browser? Items and sync history stay here. This does not revoke server sessions. Disconnect first to request revocation.',
+  poolForgot:
+    'Removed saved Pool credentials for this Library on this device. Server sessions may remain active.',
+  poolLocalDisconnect:
+    'Disconnected locally. Server sign-out was not confirmed. On a shared device, forget this device too.',
+  blockedConnectionOrigin:
+    'This host blocks connections to {origin}. Use the same origin or ask the operator to allow it in CESTA_CONNECT_ORIGINS and check CORS.',
+  placeSearchDestination: 'Online search sends your query to {origin}.',
+  birdnetOptIn:
+    'Allow machine processing of this recording and save this permission with the Item.',
+  poolWrongEndpoint:
+    'This address did not return the expected Cesta Pool or Project. Check the server address.',
+  poolRevisionSeen: 'Last compared with Pool revision {revision} · {time}',
+  privateActivityWarning: 'This Activity keeps your Private choice.',
+  privateSummaryWarning: 'Listening text stays separate from the Item summary.',
+  poolPrivacyWarning:
+    'Private edits stay local. Withdraw an earlier Pool copy separately. Use sample data until your host has been verified.',
   saveDraft: 'Save draft',
   createItem: 'Create item',
   close: 'Close',
   back: 'Back',
   importSidecar: 'Import sidecar',
   resetWorkspace: 'Reset local workspace',
-  resetDescription: 'Restore the committed seed records and discard browser metadata edits.',
+  resetDescription:
+    'Reset replaces this browser’s archive with sample data and removes local recordings and attachments. Verify an independent backup first.',
   language: 'Language',
-  storageBoundary: 'Browser storage boundary',
+  storageBoundary: 'Where your work is stored',
   storageBoundaryDescription:
-    'Browser mode keeps metadata and audio in this browser profile (IndexedDB). The browser can still clear it; export a complete Project bundle to keep a copy. The desktop app preserves originals in the selected Cesta Library.',
+    'IndexedDB holds Items, stored media, Notes and scores for this site. Clearing site data can erase them. Use Backup and recovery before clearing data or switching browsers.',
   noResults: 'No Items match these filters.',
   clearFilters: 'Clear filters',
   addAudioReference: 'Attach audio file (stored in this browser)',
   audioReferenceWarning:
-    'Stored in this browser profile. The browser can still clear it; export a complete Project bundle to keep a copy, or use the desktop Library to preserve the original.',
+    'This browser can erase stored audio. Keep the original file and download a verified backup in Settings.',
   appearance: 'Appearance',
   appearanceDescription: 'Light, dark, or follow the system setting.',
   more: 'More',
@@ -209,12 +424,9 @@ const en = {
   localRecordsRecovered:
     'Some local records could not be read; a backup copy was kept and the rest were recovered.',
   workstationPersistFailed:
-    'Workstation work could not be saved in this browser. Recent changes exist only in this tab.',
+    'The latest changes could not be saved. Keep Cesta open and check Backup and recovery in Settings.',
   unableToCreateItem: 'Unable to create the Item.',
-  storageQuotaExceeded: 'This upload would exceed the local profile storage quota.',
   invalidFileSize: 'The selected file has an invalid size.',
-  transferItemToProfile:
-    'Transfer this Item to the active profile before attaching quota-managed audio.',
   localBatchIngestion: 'Local batch ingestion',
   browserDesignPreview: 'Browser design preview',
   importAudio: 'Import audio',
@@ -437,7 +649,7 @@ const en = {
   auditionOriginal: 'Audition original',
   auditionProcessed: 'Audition edited',
   browserRenderNote:
-    'Rendered in this browser as a 24-bit WAV, whatever output format is chosen, at the original sample rate when it is known. Loudness is measured per ITU-R BS.1770-4; the peak ceiling uses sample peaks, not true peak.',
+    'Browser output · 24-bit WAV · BS.1770-4 loudness with a sample peak ceiling. Save a WAV version before rendering. Other formats require desktop.',
   renderRecipeRemoved: 'The recipe was removed while rendering; the render was discarded.',
   recorderLevelA: 'A-weighted level · {ms} ms blocks, no time weighting',
   auditionBlockedByRecorder:
@@ -466,10 +678,10 @@ const en = {
   browserStoragePersisted: 'Protected from automatic eviction.',
   browserStorageNotPersisted: 'The browser may clear this archive when space runs low.',
   browserStorageUnknown: 'This browser does not report whether the archive is protected.',
-  browserStorageUsage: 'In use / available',
+  browserStorageUsage: 'In use / estimated quota',
   requestPersistentStorage: 'Request persistent storage',
   requestPersistentStorageDenied:
-    'The browser declined persistent storage. Export a complete Project bundle to keep a copy.',
+    'The browser declined persistent storage. Download a verified backup and keep the original files separately.',
   quarantinedRecords: 'Records set aside',
   quarantinedRecordsDescription:
     'Stored records that could not be read as valid Items stay in the database untouched and are left out of the library. Download them to inspect or recover by hand.',
@@ -536,11 +748,11 @@ const en = {
   poolLocalProject: 'Local Project shared with this pool',
   poolShareExact: 'Share exact locations, accuracy and location notes',
   poolShareExactHint:
-    'When off, the pool receives only the generalized location each item already allows, and hidden locations are not sent. Items owned by others are sent back as the pool holds them.',
+    'Exact sharing starts off. While off, locations are limited to permitted generalized areas and place names. Turning it on can also send precise points, routes, shapes, accuracy, altitude and location notes. Turning it off leaves earlier copies on the server.',
   poolSyncComplete:
-    'Sync complete: {pushed} pushed, {pulled} pulled, {unchanged} unchanged, {keptLocal} kept on this device, {skippedPrivate} private items not sent.',
+    'Sync complete. Sent {pushed} · Received {pulled} · Unchanged {unchanged} · Kept here {keptLocal} · Skipped as private {skippedPrivate}',
   poolSyncRemoved:
-    '{missingInPool} synced items are no longer in the pool; {removedLocally} removed on this device are not pulled again.',
+    'Missing from Pool {missingInPool} · Removed here and left out of sync {removedLocally}',
   poolConflictsTitle: 'Changed here and in the pool',
   poolConflictsDescription:
     'These items changed on this device and in the pool since the last sync. Nothing was overwritten. Choose which version to keep for the listed fields.',
@@ -567,7 +779,8 @@ const en = {
   desktopUpdateInstalling: 'Downloading and installing…',
   desktopUpdateUnreachable:
     'The update server could not be reached. Cesta works offline; try again when connected.',
-  desktopUpdateInstallFailed: 'The update could not be installed. Nothing was changed.',
+  desktopUpdateInstallFailed:
+    'Update or restart failed. Save your work, reopen Cesta and check the version before retrying.',
   desktopUpdateNotice: 'A Cesta update is available. See Settings.',
   attachmentTooLarge: 'This file is larger than the 256 MiB attachment limit.',
   archiveItemAction: 'Archive',
@@ -866,16 +1079,16 @@ const en = {
     'Reload validated sidecars from the active local database without deleting files.',
   reloadLibrary: 'Reload library',
   confirmReset: 'Confirm reset',
-  discardLocalBrowserEdits: 'Discard local browser edits?',
+  discardLocalBrowserEdits: 'Delete local recordings, attachments and edits from this browser?',
   resetting: 'Resetting…',
   confirm: 'Confirm',
   browserLocal: 'Browser local',
   theInterfaceAndMetadataLiveIn:
-    'The interface and metadata live in this browser; native audio storage is not declared.',
+    'This browser profile holds your archive. Opening a hosted copy of Cesta does not upload your Library.',
   localNoAccount: 'Local · no account',
   desktopLocal: 'Desktop local',
   theApplicationUsesADeviceLocal:
-    'The application uses a device-local library and can preserve files beside their sidecars.',
+    'Work stays in the selected Library until you choose to share or export it.',
   localServer: 'Local server',
   theInterfaceConnectsToAServer:
     'The interface connects to a server distribution within the local environment.',
@@ -884,10 +1097,10 @@ const en = {
     'The application uses a hosted distribution; remote identity still requires an authentication adapter.',
   hostedAdapterPending: 'Hosted · adapter pending',
   theActiveCestaLibraryKeepsSqlite:
-    'The active Cesta Library keeps SQLite, portable sidecars, immutable originals, and derivatives together.',
+    'SQLite holds the archive, Notes and scores. The folder also contains sidecars, managed originals, attachments and derivatives.',
   browserStorageIsBlockedOrFull:
-    'Browser storage is blocked or full. Metadata from this session will not survive closing the page.',
-  memorySessionOnly: 'Memory · session only',
+    'The archive could not confirm a save. Leave this page open and retry or download a recovery copy.',
+  saveUnconfirmed: 'Save unconfirmed',
   cestaIsCheckingWhetherBrowserMetadata:
     'Cesta is checking whether browser metadata storage accepts writes.',
   checking: 'Checking…',
@@ -1153,7 +1366,7 @@ const en = {
   attributionSaved: 'Attribution saved.',
   sidecarExported: 'Sidecar exported.',
   completeBundleExportedWithAudioCountAudio:
-    'Complete bundle exported with {audioCount} audio files and {attachmentCount} attachments; SHA-256 checksums included.',
+    'Complete ZIP exported with SHA-256 checksums. Audio files {audioCount} · Attachments {attachmentCount}',
   metadataBundleExportedOmittedAssetIdcountBinaryAssets:
     'Metadata bundle exported; {omittedAssetIdcount} binary assets explicitly omitted.',
   importCanceled: 'Import canceled.',
@@ -1684,22 +1897,247 @@ const es: Record<MessageKey, string> = {
   useCurrentLocation: 'Usar ubicación actual',
   rightsAcknowledgement: 'He revisado las orientaciones de consentimiento y derechos del proyecto.',
   draftLocalNote: 'Guardado localmente como borrador hasta su envío.',
+  mapExactNotice:
+    'Incluye ubicaciones exactas. Mantén esta exportación privada. {count} elementos.',
+  mapPublicNotice: 'Solo ítems publicados y públicos · {count} elementos',
+  activityAudience: 'Visibilidad de futuras asignaciones',
+  poolWithdraw: 'Retirar copia del Pool',
+  poolWithdrawHint:
+    '¿Hacer privada la copia del servidor y devolverla a borrador? El equipo mantiene acceso. Las descargas anteriores se conservan.',
+  poolReceipt: 'Retirado · {id} · revisión {revision} · {time}',
+  poolPreview:
+    'Revisa los campos para {project} · Ítems aptos {count}. Se pueden enviar título, resumen, etiquetas, idioma, visibilidad, titular de derechos, permisos y ubicaciones. Las notas internas de derechos y los registros de escucha se quedan en el dispositivo.',
+  poolChooseProject: 'Elige el proyecto local para sincronizar',
+  poolDisconnectScope:
+    'Ítems sincronizados anteriormente · {count}. Al desconectar se conservan las copias de ambos lados y las descargas previas.',
+  privacyReview: 'Revisar intercambios anteriores',
+  privacyRepair:
+    '¿Hacer privado y borrar el resumen si coincide exactamente con un registro de escucha? El registro original queda en la biblioteca.',
+  localPrivateCopy:
+    'Protege este archivo privado. Puede incluir ubicaciones exactas, datos de contacto y notas internas.',
+  noteCueRemoval:
+    'Si eliminas la nota se quitarán {count} entradas de texto de las partituras. ¿Continuar?',
+  savePending: 'Guardando cambios…',
+  archiveSaved: 'Estación de trabajo guardada',
+  saveFailed: 'No se guardaron los cambios. Reintenta o descarga una copia de recuperación.',
+  retrySave: 'Reintentar guardado',
+  recoverCopies: 'Copias de recuperación · {count}',
+  recoverSnapshot: 'Restaurar esta revisión',
+  recoverPrompt:
+    '¿Cargar los cambios de esta sesión en la revisión actual? Confirma solo después de cerrar la otra pestaña.',
+  nativeStorageSummary: 'SQLite · Archivos de biblioteca',
+  backupSteps: 'Cómo comprobar una copia',
+  backupInspect:
+    'Revisa los archivos guardados. Comprueba cuáles faltan o no tienen vínculo y guarda el inventario en privado.',
+  backupKeep:
+    'Descarga la copia verificada. Guarda el ZIP sin cifrar en un lugar seguro fuera de este navegador.',
+  backupOpen:
+    'Abre Cesta en un perfil nuevo del navegador. En Configuración, usa Restaurar copia del navegador con este ZIP o un ZIP privado de partitura. Importa los ZIP de proyecto en Proyectos.',
+  backupCompare:
+    'Vuelve a cargar, compara el inventario, abre un adjunto de una nota y reproduce una grabación antes de eliminar cualquier copia.',
+  backupHeading: 'Copias de seguridad y recuperación',
+  nativeBackupGuide:
+    'Termina de guardar los cambios y copia los adjuntos antiguos de las notas a la biblioteca. Cierra Cesta y copia la carpeta completa, incluidos los archivos ocultos. Conserva el original intacto. Abre otra copia y verifica los archivos y la reproducción. Las preferencias y los ejercicios personalizados quedan en este dispositivo.',
+  backupContents:
+    'El ZIP privado incluye el archivo, los medios guardados, las notas, las partituras, los ejercicios personalizados y algunas preferencias. Guarda las tomas y termina las ediciones. Conserva los archivos externos por separado. Se excluyen las credenciales del Pool compartido y las tomas pendientes de recuperación.',
+  verifyBackup: 'Descargar copia verificada',
+  restoreBackup: 'Restaurar copia del navegador',
+  cleanProfile:
+    'Restaura en una estación vacía o de demostración sin cambios. Guarda o exporta antes ediciones y grabaciones pendientes.',
+  restoreConfirm:
+    'Ítems {items} · Archivos {files}. ¿Restaurar esta copia en el espacio de trabajo limpio?',
+  storageInventory: 'Revisar archivos guardados',
+  storageReport:
+    'Archivos guardados {files} · Sin vínculo {unlinked} · Ausentes o externos {missing} · Objetos dañados {damaged}',
+  repairLegacyNote: 'Copiar archivos antiguos de notas a esta biblioteca',
+  verifyComplete: 'Se verificaron los registros guardados y las sumas de comprobación.',
+  resetImpact:
+    'El restablecimiento reemplaza el archivo y elimina los medios guardados y ejercicios personalizados. Ítems {items} · Notas {notes} · Partituras {scores} · Archivos {files}. Se conservan las preferencias y las tomas recuperables.',
+  resetPending:
+    'El borrado quedó incompleto. Reanuda para terminar de eliminar los archivos indicados.',
+  resumeReset: 'Reanudar borrado',
+  clearDemoOnly: 'Quitar ítems de demostración sin cambios',
+  demoClearConfirm:
+    '¿Quitar {count} ítems de demostración sin cambios? Se conservarán los ítems editados y los que tienen referencias.',
+  bundleContents:
+    'El ZIP incluye registros y configuración del proyecto. El paquete completo añade audio gestionado y adjuntos de los ítems. Ambos omiten las notas de la estación de trabajo, partituras, ejercicios personalizados y preferencias.',
+  fileManifest: 'Descargar lista de archivos',
+  retryCleanup: 'Reintentar limpieza de archivos',
+  verifyFailed: 'Falló la verificación. Se conservaron los archivos de origen.',
+  backupBlocked:
+    'Termina de guardar cambios y tomas antes de continuar. Revisa las copias de recuperación.',
+  backupReview:
+    'Revisa los archivos faltantes o externos antes de exportar. La lista muestra los identificadores y el estado de almacenamiento.',
+  savedSnapshot: 'Revisión {revision} · {time}',
+  recoveryDiscard: '¿Descartar esta copia de recuperación?',
+  audienceSource: 'Visibilidad según {source} · {audience}. Límite de ubicación · {policy}.',
+  chosenAudience: 'tu selección',
+  projectAudience: 'Visibilidad inicial del ítem',
+  projectMediaCounts: 'Ítems {items} · Audios {audio} · Adjuntos {attachments}',
+  confirmMetadata:
+    '¿Descargar un ZIP privado solo con metadatos? Se excluyen los archivos de audio y los adjuntos.',
+  confirmComplete: '¿Incluir audio y adjuntos verificados en este ZIP privado?',
+  noteAttachmentConflict: 'La nota cambió al añadir los archivos. Revísala e inténtalo de nuevo.',
+  restorePending: 'Hay que verificar una restauración interrumpida. Conserva la copia original.',
+  resumeRestore: 'Revisar restauración interrumpida',
+  restoreRolledBack: 'La restauración no se guardó. Puedes volver a elegir la copia.',
+  invalidMapDraft: 'Introduce ambas coordenadas válidas o termina la forma antes de guardar.',
+  preservedOriginal:
+    'Original · Archivar en escritorio conserva este archivo. Eliminar el ítem en el navegador elimina sus archivos locales.',
+  linkedAudio: 'Usado en una partitura, edición o registro de escucha',
+  historyMode: 'Incluir versiones de escucha anteriores',
+  selectCapture: 'Captura que se va a editar',
+  listenZone: 'Zona horaria de escucha (IANA)',
+  invalidWallTime: 'Revisa la zona horaria y la fecha. Es posible que la hora local no exista.',
+  missingMapItem: 'Este ítem no tiene una ubicación en el mapa.',
+  listeningTitleField: 'Título de escucha',
+  primaryRecordistHint: 'Se conservan los demás responsables de la grabación.',
+  batchRetry: 'Reintentar filas fallidas en su revisión original',
+  batchReady: 'Listo',
+  batchSkipped: 'Omitido · sin cambios, no válido o revisión más reciente',
+  batchSaved: 'Guardado',
+  batchFailed: 'Falló',
+  batchReceipt: 'Descargar historial privado de cambios',
+  batchPreview: 'Revisar cambios por ítem',
+  recorderRetryHelp: 'Inténtalo de nuevo o adjunta un archivo de audio en Nuevo ítem.',
+  recorderOther: 'Otra sesión está usando una toma. La recuperación espera hasta que se cierre.',
+  recorderLimit: 'Se alcanzó el límite de grabación. Guarda la toma antes de iniciar otra.',
+  recorderRemaining: 'Tiempo restante estimado para esta toma · {time}',
+  recorderCompressedRisk: 'Compresión con pérdida. Esta toma no se puede recuperar tras un fallo.',
+  recorderUnsavedDiscard:
+    '¿Descartar esta toma sin guardar de {time} y sus notas? No se puede deshacer.',
+  recorderLowSpace: 'Espacio insuficiente para grabar.',
+  recorderMissing: 'No se encontró el micrófono seleccionado.',
+  recorderDisconnect: 'Micrófono desconectado. Solo se puede guardar el audio recibido.',
+  recorderOccupied: 'El micrófono está ocupado o no está disponible.',
+  recorderInsecure: 'La grabación requiere una conexión segura.',
+  recorderCodec: 'Este dispositivo no admite el formato de grabación seleccionado.',
+  recorderJournalError:
+    'No se pudo actualizar la copia de recuperación. Mantén esta ventana abierta hasta guardar.',
+  recorderCleanupFailed: 'Se guardó el ítem. Quedó una copia de recuperación.',
+  queuePending: 'Cargando audio…',
+  queueBlocked: 'Reproducción en pausa mientras el micrófono esté abierto.',
+  queueJump: 'Elegir una pista',
+  scoreLoop: 'Repetir partitura',
+  audioBudgetExceeded:
+    'El audio excede el límite de decodificación local o no tiene duración medida. Usa una fuente más corta.',
+  scoreReferences: 'JSON privado · solo referencias',
+  scorePortable: 'ZIP privado de partitura',
+  scoreReviewReferences:
+    'Revisa las siguientes entradas antes de empaquetar. Elimina o actualiza la entrada para usar la fuente actual.',
+  scoreChanged: 'Modificada',
+  scoreMissing: 'Ausente',
+  scoreFilesMissing: 'Archivos ausentes o con huellas distintas de las registradas.',
+  scoreBlocked: 'Una fuente tiene restricciones de copia.',
+  scorePackageLarge: 'Las fuentes superan el límite local de ZIP.',
+  scorePackageConfirm:
+    'Este ZIP sin cifrar incluye los ítems referenciados completos, historial privado, ubicaciones, archivos, notas y atribución. Mantenlo privado. Restáuralo en Configuración en un perfil nuevo. ¿Continuar?',
+  scoreDetachItem: 'Elimina las entradas relacionadas en Compositor antes de eliminar este ítem.',
+  scoreRefresh: 'Aceptar fuentes actuales',
+  fadeShape: 'Curva',
+  samplePeakLimit: 'Techo de pico de muestra (dBFS)',
+  localLoudness: 'Sonoridad integrada · pico de muestra',
+  archiveFilters: 'Filtros',
+  cuePicker: 'Elegir entrada',
+  zoomCue: 'Acercar selección',
+  nudgeCue: 'Mover',
+  resizeCue: 'Duración',
+  cueTrack: 'Pista',
+  cueTimingHint: 'Hora de inicio y duración',
+  exerciseTargetMissing: 'El ítem ya no está disponible. Elige otro o crea uno nuevo.',
+  exerciseStorage:
+    'No se guardaron los cambios. Revisa el espacio y los permisos o exporta el borrador.',
+  exerciseReview: 'Traducciones retiradas para revisión. Cópialas en las filas correspondientes.',
+  exerciseDownload: 'Exportar borrador',
+  exerciseAddRow: 'Agregar fila',
+  exerciseMoveRow: 'Subir fila',
+  publicMissing: 'Este proyecto público de Cesta no está disponible.',
+  publicLoadFailure: 'No se pudo cargar el proyecto. Revisa tu conexión y vuelve a intentarlo.',
+  publicCreditFallback: 'No se pudo acceder al portapapeles. Selecciona y copia la cita de abajo.',
+  publicAllTags: 'Mostrar todas las etiquetas',
+  publicAllNotes: 'Mostrar todas las notas de escucha',
+  publicSingleItem: '1 ítem publicado',
+  publicSingleFiltered: '0 de 1 ítem publicado',
+  oneComposition: 'composición',
+  oneWithAudio: 'ítem con audio',
+  oneCurrentRecord: 'registro vigente',
+  oneAvailable: 'ítem disponible',
+  oneNote: 'nota',
+  snapDisabled: 'Desactivado',
+  cueWord: 'entrada',
+  cueWords: 'entradas',
+  mixerChannel: 'canal de mezcla',
+  timeStream: 'cronología',
+  toolReload:
+    'No se pudo cargar la herramienta. Reconéctate y vuelve a cargar después de guardar tus cambios.',
+  reloadCesta: 'Volver a cargar Cesta',
+  previewLimits:
+    'Esta vista previa del escritorio usa un archivo independiente en el navegador. La importación de carpetas y el procesamiento nativo se simulan. Usa la aplicación instalada para trabajar con una biblioteca real.',
+  browserLimits:
+    'Las ediciones de audio del navegador se exportan en WAV. El audio de ejemplo, la búsqueda en línea y el mapa pueden requerir conexión.',
+  nativeLimits:
+    'Biblioteca de escritorio. Los originales locales se guardan en la carpeta elegida.',
+  timelineOverview: 'Resumen por ítem',
+  timelineEvents: 'Capturas y escuchas vigentes',
+  timelineBasis: 'Las fechas se muestran en UTC. Las horas locales sin UTC figuran en Sin fecha.',
+  timelineNoDate: 'Sin fecha',
+  timelineFallback: 'Creación del ítem (fecha alternativa)',
+  timelineMetadata: 'Fecha del audio incrustada',
+  timelineUnconfirmed: 'sin confirmar',
+  timelineEmpty: 'No hay eventos para mostrar.',
+  visualsUnavailable: 'Las imágenes del audio no están disponibles. Revisa tu conexión.',
+  inspectorDetails: 'detalles',
+  exerciseReadFailed:
+    'No se pudieron leer los ejercicios guardados. Revisa el almacenamiento del navegador antes de editar.',
+  desktopUpdateSource:
+    'Origen · sonicfieldlabs/cesta en GitHub. Cesta verifica la firma antes de instalar.',
+  desktopUpdateRestartWarning:
+    'Guarda el trabajo y haz una copia de la biblioteca. Al reiniciar se pueden perder cambios sin guardar. Puedes seguir usando esta versión sin conexión.',
+  poolStopRequest: 'Cancelar solicitud',
+  poolCancelled:
+    'Solicitud cancelada. Es posible que el cambio haya llegado al Pool. Sincroniza de nuevo para comprobarlo.',
+  poolTimedOut:
+    'El Pool no respondió a tiempo. Comprueba la conexión y sincroniza para verificar los cambios.',
+  poolUnavailable:
+    'Comprueba la dirección del Pool, la red y los orígenes permitidos en ambos servidores.',
+  poolStorageUnavailable:
+    'Almacenamiento no disponible. La sesión y los comprobantes de sincronización pueden estar incompletos. Comprueba el almacenamiento antes de continuar.',
+  poolForget: 'Olvidar este dispositivo',
+  poolForgetDetails:
+    '¿Borrar la sesión y las claves de los Pools de esta biblioteca en este navegador? Los ítems y el historial de sincronización se conservan. Desconéctate primero para solicitar la revocación en el servidor.',
+  poolForgot:
+    'Se borraron las credenciales de esta biblioteca en este dispositivo. Las sesiones del servidor pueden seguir activas.',
+  poolLocalDisconnect:
+    'Desconexión local. El servidor no confirmó el cierre de sesión. Si compartes este dispositivo, elige también olvidarlo.',
+  blockedConnectionOrigin:
+    'Este servidor bloquea las conexiones a {origin}. Usa el mismo origen o pide al operador que lo permita en CESTA_CONNECT_ORIGINS y revise CORS.',
+  placeSearchDestination: 'La búsqueda en línea envía tu consulta a {origin}.',
+  birdnetOptIn:
+    'Permitir el procesamiento automático de esta grabación y guardar este permiso con el ítem.',
+  poolWrongEndpoint:
+    'La dirección no devolvió el Pool o proyecto de Cesta esperado. Comprueba la dirección del servidor.',
+  poolRevisionSeen: 'Última comparación con la revisión {revision} del Pool · {time}',
+  privateActivityWarning: 'Esta actividad respeta tu elección de Privado.',
+  privateSummaryWarning: 'El texto de escucha se mantiene separado del resumen del ítem.',
+  poolPrivacyWarning:
+    'Los cambios privados se quedan aquí. Retira la copia anterior del Pool por separado. Usa datos de prueba hasta verificar el servidor.',
   saveDraft: 'Guardar borrador',
   createItem: 'Crear ítem',
   close: 'Cerrar',
   back: 'Volver',
   importSidecar: 'Importar sidecar',
   resetWorkspace: 'Restablecer espacio local',
-  resetDescription: 'Restaurar los registros de muestra y descartar las ediciones del navegador.',
+  resetDescription:
+    'Restablecer reemplaza el archivo de este navegador con datos de muestra y elimina grabaciones y adjuntos locales. Verifica antes una copia de seguridad independiente.',
   language: 'Idioma',
-  storageBoundary: 'Límite de almacenamiento del navegador',
+  storageBoundary: 'Dónde se guarda tu trabajo',
   storageBoundaryDescription:
-    'El modo navegador guarda metadatos y audio en el perfil de este navegador (IndexedDB). El navegador aún puede borrarlos; exporta un paquete completo del proyecto para conservar una copia. La app de escritorio preserva originales en la Biblioteca Cesta seleccionada.',
+    'IndexedDB guarda los ítems, archivos multimedia, notas y partituras de este sitio. Si borras los datos del sitio, puedes perderlos. Usa Copias de seguridad y recuperación antes de borrar datos o cambiar de navegador.',
   noResults: 'Ningún ítem coincide con estos filtros.',
   clearFilters: 'Limpiar filtros',
   addAudioReference: 'Adjuntar archivo de audio (guardado en este navegador)',
   audioReferenceWarning:
-    'Guardado en el perfil de este navegador. El navegador aún puede borrarlo; exporta un paquete completo del proyecto para conservar una copia, o usa la Biblioteca de escritorio para preservar el original.',
+    'El navegador puede borrar el audio guardado. Conserva el original y descarga una copia verificada en Configuración.',
   appearance: 'Apariencia',
   appearanceDescription: 'Claro, oscuro o según el sistema.',
   more: 'Más',
@@ -1738,12 +2176,9 @@ const es: Record<MessageKey, string> = {
   localRecordsRecovered:
     'Algunos registros locales no se pudieron leer; se conservó una copia de respaldo y se recuperó el resto.',
   workstationPersistFailed:
-    'El trabajo de la estación no se pudo guardar en este navegador. Los cambios recientes solo existen en esta pestaña.',
+    'No se pudieron guardar los últimos cambios. Mantén Cesta abierto y revisa Copias de seguridad y recuperación en Configuración.',
   unableToCreateItem: 'No fue posible crear el ítem.',
-  storageQuotaExceeded: 'Esta carga superaría la cuota de almacenamiento del perfil local.',
   invalidFileSize: 'El archivo seleccionado tiene un tamaño no válido.',
-  transferItemToProfile:
-    'Transfiere este ítem al perfil activo antes de adjuntar audio administrado por cuota.',
   localBatchIngestion: 'Ingesta local por lotes',
   browserDesignPreview: 'Vista de diseño en el navegador',
   importAudio: 'Importar audio',
@@ -1938,7 +2373,7 @@ const es: Record<MessageKey, string> = {
   institutionalCodePlaceholder: 'ej. SFL-2026-014',
   downloadPolicy: 'Política de descarga',
   downloadPublicOriginal: 'Descarga pública del original',
-  downloadPoolOnly: 'Solo miembros del proyecto / fondo',
+  downloadPoolOnly: 'Solo miembros del proyecto / Pool',
   downloadPreviewOnly: 'Solo vista previa web',
   downloadNone: 'Sin descargas',
   rightsHolder: 'Titular de derechos',
@@ -1969,7 +2404,7 @@ const es: Record<MessageKey, string> = {
   auditionOriginal: 'Escuchar original',
   auditionProcessed: 'Escuchar editado',
   browserRenderNote:
-    'Se renderiza en este navegador como WAV de 24 bits, sea cual sea el formato elegido, a la frecuencia de muestreo original cuando se conoce. La sonoridad se mide según ITU-R BS.1770-4; el techo de pico usa picos de muestra, no pico real.',
+    'Salida del navegador · WAV de 24 bits · sonoridad BS.1770-4 con techo de pico de muestra. Guarda una versión WAV antes de renderizar. Otros formatos requieren escritorio.',
   renderRecipeRemoved: 'La receta se eliminó durante el renderizado; se descartó el resultado.',
   recorderLevelA: 'Nivel ponderado A · bloques de {ms} ms, sin ponderación temporal',
   auditionBlockedByRecorder:
@@ -1998,10 +2433,10 @@ const es: Record<MessageKey, string> = {
   browserStoragePersisted: 'Protegido contra el borrado automático.',
   browserStorageNotPersisted: 'El navegador puede borrar este archivo cuando falte espacio.',
   browserStorageUnknown: 'Este navegador no informa si el archivo está protegido.',
-  browserStorageUsage: 'En uso / disponible',
+  browserStorageUsage: 'En uso / cuota estimada',
   requestPersistentStorage: 'Solicitar almacenamiento persistente',
   requestPersistentStorageDenied:
-    'El navegador rechazó el almacenamiento persistente. Exporta un paquete completo del proyecto para conservar una copia.',
+    'El navegador rechazó el almacenamiento persistente. Descarga una copia verificada y conserva los originales por separado.',
   quarantinedRecords: 'Registros apartados',
   quarantinedRecordsDescription:
     'Los registros guardados que no pudieron leerse como ítems válidos permanecen intactos en la base de datos y quedan fuera de la biblioteca. Descárgalos para revisarlos o recuperarlos a mano.',
@@ -2069,11 +2504,11 @@ const es: Record<MessageKey, string> = {
   poolLocalProject: 'Proyecto local compartido con este pool',
   poolShareExact: 'Compartir ubicaciones exactas, precisión y notas de ubicación',
   poolShareExactHint:
-    'Desactivado, el pool recibe solo la ubicación generalizada que cada ítem ya permite, y las ubicaciones ocultas no se envían. Los ítems de otras personas se devuelven tal como los tiene el pool.',
+    'La opción empieza desactivada. En ese caso solo se envían áreas generalizadas y nombres de lugares permitidos. Si la activas, también se pueden enviar puntos exactos, rutas, formas, precisión, altitud y notas de ubicación. Desactivarla conserva las copias anteriores en el servidor.',
   poolSyncComplete:
-    'Sincronización completada: {pushed} enviados, {pulled} recibidos, {unchanged} sin cambios, {keptLocal} conservados en este dispositivo, {skippedPrivate} ítems privados no enviados.',
+    'Sincronización completada. Envíos {pushed} · Recepciones {pulled} · Sin cambios {unchanged} · Solo en el dispositivo {keptLocal} · Omitidos por privacidad {skippedPrivate}',
   poolSyncRemoved:
-    '{missingInPool} ítems sincronizados ya no están en el pool; {removedLocally} eliminados en este dispositivo no se vuelven a recibir.',
+    'Ausentes en el Pool {missingInPool} · Eliminados aquí y excluidos de la sincronización {removedLocally}',
   poolConflictsTitle: 'Cambiado aquí y en el pool',
   poolConflictsDescription:
     'Estos ítems cambiaron en este dispositivo y en el pool desde la última sincronización. No se sobrescribió nada. Elige qué versión conservar para los campos indicados.',
@@ -2100,7 +2535,8 @@ const es: Record<MessageKey, string> = {
   desktopUpdateInstalling: 'Descargando e instalando…',
   desktopUpdateUnreachable:
     'No se pudo contactar el servidor de actualizaciones. Cesta funciona sin conexión; inténtalo de nuevo con conexión.',
-  desktopUpdateInstallFailed: 'No se pudo instalar la actualización. No se cambió nada.',
+  desktopUpdateInstallFailed:
+    'Falló la actualización o el reinicio. Guarda el trabajo, vuelve a abrir Cesta y comprueba la versión antes de reintentar.',
   desktopUpdateNotice: 'Hay una actualización de Cesta. Consulta Configuración.',
   attachmentTooLarge: 'Este archivo supera el límite de 256 MiB para adjuntos.',
   archiveItemAction: 'Archivar',
@@ -2401,16 +2837,17 @@ const es: Record<MessageKey, string> = {
     'Recarga los sidecars validados desde la base local activa sin eliminar archivos.',
   reloadLibrary: 'Recargar biblioteca',
   confirmReset: 'Confirmar restablecimiento',
-  discardLocalBrowserEdits: '¿Descartar las ediciones locales del navegador?',
+  discardLocalBrowserEdits:
+    '¿Eliminar las grabaciones, los adjuntos y los cambios locales de este navegador?',
   resetting: 'Restableciendo…',
   confirm: 'Confirmar',
   browserLocal: 'Navegador local',
   theInterfaceAndMetadataLiveIn:
-    'La interfaz y los metadatos viven en este navegador; no se declara almacenamiento nativo de audio.',
+    'El archivo se guarda en este perfil del navegador. Abrir Cesta desde un servidor no sube tu biblioteca.',
   localNoAccount: 'Local · sin cuenta',
   desktopLocal: 'Escritorio local',
   theApplicationUsesADeviceLocal:
-    'La aplicación utiliza una biblioteca local del dispositivo y puede conservar archivos junto a sus sidecars.',
+    'El trabajo permanece en la biblioteca elegida hasta que decidas compartirlo o exportarlo.',
   localServer: 'Servidor local',
   theInterfaceConnectsToAServer:
     'La interfaz se conecta a una distribución de servidor dentro del entorno local.',
@@ -2419,10 +2856,10 @@ const es: Record<MessageKey, string> = {
     'La aplicación utiliza una distribución alojada; la identidad remota todavía requiere un adaptador de autenticación.',
   hostedAdapterPending: 'Alojado · adaptador pendiente',
   theActiveCestaLibraryKeepsSqlite:
-    'La biblioteca activa mantiene SQLite, sidecars portátiles, originales inmutables y derivados juntos.',
+    'SQLite guarda el archivo, las notas y las partituras. La carpeta también contiene archivos de metadatos, originales gestionados, adjuntos y derivados.',
   browserStorageIsBlockedOrFull:
-    'El almacenamiento del navegador está bloqueado o lleno. Los metadatos de esta sesión no sobrevivirán al cierre de la página.',
-  memorySessionOnly: 'Memoria · solo sesión',
+    'No se pudo confirmar el guardado. Mantén la página abierta y reintenta o descarga una copia de recuperación.',
+  saveUnconfirmed: 'Guardado sin confirmar',
   cestaIsCheckingWhetherBrowserMetadata:
     'Cesta está verificando si el almacenamiento de metadatos del navegador acepta escrituras.',
   checking: 'Verificando…',
@@ -2691,7 +3128,7 @@ const es: Record<MessageKey, string> = {
   attributionSaved: 'Atribución guardada.',
   sidecarExported: 'Sidecar exportado.',
   completeBundleExportedWithAudioCountAudio:
-    'Paquete completo exportado con {audioCount} archivos de audio y {attachmentCount} adjuntos; sumas SHA-256 incluidas.',
+    'ZIP completo exportado con sumas SHA-256. Audios {audioCount} · Adjuntos {attachmentCount}',
   metadataBundleExportedOmittedAssetIdcountBinaryAssets:
     'Paquete de metadatos exportado; {omittedAssetIdcount} archivos binarios omitidos explícitamente.',
   importCanceled: 'Importación cancelada.',

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { InMemoryItemRepository } from '@cesta/client'
@@ -12,48 +12,46 @@ import {
 import { CestaApp } from '../src/CestaApp.js'
 import { LOCAL_ATTRIBUTION_KEY } from '../src/features/attribution/store.js'
 
-// A browser lets an element be captured by createMediaElementSource once; a second capture
-// throws. The fake keeps that rule and counts captures and disconnections.
-const captures = new Map<HTMLMediaElement, number>()
-let disconnects = 0
-
-function fakeNode<Extra extends object>(extra: Extra) {
-  return {
-    ...extra,
-    connect<Next>(next: Next) {
-      return next
-    },
-    disconnect() {
-      disconnects += 1
-    },
-  }
-}
-
-class FakeAudioContext {
+const starts = vi.fn()
+const stops = vi.fn()
+const disconnect = vi.fn()
+const resume = vi.fn().mockResolvedValue(undefined)
+class FakeAudioContext extends EventTarget {
+  state = 'running'
+  currentTime = 1
   destination = {}
-  createMediaElementSource(element: HTMLMediaElement) {
-    const count = (captures.get(element) ?? 0) + 1
-    captures.set(element, count)
-    if (count > 1) throw new DOMException('Already captured.', 'InvalidStateError')
-    return fakeNode({})
-  }
-  createGain() {
-    return fakeNode({ gain: { value: 1 } })
-  }
-  createStereoPanner() {
-    return fakeNode({ pan: { value: 0 } })
-  }
-  resume() {
-    return Promise.resolve()
+  resume = resume
+  createBufferSource() {
+    return { connect: vi.fn(), start: starts, stop: stops, disconnect }
   }
   close() {
     return Promise.resolve()
   }
 }
-
+class Offline {
+  createBufferSource() {
+    return { connect: (target: unknown) => target, start: vi.fn() }
+  }
+  createGain() {
+    return { connect: (target: unknown) => target, gain: { setValueCurveAtTime: vi.fn() } }
+  }
+  createStereoPanner() {
+    return { connect: (target: unknown) => target, pan: { setValueCurveAtTime: vi.fn() } }
+  }
+  async decodeAudioData() {
+    return { duration: 165, length: 8000, numberOfChannels: 1 }
+  }
+  async startRendering() {
+    return { duration: 180, numberOfChannels: 2, getChannelData: () => new Float32Array(2) }
+  }
+}
 beforeEach(() => {
-  captures.clear()
-  disconnects = 0
+  vi.clearAllMocks()
+  vi.stubGlobal('OfflineAudioContext', Offline)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
+  )
   const values = new Map([
     [LOCAL_ATTRIBUTION_KEY, JSON.stringify({ ...seedUsers[0], locale: 'en' })],
   ])
@@ -80,7 +78,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('keeps each cue audio element in one Web Audio graph across composer renders', async () => {
+it('runs only one mix across composer renders, replaces it on edit and releases it on pause', async () => {
   const user = userEvent.setup()
   const { container } = render(
     <CestaApp
@@ -89,6 +87,7 @@ it('keeps each cue audio element in one Web Audio graph across composer renders'
       projects={seedProjects}
       activities={seedActivities}
       users={seedUsers}
+      resolveMediaSources={() => ({ audioUrl: 'blob:test' })}
       demoMediaBaseUrl="/demo"
     />,
   )
@@ -97,14 +96,18 @@ it('keeps each cue audio element in one Web Audio graph across composer renders'
   )
   await user.click(navigation.getByRole('button', { name: 'Composer' }))
   await screen.findByLabelText('Composition title')
-  const cueAudio = container.querySelectorAll('audio.composer-audio')
-  expect(cueAudio.length).toBeGreaterThan(0)
-
+  expect(container.querySelectorAll('audio.composer-audio')).toHaveLength(0)
   await user.click(screen.getByRole('button', { name: 'Play' }))
-  // Further renders: transport state, a new coded silence.
+  await waitFor(() => expect(starts).toHaveBeenCalledOnce())
   await user.click(screen.getByRole('button', { name: 'Coded silence' }))
+  await waitFor(() => expect(starts).toHaveBeenCalledTimes(2))
+  expect(stops).toHaveBeenCalledOnce()
   await user.click(screen.getByRole('button', { name: 'Pause' }))
-
-  for (const element of cueAudio) expect(captures.get(element as HTMLMediaElement)).toBe(1)
-  expect(disconnects).toBe(0)
+  expect(stops).toHaveBeenCalledTimes(2)
+  expect(disconnect).toHaveBeenCalledTimes(2)
+  resume.mockRejectedValueOnce(new Error())
+  await user.click(screen.getByRole('button', { name: 'Play' }))
+  await screen.findByRole('button', { name: 'Play' })
+  expect(resume).toHaveBeenCalledTimes(3)
+  expect(starts).toHaveBeenCalledTimes(2)
 })

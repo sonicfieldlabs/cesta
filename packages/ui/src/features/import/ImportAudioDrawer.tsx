@@ -1,3 +1,4 @@
+import { captureDefaults } from '@cesta/domain'
 import {
   AlertTriangle,
   Check,
@@ -19,7 +20,15 @@ import {
   type LibraryStatus,
   type LocalLibraryController,
 } from '@cesta/client'
-import type { Activity, Locale, Project, StableId, UserProfile, Workspace } from '@cesta/domain'
+import type {
+  Activity,
+  Locale,
+  Project,
+  ProjectTemplate,
+  StableId,
+  UserProfile,
+  Workspace,
+} from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
 import { formatBytes } from '../../utils.js'
@@ -27,6 +36,7 @@ import { formatBytes } from '../../utils.js'
 interface ImportAudioDrawerProps {
   controller: LocalLibraryController
   workspace: Workspace
+  templates?: ProjectTemplate[]
   projects: Project[]
   activities: Activity[]
   currentUser: UserProfile
@@ -45,6 +55,7 @@ export function ImportAudioDrawer({
   controller,
   workspace,
   projects,
+  templates,
   activities,
   currentUser,
   locale,
@@ -65,6 +76,11 @@ export function ImportAudioDrawer({
       ? selectedProjectId
       : (projects[0]?.id ?? '')
   const [activityId, setActivityId] = useState<StableId | ''>('')
+  const defaults = captureDefaults(
+    projects.find((p) => p.id === projectId),
+    activities.find((a) => a.id === activityId),
+    templates?.find((template) => template.projectId === projectId),
+  )
   const [progress, setProgress] = useState<BatchIngestProgress | null>(null)
   const [results, setResults] = useState<IngestResult[]>([])
   const [failures, setFailures] = useState<BatchIngestFailure[]>([])
@@ -153,7 +169,7 @@ export function ImportAudioDrawer({
       recordistActorId: currentUser.actorId,
       title: titles[candidate.path]?.trim() || humanizeFilename(candidate.name),
       language: locale,
-      visibility: 'private',
+      visibility: defaults.visibility,
       rights: {
         rightsHolder: currentUser.displayName,
         license: 'all-rights-reserved',
@@ -161,7 +177,7 @@ export function ImportAudioDrawer({
         sensitivity: 'normal',
         publicationAllowed: false,
         machineProcessingAllowed: false,
-        publicLocationPolicy: 'hidden',
+        publicLocationPolicy: defaults.publicLocationPolicy,
       },
     }
   }
@@ -354,6 +370,23 @@ export function ImportAudioDrawer({
                 </select>
               </label>
             </div>
+            <small className="field field--wide">
+              {translate(locale, 'audienceSource', {
+                source: translate(
+                  locale,
+                  selectedActivity?.defaultVisibility === 'private' ? 'activity' : 'project',
+                ),
+                audience: translate(locale, defaults.visibility),
+                policy: translate(
+                  locale,
+                  defaults.visibility === 'private'
+                    ? 'hidden'
+                    : defaults.publicLocationPolicy === 'area_only'
+                      ? 'areaOnly'
+                      : defaults.publicLocationPolicy,
+                ),
+              })}
+            </small>
             {selectedActivity && (
               <div className="inheritance-summary">
                 <strong>{getLocalizedText(selectedActivity.title, locale)}</strong>
@@ -361,7 +394,7 @@ export function ImportAudioDrawer({
                   {translate(locale, 'inherits')} {selectedActivity.defaultTags.length}{' '}
                   {translate(locale, 'inheritedTags')} ·{' '}
                   {translate(locale, 'visibility').toLocaleLowerCase(locale)}:{' '}
-                  {translate(locale, selectedActivity.defaultVisibility)}
+                  {translate(locale, defaults.visibility)}
                   {selectedActivity.municipality ? ` · ${selectedActivity.municipality}` : ''}.{' '}
                   {translate(locale, 'activityProvenanceNote')}
                 </span>
@@ -424,7 +457,9 @@ export function ImportAudioDrawer({
           )}
 
           {controller.mode === 'preview' && (
-            <p className="preview-boundary">{translate(locale, 'importPreviewBoundary')}</p>
+            <p className="preview-boundary">
+              {translate(locale, 'importPreviewBoundary')} {translate(locale, 'previewLimits')}
+            </p>
           )}
         </div>
 

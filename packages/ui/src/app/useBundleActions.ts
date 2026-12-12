@@ -2,6 +2,9 @@ import { type LocalArchiveState } from '@cesta/client'
 import { createStableId, type StableId } from '@cesta/domain'
 import {
   createProjectBundle,
+  sha256,
+  utf8,
+  canonicalJson,
   importProjectBundle,
   type ImportedProjectBundle,
   type ProjectBundleAssetInput,
@@ -10,12 +13,15 @@ import {
 } from '@cesta/export'
 import { translate } from '@cesta/i18n'
 import {
+  readBrowserStoredMedia,
+  readBlobBytes,
   collectBrowserPayloads,
   collectStoredPayloads,
   stageBundlePayloads,
   stageNativeBundlePayloads,
 } from '../features/projects/bundlePayloads.js'
 import { collectExistingIds, downloadBytes } from '../cestaAppHelpers.js'
+import { withArchiveLock } from '@cesta/client'
 import { attributionForExport } from '../features/attribution/store.js'
 import { clearPendingArchive } from '../features/workstation/pendingArchive.js'
 import { MiB, PROJECT_BUNDLE_LIMITS, importBundleItems } from './archiveHelpers.js'
@@ -52,6 +58,49 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
     localStateValueRef,
     pendingTabIdRef,
   } = context
+  async function exportManifest(projectId: StableId) {
+    try {
+      const read = browserArchive
+        ? readBrowserStoredMedia
+        : localLibrary?.readStoredMedia?.bind(localLibrary)
+      const files = []
+      for (const item of items.filter((item) => item.projectId === projectId)) {
+        for (const target of [
+          ...item.audioAssets.map((asset) => ({ kind: 'asset' as const, asset })),
+          ...(item.attachments ?? []).map((attachment) => ({
+            kind: 'attachment' as const,
+            attachment,
+          })),
+        ]) {
+          const file = target.kind === 'asset' ? target.asset : target.attachment
+          const blob = await read?.(item, target).catch(() => null)
+          const status =
+            'role' in file && file.role === 'external_reference'
+              ? 'external'
+              : !blob
+                ? 'missing'
+                : blob.size === file.fileSizeBytes &&
+                    (await sha256(await readBlobBytes(blob))) === file.sha256.toLowerCase()
+                  ? 'verified'
+                  : 'mismatch'
+          files.push({
+            itemId: item.id,
+            id: file.id,
+            kind: target.kind,
+            bytes: file.fileSizeBytes,
+            status,
+          })
+        }
+      }
+      downloadBytes(
+        utf8(canonicalJson({ projectId, files })),
+        'private-project-files.json',
+        'application/json',
+      )
+    } catch (error) {
+      reportError(error)
+    }
+  }
   async function exportProject(
     projectId: StableId,
     contentMode: 'metadata_only' | 'complete' = 'metadata_only',
@@ -92,7 +141,11 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
           ? { attributionProfiles: [attributionForExport(localContributor)] }
           : {}),
       })
-      downloadBytes(bundle.bytes, `${project.slug || 'cesta-project'}.cesta.zip`, 'application/zip')
+      downloadBytes(
+        bundle.bytes,
+        `private-${project.slug || 'cesta-project'}.cesta.zip`,
+        'application/zip',
+      )
       if (contentMode === 'complete') {
         const audioCount = payloads.assets?.length ?? 0
         const attachmentCount = payloads.attachments?.length ?? 0
@@ -128,37 +181,44 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
       const nativeBundleObjects = localLibrary?.saveBundleObject?.bind(localLibrary)
       const archive = new Uint8Array(await file.arrayBuffer())
       if (signal.aborted) throw new DOMException('Import canceled.', 'AbortError')
-      const existing = collectExistingIds(projects, projectTemplates, activities, items)
-      const imported = await importProjectBundle(
-        archive,
-        {
-          // The browser profile and the desktop Library both store the bytes a complete
-          // bundle carries; other adapters accept metadata only.
-          acceptsAssetPayloads: browserArchive || Boolean(nativeBundleObjects),
-          async findConflictingIds(ids) {
-            return ids.filter((id) => existing.has(id))
+      const imported = await withArchiveLock(localStateScopeRef.current ?? 'browser', async () => {
+        const existing = collectExistingIds(
+          projects,
+          projectTemplates,
+          activities,
+          await repository.list(),
+        )
+        return importProjectBundle(
+          archive,
+          {
+            // The browser profile and the desktop Library both store the bytes a complete
+            // bundle carries; other adapters accept metadata only.
+            acceptsAssetPayloads: browserArchive || Boolean(nativeBundleObjects),
+            async findConflictingIds(ids) {
+              return ids.filter((id) => existing.has(id)).sort()
+            },
+            async commit(bundle) {
+              // Payload bytes are stored first so a quota failure stops the
+              // import before any record exists; a failed commit releases them.
+              const staged = browserArchive
+                ? await stageBundlePayloads(bundle)
+                : nativeBundleObjects
+                  ? {
+                      items: await stageNativeBundlePayloads(bundle, nativeBundleObjects),
+                      release: () => undefined,
+                    }
+                  : { items: bundle.items, release: () => undefined }
+              try {
+                await commitBundleRecords({ ...bundle, items: staged.items })
+              } catch (caught) {
+                await staged.release()
+                throw caught
+              }
+            },
           },
-          async commit(bundle) {
-            // Payload bytes are stored first so a quota failure stops the
-            // import before any record exists; a failed commit releases them.
-            const staged = browserArchive
-              ? await stageBundlePayloads(bundle)
-              : nativeBundleObjects
-                ? {
-                    items: await stageNativeBundlePayloads(bundle, nativeBundleObjects),
-                    release: () => undefined,
-                  }
-                : { items: bundle.items, release: () => undefined }
-            try {
-              await commitBundleRecords({ ...bundle, items: staged.items })
-            } catch (caught) {
-              staged.release()
-              throw caught
-            }
-          },
-        },
-        { ...PROJECT_BUNDLE_LIMITS, signal, onProgress },
-      )
+          { ...PROJECT_BUNDLE_LIMITS, signal, onProgress },
+        )
+      })
       setItems(await repository.list())
       setSelectedId(imported.items[0]?.id)
       const payloadCount = imported.descriptor.manifest.filter(
@@ -191,6 +251,10 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
       throw new Error('Resolve the local archive conflict before importing a Project.')
     const previous = localStateValueRef.current
     if (!previous) throw new Error('The local archive is not ready for Project import.')
+    if (previous.projects.some((project) => project.id === bundle.project.id))
+      throw new Error('Duplicate Project: ' + bundle.project.id)
+    if (localStatePersistedRef.current !== JSON.stringify(previous))
+      throw new Error(translate(locale, 'backupBlocked'))
     const next: LocalArchiveState = {
       ...previous,
       projects: [...previous.projects, bundle.project],
@@ -217,6 +281,7 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
 
   return {
     exportProject,
+    exportManifest,
     importProject,
     commitBundleRecords,
   }

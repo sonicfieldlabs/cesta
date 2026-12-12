@@ -24,6 +24,7 @@ import {
   isValidLatLng,
   searchLocalArchivePlaces,
   searchPlacesOnline,
+  getPlaceSearchEndpoint,
   type PlaceSearchResult,
 } from './placeSearch.js'
 
@@ -109,8 +110,12 @@ export function MapPicker({
   const [locatingGps, setLocatingGps] = useState(false)
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget>()
   const [viewCentre, setViewCentre] = useState<[number, number] | null>(null)
-  const [mode, setMode] = useState<PickerMode>(() => modeForShape(value.shape))
-  const [draft, setDraft] = useState<[number, number][]>(() => draftForShape(value.shape))
+  const [mode, setMode] = useState<PickerMode>(
+    () => value.drawing?.mode ?? modeForShape(value.shape),
+  )
+  const [draft, setDraft] = useState<[number, number][]>(
+    () => value.drawing?.vertices ?? draftForShape(value.shape),
+  )
   const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
 
@@ -230,10 +235,12 @@ export function MapPicker({
     setMode(next)
     setDraft([])
     if (next === 'point') {
-      onChange({ ...value, shape: undefined })
+      onChange({ ...value, drawing: undefined, shape: undefined })
     } else {
       onChange({
         ...value,
+        drawing: { mode: next, vertices: [] },
+        coordinateText: undefined,
         shape: undefined,
         latitude: undefined,
         longitude: undefined,
@@ -248,6 +255,8 @@ export function MapPicker({
     onChange({
       ...value,
       shape,
+      drawing: mode === 'point' ? undefined : { mode, vertices: next },
+      coordinateText: undefined,
       latitude: undefined,
       longitude: undefined,
       accuracyM: undefined,
@@ -263,6 +272,9 @@ export function MapPicker({
     }
     onChange({
       ...value,
+      coordinateText: undefined,
+      accuracyM: undefined,
+      capturedAt: undefined,
       latitude: Number(lat.toFixed(6)),
       longitude: Number(lng.toFixed(6)),
       source: 'manual',
@@ -288,6 +300,9 @@ export function MapPicker({
     onChange({
       ...value,
       label: value.label.trim() && result.source === 'coordinates' ? value.label : result.label,
+      coordinateText: undefined,
+      accuracyM: undefined,
+      capturedAt: undefined,
       latitude: Number(result.latitude.toFixed(6)),
       longitude: Number(result.longitude.toFixed(6)),
       ...(result.municipality ? { municipality: result.municipality } : {}),
@@ -350,6 +365,8 @@ export function MapPicker({
         }
         onChange({
           ...value,
+          coordinateText: undefined,
+          altitudeM: coords.altitude ?? undefined,
           latitude: Number(coords.latitude.toFixed(6)),
           longitude: Number(coords.longitude.toFixed(6)),
           accuracyM: Math.round(coords.accuracy),
@@ -372,13 +389,14 @@ export function MapPicker({
   }
 
   function handleNumericCoordChange(field: 'latitude' | 'longitude', raw: string) {
-    if (!raw.trim()) {
-      onChange({ ...value, [field]: undefined })
-      return
-    }
     const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) return
-    const next = { ...value, [field]: parsed, source: 'manual' as const }
+    const next = {
+      ...value,
+      coordinateText: { ...value.coordinateText, [field]: raw },
+      [field]: raw.trim() && Number.isFinite(parsed) ? parsed : undefined,
+      source: 'manual' as const,
+      ...(value.source === 'device' ? { accuracyM: undefined, capturedAt: undefined } : {}),
+    }
     onChange(next)
     if (
       next.latitude !== undefined &&
@@ -437,7 +455,10 @@ export function MapPicker({
 
       <p className="map-picker__privacy-note">
         <ShieldCheck aria-hidden="true" />
-        {translate(locale, 'savedPlacesAndCoordinatesWorkOffline')}
+        {translate(locale, 'savedPlacesAndCoordinatesWorkOffline')}{' '}
+        {translate(locale, 'placeSearchDestination', {
+          origin: new URL(getPlaceSearchEndpoint()).origin,
+        })}
       </p>
 
       {searchError && (
@@ -601,24 +622,18 @@ export function MapPicker({
             <label className="map-picker__field">
               <span>{translate(locale, 'latitude')}</span>
               <input
-                type="number"
-                min={-90}
-                max={90}
-                step="any"
+                type="text"
                 inputMode="decimal"
-                value={value.latitude ?? ''}
+                value={value.coordinateText?.latitude ?? value.latitude ?? ''}
                 onChange={(event) => handleNumericCoordChange('latitude', event.target.value)}
               />
             </label>
             <label className="map-picker__field">
               <span>{translate(locale, 'longitude')}</span>
               <input
-                type="number"
-                min={-180}
-                max={180}
-                step="any"
+                type="text"
                 inputMode="decimal"
-                value={value.longitude ?? ''}
+                value={value.coordinateText?.longitude ?? value.longitude ?? ''}
                 onChange={(event) => handleNumericCoordChange('longitude', event.target.value)}
               />
             </label>

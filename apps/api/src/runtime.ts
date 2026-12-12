@@ -1,3 +1,4 @@
+import { createReadiness } from './readiness.js'
 import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +9,7 @@ import {
   HostedWorkflow,
   LocalFilesystemObjectStore,
   PostgresHostedStore,
+  requireRestoredPair,
   runPostgresMigrations,
 } from '@cesta/server'
 import { parseLocale, type StableId } from '@cesta/domain'
@@ -16,6 +18,7 @@ export interface ProductionRuntime {
   workflow: HostedWorkflow
   store: PostgresHostedStore
   pool: Pool
+  ready(): Promise<boolean>
   close(): Promise<void>
 }
 
@@ -82,12 +85,12 @@ export async function createProductionRuntime(
     ...(environment.CESTA_DATABASE_SSL === 'true' ? { ssl: { rejectUnauthorized: true } } : {}),
   })
 
+  pool.on('error', () => console.error('[cesta-api] lost idle database connection'))
   try {
+    if (environment.CESTA_GENERATION) await requireRestoredPair(pool, objectRoot)
+    const directory = await migrationDirectory(environment.CESTA_MIGRATION_DIRECTORY)
     if (environment.CESTA_RUN_MIGRATIONS !== 'false') {
-      await runPostgresMigrations(
-        pool,
-        await migrationDirectory(environment.CESTA_MIGRATION_DIRECTORY),
-      )
+      await runPostgresMigrations(pool, directory)
     }
     const store = new PostgresHostedStore(pool)
     const bootstrapEmail = environment.CESTA_BOOTSTRAP_EMAIL
@@ -138,6 +141,12 @@ export async function createProductionRuntime(
       workflow,
       store,
       pool,
+      ready: createReadiness(
+        pool,
+        directory,
+        objectRoot,
+        environment.CESTA_REQUIRE_WORKER === 'true',
+      ),
       close: () => pool.end(),
     }
   } catch (error) {

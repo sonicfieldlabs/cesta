@@ -1,6 +1,9 @@
+import { memo } from 'react'
+import { useStableCallback } from '../../components/useStableCallback.js'
 import { useArchive } from '../ArchiveContext.js'
 import { LibraryView } from '../lazyViews.js'
 
+const LibraryPanel = memo(LibraryView)
 export function LibraryRoute() {
   const {
     demoMediaBaseUrl,
@@ -15,13 +18,20 @@ export function LibraryRoute() {
     setCreateOpen,
     setImportOpen,
     effectiveUsers,
-    setOpenItemId,
+    openFromView,
     exportItem,
     importSidecar,
     playItemInMiniPlayer,
   } = useArchive()
+  const open = useStableCallback(openFromView)
+  const create = useStableCallback(() => setCreateOpen(true))
+  const importAudio = useStableCallback(() => setImportOpen(true))
+  const read = useStableCallback(importSidecar)
+  const download = useStableCallback(exportItem)
+  const play = useStableCallback(playItemInMiniPlayer)
   return (
-    <LibraryView
+    <LibraryPanel
+      libraryMode={localLibrary?.mode}
       items={items}
       selectedId={selectedId}
       projects={projects}
@@ -31,12 +41,12 @@ export function LibraryRoute() {
       mediaBaseUrl={demoMediaBaseUrl}
       resolveMediaSources={mediaResolver}
       onSelect={setSelectedId}
-      onOpen={setOpenItemId}
-      onNewItem={() => setCreateOpen(true)}
-      onImport={importSidecar}
-      onImportAudio={localLibrary ? () => setImportOpen(true) : undefined}
-      onExport={exportItem}
-      onPlayInMiniPlayer={playItemInMiniPlayer}
+      onOpen={open}
+      onNewItem={create}
+      onImport={read}
+      onImportAudio={localLibrary ? importAudio : undefined}
+      onExport={download}
+      onPlayInMiniPlayer={play}
     />
   )
 }

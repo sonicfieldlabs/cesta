@@ -62,3 +62,16 @@ export function canReadOriginal(
 ): boolean {
   return canReadSensitiveItem(role, item, userId)
 }
+
+export function canWithdrawPoolItem(
+  role: ProjectRole,
+  item: Pick<Item, 'status' | 'ownerUserId' | 'projectId'>,
+  userId: StableId,
+  projectId: StableId,
+) {
+  return (
+    item.projectId === projectId &&
+    canEditItem(role, item, userId) &&
+    (item.ownerUserId === userId || canPublish(role))
+  )
+}

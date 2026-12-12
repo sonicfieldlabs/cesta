@@ -37,7 +37,7 @@ export function HomeView({
       title: translate(locale, 'composer'),
       description: translate(locale, 'arrangeSoundTextAndListeningRecords'),
       count: compositionsCount,
-      unit: translate(locale, 'compositions'),
+      unit: translate(locale, compositionsCount === 1 ? 'oneComposition' : 'compositions'),
     },
     {
       id: 'sounds',
@@ -45,7 +45,7 @@ export function HomeView({
       title: translate(locale, 'soundsArchive'),
       description: translate(locale, 'browseEveryItemContainingAudioIncluding'),
       count: soundCount,
-      unit: translate(locale, 'itemsWithAudio'),
+      unit: translate(locale, soundCount === 1 ? 'oneWithAudio' : 'itemsWithAudio'),
     },
     {
       id: 'listening',
@@ -53,7 +53,7 @@ export function HomeView({
       title: translate(locale, 'listeningArchive'),
       description: translate(locale, 'readHumanAndMachineAccountsWithout'),
       count: listeningCount,
-      unit: translate(locale, 'currentRecords'),
+      unit: translate(locale, listeningCount === 1 ? 'oneCurrentRecord' : 'currentRecords'),
     },
     {
       id: 'notes',
@@ -61,7 +61,7 @@ export function HomeView({
       title: translate(locale, 'notes'),
       description: translate(locale, 'keepObservationsMemoriesAndReusableWriting'),
       count: notesCount,
-      unit: translate(locale, 'settingsNotes'),
+      unit: translate(locale, notesCount === 1 ? 'oneNote' : 'settingsNotes'),
     },
     {
       id: 'study',
@@ -69,7 +69,7 @@ export function HomeView({
       title: translate(locale, 'study'),
       description: translate(locale, 'separateTechnicalMeasurementsFromInterpretationAnd'),
       count: items.length,
-      unit: translate(locale, 'itemsAvailable'),
+      unit: translate(locale, items.length === 1 ? 'oneAvailable' : 'itemsAvailable'),
     },
   ] as const
 

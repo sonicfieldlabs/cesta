@@ -4,9 +4,13 @@ Cesta is **local-first by default** — you never need a server, cloud account, 
 
 When a classroom, research collective, or field workshop wants participants on laptops and phones to contribute to a **Shared Pool** over local Wi-Fi (or a self-hosted server), use Cesta's self-hosted Node + PostgreSQL + Caddy stack.
 
+> **Use synthetic data only for workshops on this build.** Pause sensitive Pool transfers and
+> new public releases until the actual deployment and participants’ devices have been checked.
+> Review [privacy](#5-privacy) and the [capability table](architecture/capabilities.md) first.
+
 ## 1. Configure `.env`
 
-Copy `.env.example` to `.env` and set strong local values:
+For a new installation, copy `.env.example` to `.env` once. Keep an existing configuration intact.
 
 ```bash
 cp .env.example .env
@@ -15,10 +19,10 @@ cp .env.example .env
 Set at minimum:
 
 - `POSTGRES_PASSWORD` — random password for the local PostgreSQL database
-- `CESTA_BOOTSTRAP_EMAIL` — facilitator identifier for the initial coordinator account
-- `CESTA_BOOTSTRAP_INVITE_TOKEN` — random token (at least 32 characters)
-- `CESTA_LAN_ADDRESS` — your host's LAN IP and/or `.local` hostname, e.g. `192.168.1.42, cesta.local, localhost`
-- `CESTA_PUBLIC_APP_ORIGIN` — the address participants open for the Cesta web app, e.g. `https://192.168.1.42:8443`. Join links and QR codes point here. Left empty, Cesta shows the join code without a link or QR code.
+- `CESTA_BOOTSTRAP_EMAIL` — identifier for the first administrator
+- `CESTA_BOOTSTRAP_INVITE_TOKEN` — private, single-use invitation (at least 32 characters)
+- `CESTA_LAN_ADDRESS` — your host's LAN IP and/or `.local` hostname, e.g. `cesta.local, localhost`
+- `CESTA_PUBLIC_APP_ORIGIN` — the address participants open for the Cesta web app, e.g. `https://cesta.local:8443`. Join links and QR codes point here. Left empty, Cesta shows the join code without a link or QR code.
 
 ## 2. Start the LAN Shared Pool with Local HTTPS
 
@@ -28,9 +32,12 @@ Modern mobile browsers require a **Secure Context (`https://`)** to grant microp
 docker compose -f compose.yaml -f compose.lan.yaml up -d --build
 ```
 
-The pool is now reachable at `https://<your-lan-ip>:8443` (or `https://cesta.local:8443` via mDNS).
+Check `https://<your-lan-ip>:8443/api/v1/ready` after startup and certificate setup.
+Use the actual configured address and port. A name such as `cesta.local` works only where
+local name resolution is configured. Use the same origin throughout the workshop. A different
+hostname or port opens a separate browser archive.
 
-### Trusting the Local CA on Workshop Devices (optional)
+### Establish certificate trust before recording
 
 Export Caddy's local root certificate from the container so phones trust the LAN HTTPS certificate without browser warnings:
 
@@ -38,12 +45,18 @@ Export Caddy's local root certificate from the container so phones trust the LAN
 docker compose cp web:/data/caddy/pki/authorities/local/root.crt ./cesta-lan-root.crt
 ```
 
-Share `cesta-lan-root.crt` over local Wi-Fi or USB during workshop onboarding.
+Follow the workshop operator’s device trust procedure. Confirm the public certificate and
+server address with the operator. Keep the CA private key on the server. Verify HTTPS without
+warnings and test microphone and location access with a sample recording on each device.
 
 ## 3. Sign in as coordinator and issue a Workshop Join Code
 
 1. Open Cesta and go to **Settings → Shared Pool (Local Network / Self-Hosted)**.
-2. Choose **Coordinator sign-in**, enter the Pool URL and the invitation token issued for the Project (on a new stack, `CESTA_BOOTSTRAP_INVITE_TOKEN`), and sign in.
+2. Choose **Coordinator sign-in**. Enter the site address, for example
+   `https://cesta.local:8443`, **without** `/api/v1`. Confirm the destination, enter your
+   display name and the Project invitation token, then sign in. On a new stack use
+   `CESTA_BOOTSTRAP_INVITE_TOKEN` once. This gives the first administrator access. Do not also
+   redeem the token through the API.
 3. Click **Generate join code & QR**. Only administrators and coordinators see this button, and the server refuses the request for any other role. A code (e.g. `CESTA-7K4M9P`) lasts 8 hours and admits 40 devices by default (at most 24 hours and 200 devices through the API), and can be revoked at any time with **Revoke code**.
 4. Participants scan the QR code, which opens Cesta's Settings with the Pool URL and code filled in, or type the Pool URL, code and display name themselves, then click **Join shared pool**.
 
@@ -52,7 +65,7 @@ Codes are stored in the pool database as SHA-256 hashes, so they survive a serve
 ### Sessions
 
 - A session lasts 12 hours. When it has expired, Cesta removes the token from the device and shows **Join again**; local recordings are not touched.
-- Each browser keeps a random device key. Joining again from the same browser with the same code reuses the same participant (and the Items it already shared) and does not count as another use of the code.
+- The client keeps a random device key scoped to the Library, contributor and destination. Joining again with the same key and active code reuses the same participant (and the Items it already shared) and does not count as another use of the code.
 - A coordinator's invitation token works once. Signing in with it also registers this browser's device key, so after the session ends the browser shows **Sign in again on this device**, which opens a new 12-hour session without a new invitation. The key is stored on the server only as a SHA-256 hash and is scoped to the Project. It stops working 30 days after it was last used, after **Disconnect & stay local** on that device while it is still signed in, when the user is disabled, or when the membership ends; then a new invitation is needed, issued by an administrator or coordinator who is signed in (`POST /api/v1/projects/{projectId}/invitations`, see the OpenAPI document). Cesta has no interface for issuing invitations yet. The bootstrap token is only accepted while the Project has no administrator.
 - **Disconnect & stay local** revokes the session (and, for a coordinator's device, its renewal key) on the server when it is reachable, and always removes the session from the device.
 
@@ -62,20 +75,39 @@ Failed join attempts are limited per client address: after 10 failures in 10 min
 
 ## 4. What Sync does
 
-**Sync now** exchanges Item metadata: title, summary, visibility, language, tags, rights and locations. Audio, derivatives and attachments stay on each device.
+Choose **Local Project shared with this pool** if prompted. A sole local Project can be
+selected automatically. Expand the preview and inspect the outgoing fields before **Sync now**.
+It exchanges title, summary, visibility, language, tags, selected rights fields including the
+rights holder and permitted locations. The preview shows possible outgoing values. Roles,
+conflicts and unchanged fields can further limit a write. Audio, derivatives, attachments,
+Listening Records, Notes and scores are outside this exchange. The server has a separate upload API.
 
 - An Item has the same id on the device and in the pool, so syncing again updates it instead of creating a copy.
 - Each device remembers the state it last agreed with the pool, field by field. A field changed only in the pool is pulled; a field changed only on the device is pushed; a field changed on both sides since the last sync is listed under **Changed here and in the pool**, with **Keep this device's version** and **Use the pool's version**. Neither side is overwritten until someone chooses.
 - A pool change that would remove exact geometry stored on the device is held as a conflict instead of being applied.
-- Items from the pool are saved into the local Project chosen under **Local Project shared with this pool** (shown when the device has more than one Project).
-- Only Items the participant may edit in the pool are pushed: a contributor pushes their own drafts, a facilitator anything not yet published, and administrators, coordinators and catalogers any Item. A contributor sees other participants' Items as their public projection, without exact locations.
+- Items from the Pool go into that local Project. Switching the mapped Project turns exact sharing off. Receipts are tracked per Library, mapping, participant and Item.
+- Only Items the participant may edit in the pool are pushed: a contributor pushes their own drafts, a facilitator anything not yet published, and administrators, coordinators and catalogers any Item. A contributor sees other participants' Items through their public projection, which can include points marked exact.
 
 ## 5. Privacy
 
-- Items marked `private` stay on the device and are never sent.
-- By default a location is sent only with its public (generalized) geometry and the label shown publicly; locations hidden from the public are not sent. Exact coordinates, accuracy, altitude and location notes stay on the device.
-- **Share exact locations, accuracy and location notes** sends exact geometry, accuracy, altitude and notes for this device's own Items. Administrators, coordinators, facilitators, catalogers and the Item's owner can then read them in the pool; contributors still see other participants' Items as the public projection only.
-- This setting applies to the participant's own Items. Items owned by other participants are kept as the pool holds them.
+- New local Projects start Private with hidden locations. Existing Project and Activity defaults
+  can start a new Item at Project visibility. Check the form. An explicit Private choice stays
+  Private and a Private Activity restricts the Item. Listening prose stays separate from the summary.
+- Review older summaries, titles, tags, place names and rights-holder fields for personal details.
+  **Review earlier sharing** can help with older records. Local changes do not recall earlier copies.
+- Shared Pool skips Private Items even after previous sync. **Share exact locations, accuracy
+  and location notes** starts off. With it off, only permitted generalized areas and place names
+  may be sent. With it on, precise points, routes, polygons, labels, accuracy, altitude and notes
+  may reach the server. Turning it off does not erase stored locations. Explicitly public geometry
+  can still be precise on the server.
+- Use **Withdraw Pool copy** on the previously synced Item and verify the receipt. This makes
+  the server copy a private draft. Staff may retain access. Check public links, media, attachments
+  and exports. Withdrawn data may remain in prior downloads and backups.
+- Use matching clients and server with migrations through 0014. Existing publications without
+  current review, including after a template change, need withdrawal, review and explicit
+  republication. Keep sensitive transfers on hold during upgrades.
+- Preserve the [local archive](architecture/local-backup-restore.md) on each device and the
+  [paired server backup](operations/backup-restore.md) separately.
 
 ## 6. Place search in a workshop
 
@@ -85,13 +117,31 @@ someone presses it. The default is the public OpenStreetMap Nominatim service, w
 per second and no bulk or repeated lookups; a room of participants searching at once can exceed it.
 For workshops, run a Nominatim-compatible service and enter its address in Settings → Capabilities
 and integrations → Place search on each device. Cesta accepts an `https` address (plain `http`
-only on the same computer) without a user name or password. Typed coordinates (decimal, degrees
-minutes seconds, `geo:` links, or labelled `lng … lat …`) never leave the device.
+only on the same computer) without a user name or password. Recognized coordinates (decimal, degrees
+minutes seconds, `geo:` links, or labelled `lng … lat …`) are parsed locally. They are never sent to
+the search provider. Online map tiles can still disclose the area in view.
 
-The hosted web deployment's Content Security Policy allows only `'self'` and
-`https://nominatim.openstreetmap.org` for this; serve the endpoint from the same origin or add it to
-`connect-src` in `deploy/Caddyfile`. The desktop app allows any `https` address.
+Both Caddy profiles allow the archive to connect to its own origin, `tiles.openfreemap.org`,
+`nominatim.openstreetmap.org` and `raw.githubusercontent.com` over HTTPS. Public pages allow
+only their own origin and the tile service. For additional private services set
+`CESTA_CONNECT_ORIGINS` on the web service to space-separated exact HTTPS origins, such as
+`https://places.example.org https://pool.example.org:8443`. Omit paths, wildcards and trailing
+slashes. Recreate the web service and reload clients. Cesta reports a blocked destination by
+origin. The desktop app has its own HTTPS policy.
 
-## 7. Status
+## 7. Shared Pool recovery
 
-The Shared Pool sync, workshop codes and sessions are implemented and unit-tested, including two devices syncing over HTTP against an in-memory server. The join QR code is decoded in tests by a QR reader (versions 1–8, all eight masks) but has not yet been scanned with a phone camera. They have not yet been run in a workshop between real devices, and the PostgreSQL store for workshop codes and pool Items has not been run (its integration test runs when `CESTA_TEST_POSTGRES_URL` points at a test database).
+Prefer the bundled same-origin Pool. Cesta appends `/api/v1` to the site address. For a separate Pool, allow its origin as
+above and set `CESTA_CORS_ORIGINS` on the destination API to the comma-separated list of
+allowed client origins. The default needs no cross-origin access. Confirm the displayed server
+before joining. Cancel a stalled sync, check connectivity and sync again. Check any conflicts
+before continuing. Renew or rejoin explicitly if access expires.
+
+On a shared computer, disconnect while online so the server can revoke the session. An offline
+disconnect clears local access only. Forget this device removes the saved connection and
+device identities across servers for this Library in this browser profile. Local Items and sync
+history remain. Use separate browser profiles when participants must not share local data.
+
+See [hosted qualification](operations/hosted-qualification.md) for the release checks. Loopback
+HTTP and TLS checks with PostgreSQL cover the service boundary. A workshop with real phones
+still needs a QR scan, certificate trust, microphone, GPS and offline map checks.

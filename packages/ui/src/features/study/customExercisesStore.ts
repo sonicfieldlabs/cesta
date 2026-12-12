@@ -1,3 +1,4 @@
+import { otherLocale } from '@cesta/i18n'
 import type {
   BilingualString,
   ExerciseCategory,
@@ -15,6 +16,8 @@ export interface CustomExerciseInput {
   title: string
   subtitle?: string
   summary: string
+  stepIds?: string[]
+  promptIds?: string[]
   steps: string[]
   reflectionPrompts: string[]
   category: ExerciseCategory
@@ -25,58 +28,58 @@ export interface CustomExerciseInput {
   tags?: string[]
 }
 
-export function loadCustomExercises(): ListeningExercise[] {
+export function readCustomExercises() {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return []
-    const raw = window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.flatMap((entry) => {
+    const raw = JSON.parse(
+      window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) ?? '[]',
+    ) as unknown
+    if (!Array.isArray(raw)) throw new Error()
+    const exercises = raw.flatMap((entry) => {
       const checked = validateExercise(entry)
       return checked.ok ? [checked.exercise] : []
     })
+    return { exercises, available: true }
   } catch {
-    return []
+    return { exercises: [], available: false }
+  }
+}
+export function loadCustomExercises(): ListeningExercise[] {
+  return readCustomExercises().exercises
+}
+function requireExercises() {
+  const state = readCustomExercises()
+  if (!state.available) throw new ExerciseStorageError([])
+  return state.exercises
+}
+
+export class ExerciseStorageError extends Error {
+  constructor(readonly draft: readonly ListeningExercise[]) {
+    super('Exercise changes were not persisted.')
   }
 }
 
-/**
- * Stores the exercises. Stored entries that do not pass validation (written by an older version)
- * are not shown, but they are kept in storage rather than dropped by this write.
- */
 export function saveCustomExercises(exercises: readonly ListeningExercise[]): void {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const ids = new Set(exercises.map((entry) => entry.id))
-      let unreadable: unknown[] = []
-      try {
-        const stored = JSON.parse(
-          window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) ?? '[]',
-        ) as unknown
-        if (Array.isArray(stored)) {
-          unreadable = stored.filter(
-            (entry) => !validateExercise(entry).ok && !ids.has(idOf(entry).id ?? ''),
-          )
-        }
-      } catch {
-        unreadable = []
-      }
-      window.localStorage.setItem(
-        CUSTOM_EXERCISES_STORAGE_KEY,
-        JSON.stringify([...exercises, ...unreadable]),
-      )
-    }
+    const storage = window.localStorage
+    const stored: unknown = JSON.parse(storage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) ?? '[]')
+    if (!Array.isArray(stored) || exercises.some((entry) => !validateExercise(entry).ok))
+      throw new Error()
+    const unreadable = stored.filter((entry) => !validateExercise(entry).ok)
+    const data = JSON.stringify([...exercises, ...unreadable])
+    storage.setItem(CUSTOM_EXERCISES_STORAGE_KEY, data)
+    if (storage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) !== data) throw new Error()
   } catch {
-    // Ignore storage restrictions.
+    throw new ExerciseStorageError(exercises)
   }
 }
 
-export function upsertCustomExercise(input: CustomExerciseInput): ListeningExercise[] {
-  const existing = loadCustomExercises()
+export function upsertCustomExercise(
+  input: CustomExerciseInput,
+  backup: ListeningExercise[] = [],
+): ListeningExercise[] {
+  const state = readCustomExercises()
+  const existing = state.available ? state.exercises : backup
   const id = input.id?.trim() || `custom-${crypto.randomUUID()}`
-  const cleanSteps = input.steps.map((s) => s.trim()).filter(Boolean)
-  const cleanPrompts = input.reflectionPrompts.map((p) => p.trim()).filter(Boolean)
   const previous = existing.find((entry) => entry.id === id)
   const language = input.language
   const written = (value: string, before?: BilingualString): BilingualString => {
@@ -84,11 +87,49 @@ export function upsertCustomExercise(input: CustomExerciseInput): ListeningExerc
     next[language] = value
     return next
   }
-  // Steps and prompts in the other language stay only while they still line up one to one.
-  const writtenList = (values: string[], before?: BilingualString[]): BilingualString[] =>
-    values.map((value, index) =>
-      written(value, before && before.length === values.length ? before[index] : undefined),
-    )
+  const review = [...(previous?.translationReview ?? [])]
+  function writeRows(
+    values: string[],
+    ids: string[] | undefined,
+    before: BilingualString[] = [],
+    previousIds: string[] = [],
+  ) {
+    const rows: BilingualString[] = []
+    const keys: string[] = []
+    const used = new Set<number>()
+    const other = otherLocale(language)
+    values.forEach((line, index) => {
+      const value = line.trim()
+      const key = ids?.[index]
+      // Legacy callers have no row IDs. Match unchanged text, or fill a
+      // completely untranslated list in order only when counts agree.
+      const match = key
+        ? previousIds.indexOf(key)
+        : before.findIndex((row, i) => !used.has(i) && row[language] === value && !!value)
+      const position =
+        match >= 0
+          ? match
+          : !ids && values.length === before.length && before.every((row) => !row[language])
+            ? index
+            : -1
+      const old = used.has(position) ? undefined : before[position]
+      if (!value && !old?.[other]) return
+      if (old) used.add(position)
+      rows.push(written(value, old))
+      keys.push((old && previousIds[position]) || key || crypto.randomUUID())
+    })
+    before.forEach((row, i) => {
+      if (!used.has(i) && row[other]) review.push(row)
+    })
+    return { rows, keys }
+  }
+  const steps = writeRows(input.steps, input.stepIds, previous?.steps, previous?.stepIds)
+  const prompts = writeRows(
+    input.reflectionPrompts,
+    input.promptIds,
+    previous?.reflectionPrompts,
+    previous?.promptIds,
+  )
   const summary = input.summary.trim()
   const exercise: ListeningExercise = {
     id,
@@ -99,15 +140,18 @@ export function upsertCustomExercise(input: CustomExerciseInput): ListeningExerc
     title: written(input.title.trim(), previous?.title),
     subtitle: written(input.subtitle?.trim() || summary.slice(0, 90), previous?.subtitle),
     summary: written(summary, previous?.summary),
-    steps: writtenList(cleanSteps, previous?.steps),
-    reflectionPrompts: writtenList(cleanPrompts, previous?.reflectionPrompts),
+    steps: steps.rows,
+    stepIds: steps.keys,
+    reflectionPrompts: prompts.rows,
+    promptIds: prompts.keys,
+    ...(review.length ? { translationReview: review } : {}),
     author: input.author.trim() || 'Facilitator',
     workTitle: input.citation?.trim() || 'Local workshop / syllabus',
-    year: new Date().getFullYear(),
+    year: previous?.year ?? new Date().getFullYear(),
     citation:
       input.citation?.trim() ||
       `${input.author.trim() || 'Facilitator'} (${new Date().getFullYear()}).`,
-    relatedLexiconIds: [],
+    relatedLexiconIds: previous?.relatedLexiconIds ?? [],
     tags: [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))],
   }
   const index = existing.findIndex((entry) => entry.id === id)
@@ -115,12 +159,13 @@ export function upsertCustomExercise(input: CustomExerciseInput): ListeningExerc
     index >= 0
       ? existing.map((entry, i) => (i === index ? exercise : entry))
       : [exercise, ...existing]
+  if (!state.available) throw new ExerciseStorageError(next)
   saveCustomExercises(next)
   return next
 }
 
 export function deleteCustomExercise(id: string): ListeningExercise[] {
-  const next = loadCustomExercises().filter((entry) => entry.id !== id)
+  const next = requireExercises().filter((entry) => entry.id !== id)
   saveCustomExercises(next)
   return next
 }
@@ -218,7 +263,7 @@ export function applyCustomExerciseImport(
   plan: ExerciseImportPlan,
   replaceConflicts: boolean,
 ): ListeningExercise[] {
-  const existing = loadCustomExercises()
+  const existing = requireExercises()
   const replacements = new Map(
     (replaceConflicts ? plan.conflicts : []).map((entry) => [entry.id, entry]),
   )
@@ -308,6 +353,20 @@ export function validateExercise(value: unknown): Checked {
   if (!steps || steps.length === 0) return { ok: false, reason: 'needs at least one step' }
   const prompts = raw.reflectionPrompts === undefined ? [] : bilingualList(raw.reflectionPrompts)
   if (!prompts) return { ok: false, reason: 'invalid reflection prompts' }
+  const rowIds = (rawIds: unknown, length: number) => {
+    const ids =
+      rawIds === undefined ? Array.from({ length }, (_, i) => 'legacy-' + i) : stringList(rawIds)
+    return ids &&
+      ids.length === length &&
+      ids.every((id) => id.trim()) &&
+      new Set(ids).size === length
+      ? ids
+      : null
+  }
+  const stepIds = rowIds(raw.stepIds, steps.length)
+  const promptIds = rowIds(raw.promptIds, prompts.length)
+  const review = raw.translationReview === undefined ? [] : bilingualList(raw.translationReview)
+  if (!stepIds || !promptIds || !review) return { ok: false, reason: 'invalid translation rows' }
   const author = text(raw.author)
   if (author === null || !author.trim()) return { ok: false, reason: 'missing author' }
   const workTitle = raw.workTitle === undefined ? '' : text(raw.workTitle)
@@ -332,6 +391,9 @@ export function validateExercise(value: unknown): Checked {
       subtitle,
       summary,
       steps,
+      stepIds,
+      promptIds,
+      ...(review.length ? { translationReview: review } : {}),
       reflectionPrompts: prompts,
       author,
       workTitle,

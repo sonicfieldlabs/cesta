@@ -1,3 +1,5 @@
+import appPackage from '../../package.json' with { type: 'json' }
+import { playbackStore } from '../playback/playbackStore.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   hydrateBrowserAudioRegistry,
@@ -41,8 +43,12 @@ export function useArchiveCore({
   localLibrary,
   resolveMediaSources,
   mapProvider,
-  runtimeProfile = localLibrary?.mode === 'native' ? 'desktop-local' : 'browser-local',
-  appVersion = '0.1.0',
+  runtimeProfile = localLibrary?.mode === 'native'
+    ? 'desktop-local'
+    : localLibrary?.mode === 'preview'
+      ? 'desktop-preview'
+      : 'browser-local',
+  appVersion = appPackage.version,
   desktopUpdater,
 }: CestaAppProps) {
   const identityStorage = getLocalIdentityStorage()
@@ -111,6 +117,10 @@ export function useArchiveCore({
     return archiveStats(items, projects.length, pendingJobCount, noteCount, scoreCount)
   }, [items, noteCount, pendingJobCount, projects.length, scoreCount, section])
 
+  useEffect(() => () => playbackStore.stop(), [repository, activeLibraryPath])
+  useEffect(() => {
+    playbackStore.reconcile(items)
+  }, [items])
   const browserArchive = localLibrary?.mode !== 'native'
   const [browserStorageReport, setBrowserStorageReport] = useState<BrowserStorageReport>()
   useEffect(() => {

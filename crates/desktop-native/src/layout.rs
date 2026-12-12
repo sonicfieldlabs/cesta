@@ -511,6 +511,30 @@ mod tests {
     }
 
     #[test]
+    fn inventory_reports_unlinked_and_changed_objects_without_writing() {
+        let temp = tempfile::tempdir().expect("temp");
+        let library = CestaLibrary::initialize(temp.path()).expect("open");
+        let mut upload = library.begin_upload(1024).expect("begin");
+        upload.write(b"unlinked").expect("write");
+        let orphan = library
+            .store_uploaded_object(upload.finish().expect("stage"), "png", None)
+            .expect("object");
+        let path = library.resolve_relative(&orphan.storage_uri).expect("file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&path, path.with_extension("txt")).expect("symbolic link");
+        assert_eq!(
+            library.inventory_objects().expect("scan"),
+            vec![orphan.clone()]
+        );
+        std::fs::write(&path, b"changed").expect("simulate damage");
+        let scan = library.inventory_objects().expect("verify");
+        assert_eq!(scan.len(), 1);
+        assert_ne!(scan[0].sha256, orphan.sha256);
+        assert_eq!(scan[0].size_bytes, 7);
+        assert_eq!(std::fs::read(path).expect("unchanged"), b"changed");
+    }
+
+    #[test]
     fn stores_content_addressed_attachments_idempotently_and_rejects_bad_extensions() {
         let temporary = tempfile::tempdir().expect("temporary directory");
         let library = CestaLibrary::initialize(temporary.path()).expect("initialize library");

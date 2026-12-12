@@ -32,6 +32,39 @@ describe('desktop update prompt', () => {
     expect(install).toHaveBeenCalledTimes(1)
   })
 
+  it('shows a late result, preserves a manual check and locks the confirmed install', async () => {
+    const user = userEvent.setup()
+    let finish!: (update: { version: string; install: () => Promise<void> }) => void
+    const updater: DesktopUpdater = {
+      check: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    }
+    const install = vi.fn(() => new Promise<void>(() => {}))
+    const view = (version?: string) => (
+      <DesktopUpdateSection
+        locale="en"
+        updater={updater}
+        {...(version ? { availableUpdate: { version, install } } : {})}
+      />
+    )
+    const { rerender } = render(view())
+    rerender(view('1.0.0'))
+    expect(screen.getByText(/v1.0.0/)).toBeInTheDocument()
+    expect(screen.getByText(/unsaved changes/)).toBeInTheDocument()
+    rerender(view())
+    await user.click(screen.getByRole('button', { name: 'Check for updates' }))
+    rerender(view('1.0.0'))
+    expect(screen.queryByText(/v1.0.0/)).toBeNull()
+    finish({ version: '2.0.0', install })
+    await user.click(await screen.findByRole('button', { name: 'Install and restart' }))
+    rerender(view('3.0.0'))
+    expect(screen.getByText(/v2.0.0/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Install and restart' })).toBeDisabled()
+    expect(install).toHaveBeenCalledOnce()
+  })
+
   it('reports the latest version without offering an install', async () => {
     const user = userEvent.setup()
     render(<DesktopUpdateSection locale="es" updater={{ check: async () => null }} />)
@@ -74,11 +107,7 @@ describe('desktop update prompt', () => {
       />,
     )
     await user.click(screen.getByRole('button', { name: 'Install and restart' }))
-    await waitFor(() =>
-      expect(
-        screen.getByText('The update could not be installed. Nothing was changed.'),
-      ).toBeInTheDocument(),
-    )
+    await waitFor(() => expect(screen.getByText(/Update or restart failed/)).toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Install and restart' })).toBeEnabled()
   })
 })

@@ -5,12 +5,16 @@ import {
   type StoredMediaTarget,
   readBrowserMediaBlob,
   registerBrowserAudio,
-  releaseBrowserAudio,
+  removeOwnedMedia,
+  retainStoredMedia,
+  browserMediaInventory,
 } from '@cesta/client'
+import { createStableId } from '@cesta/domain'
 import type { Item, Locale, MediaAttachment, StableId } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import {
   projectBundlePayload,
+  sha256,
   type ImportedProjectBundle,
   type ProjectBundleAssetInput,
   type ProjectBundleAttachmentInput,
@@ -86,10 +90,12 @@ export function collectBrowserPayloads(
  */
 export async function stageBundlePayloads(
   bundle: ImportedProjectBundle,
-): Promise<{ items: Item[]; release: () => void }> {
+): Promise<{ items: Item[]; release: () => Promise<void> }> {
+  const operationId = createStableId()
+  const existing = new Map((await browserMediaInventory()).map((row) => [row.assetId, row]))
   const registered: Array<{ itemId: StableId; id: StableId }> = []
-  const release = () => {
-    for (const entry of registered) releaseBrowserAudio(entry.itemId, entry.id)
+  const release = async () => {
+    for (const entry of registered) await removeOwnedMedia(entry.itemId, entry.id, operationId)
   }
   const store = async (
     itemId: StableId,
@@ -98,8 +104,18 @@ export async function stageBundlePayloads(
     name: string,
     type: string,
   ) => {
+    const found = existing.get(id)
+    if (found) {
+      if (
+        found.itemId !== itemId ||
+        (await sha256(await readBlobBytes(found.blob))) !== (await sha256(bytes))
+      )
+        throw new Error('Media ID conflict: ' + id)
+      await retainStoredMedia(found)
+      return
+    }
     const copy = new Uint8Array(bytes)
-    await registerBrowserAudio(itemId, id, new File([copy.buffer], name, { type }))
+    await registerBrowserAudio(itemId, id, new File([copy.buffer], name, { type }), operationId)
     registered.push({ itemId, id })
   }
   try {
@@ -133,7 +149,7 @@ export async function stageBundlePayloads(
     }
     return { items, release }
   } catch (caught) {
-    release()
+    await release()
     throw caught
   }
 }

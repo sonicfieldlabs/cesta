@@ -136,7 +136,7 @@ describe('microphone recorder', () => {
       configurable: true,
       value: {
         getUserMedia: vi.fn(async () => {
-          throw new Error('denied')
+          throw new DOMException('denied', 'NotAllowedError')
         }),
       },
     })
@@ -176,6 +176,7 @@ describe('microphone recorder', () => {
 
   it('offers the recorded take for review and lets it be discarded', async () => {
     const user = userEvent.setup()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const discard = vi.fn()
     const take: RecordedTake = {
       file: new File(['bytes'], 'cesta-recording-20260810-120000.webm', { type: 'audio/webm' }),
@@ -192,6 +193,10 @@ describe('microphone recorder', () => {
     expect(screen.getByText(/01:05/)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /discard and record again/i }))
-    expect(discard).toHaveBeenCalled()
+    expect(discard).not.toHaveBeenCalled()
+    confirm.mockReturnValue(true)
+    await user.click(screen.getByRole('button', { name: /discard and record again/i }))
+    expect(discard).toHaveBeenCalledOnce()
+    confirm.mockRestore()
   })
 })

@@ -59,7 +59,8 @@ export function formatSampleRate(valueHz: number): string {
 }
 
 /** Listening records not superseded by a later revision (heads of each revision chain). */
-export function currentListeningRecords(item: Item): ListeningRecord[] {
+export function currentListeningRecords(item: Item, includeHistory = false): ListeningRecord[] {
+  if (includeHistory) return item.listeningRecords
   const revisedIds = new Set(
     item.listeningRecords.flatMap((record) =>
       record.revisesRecordId ? [record.revisesRecordId] : [],
@@ -101,13 +102,17 @@ export function activityName(
 }
 
 export function userName(users: UserProfile[], id: StableId): string {
-  return users.find((candidate) => candidate.id === id)?.displayName ?? '—'
+  return (
+    users.find((candidate) => candidate.actorId === id)?.displayName ??
+    users.find((candidate) => candidate.id === id)?.displayName ??
+    id
+  )
 }
 
 export function primaryPlace(item: Item, role?: 'capture' | 'listening'): string {
   return (
     item.locations.find((location) => (role ? location.role === role : true))?.label ??
-    item.locations[0]?.label ??
+    (!role ? item.locations[0]?.label : undefined) ??
     '—'
   )
 }

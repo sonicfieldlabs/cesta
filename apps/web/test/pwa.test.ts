@@ -35,6 +35,7 @@ describe('offline shell precache', () => {
 
   it('names the cache after the precached files', () => {
     const entries = precacheEntries(bundle)
+    expect(shellCacheName(entries, ['old'])).not.toBe(shellCacheName(entries, ['new']))
     expect(shellCacheName(entries)).toMatch(/^cesta-shell-[0-9a-f]{16}$/u)
     expect(shellCacheName(entries)).toBe(shellCacheName([...entries]))
     expect(shellCacheName(entries)).not.toBe(shellCacheName([...entries, '/assets/new-h8.js']))

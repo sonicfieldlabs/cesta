@@ -40,7 +40,8 @@ pub struct CompletedUpload {
 }
 
 /// An object stored in `objects/sha256/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredObject {
     pub storage_uri: String,
     pub sha256: String,
@@ -48,6 +49,69 @@ pub struct StoredObject {
 }
 
 impl CestaLibrary {
+    /// Recompute checksums for managed objects, including files without a sidecar.
+    /// Only visit the two fixed hash directory levels. Never follow symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object store cannot be read completely.
+    pub fn inventory_objects(&self) -> Result<Vec<StoredObject>> {
+        let root = self.root().join("objects/sha256");
+        for dir in [self.root().join("objects"), root.clone()] {
+            if !fs::symlink_metadata(&dir)
+                .map_err(|err| CestaNativeError::io(&dir, err))?
+                .is_dir()
+            {
+                return Err(CestaNativeError::InvalidLibraryPath(dir));
+            }
+        }
+        let mut pending = vec![(root, 0)];
+        let mut objects = Vec::new();
+        while let Some((directory, depth)) = pending.pop() {
+            let entries =
+                fs::read_dir(&directory).map_err(|err| CestaNativeError::io(&directory, err))?;
+            for entry in entries {
+                let entry = entry.map_err(|err| CestaNativeError::io(&directory, err))?;
+                let path = entry.path();
+                let kind = entry
+                    .file_type()
+                    .map_err(|err| CestaNativeError::io(&path, err))?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if depth < 2 {
+                    if kind.is_dir()
+                        && name.len() == 2
+                        && name.bytes().all(|ch| ch.is_ascii_hexdigit())
+                    {
+                        pending.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                let Some((digest, extension)) = name.split_once('.') else {
+                    continue;
+                };
+                if !kind.is_file()
+                    || digest.len() != 64
+                    || !digest.bytes().all(|ch| ch.is_ascii_hexdigit())
+                    || !(1..=16).contains(&extension.len())
+                    || !extension.bytes().all(|ch| ch.is_ascii_alphanumeric())
+                {
+                    continue;
+                }
+                objects.push(StoredObject {
+                    storage_uri: self.relative_uri(&path)?,
+                    sha256: crate::media::sha256_file(&path)?,
+                    size_bytes: entry
+                        .metadata()
+                        .map_err(|err| CestaNativeError::io(&path, err))?
+                        .len(),
+                });
+            }
+        }
+        objects.sort_by(|a, b| a.storage_uri.cmp(&b.storage_uri));
+        Ok(objects)
+    }
+
     /// Starts an upload of at most `limit` bytes.
     ///
     /// # Errors

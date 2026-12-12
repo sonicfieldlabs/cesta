@@ -1,4 +1,5 @@
-import { Headphones, Search, SlidersHorizontal } from 'lucide-react'
+import { ArchiveFilters } from '../../components/ArchiveFilters.js'
+import { Headphones, Search } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import {
   listeningRecordAuthorship,
@@ -40,6 +41,7 @@ export function ListeningArchiveView({
   locale,
   onOpenItem,
 }: ListeningArchiveViewProps) {
+  const [history, setHistory] = useState(false)
   const [query, setQuery] = useState('')
   const [authorship, setAuthorship] = useState<ListeningAuthorshipFilter>('all')
   const [actorKind, setActorKind] = useState<'all' | ActorKind>('all')
@@ -64,13 +66,13 @@ export function ListeningArchiveView({
   const entries = useMemo<ListeningArchiveEntry[]>(
     () =>
       items.flatMap((item) =>
-        currentListeningRecords(item).map((record) => ({
+        currentListeningRecords(item, history).map((record) => ({
           item,
           record,
           tags: listeningTags(item, record),
         })),
       ),
-    [items],
+    [items, history],
   )
   const tags = useMemo(
     () =>
@@ -127,6 +129,7 @@ export function ListeningArchiveView({
   )
 
   function clearFilters() {
+    setHistory(false)
     setQuery('')
     setAuthorship('all')
     setActorKind('all')
@@ -151,6 +154,10 @@ export function ListeningArchiveView({
           </span>
         </div>
       </header>
+      <label className="checkbox-field">
+        <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+        {translate(locale, 'historyMode')}
+      </label>
 
       <div className="search-field">
         <Search aria-hidden="true" />
@@ -160,95 +167,122 @@ export function ListeningArchiveView({
           placeholder={translate(locale, 'searchAccountsAuthorsModelsOrTags')}
           aria-label={translate(locale, 'searchListeningRecords')}
         />
-        <SlidersHorizontal aria-hidden="true" />
       </div>
 
-      <div className="filter-band" role="group" aria-label={translate(locale, 'listeningFilters')}>
+      <ArchiveFilters
+        locale={locale}
+        filters={[
+          [query.trim(), () => setQuery('')],
+          [history && translate(locale, 'historyMode'), () => setHistory(false)],
+          [
+            projectId !== 'all' && projectName(projects, projectId as StableId, locale),
+            () => setProjectId('all'),
+          ],
+          [tag !== 'all' && tag, () => setTag('all')],
+          [
+            dateRole !== 'listened' && dateRoleLabel(dateRole, locale),
+            () => setDateRole('listened'),
+          ],
+          [dateFrom && translate(locale, 'from') + ' ' + dateFrom, () => setDateFrom('')],
+          [dateTo && translate(locale, 'to') + ' ' + dateTo, () => setDateTo('')],
+          [actorKind !== 'all' && actorKindLabel(actorKind, locale), () => setActorKind('all')],
+          [
+            authorship !== 'all' && authorshipFilterLabel(authorship, locale),
+            () => setAuthorship('all'),
+          ],
+        ]}
+        clear={clearFilters}
+      >
         <div
-          className="segmented-control"
+          className="filter-band"
           role="group"
-          aria-label={translate(locale, 'authorship')}
+          aria-label={translate(locale, 'listeningFilters')}
         >
-          {(['all', 'human', 'agentic'] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              data-selected={authorship === value}
-              aria-pressed={authorship === value}
-              onClick={() => setAuthorship(value)}
-            >
-              {authorshipFilterLabel(value, locale)}
-            </button>
-          ))}
+          <div
+            className="segmented-control"
+            role="group"
+            aria-label={translate(locale, 'authorship')}
+          >
+            {(['all', 'human', 'agentic'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                data-selected={authorship === value}
+                aria-pressed={authorship === value}
+                onClick={() => setAuthorship(value)}
+              >
+                {authorshipFilterLabel(value, locale)}
+              </button>
+            ))}
+          </div>
+          <div className="select-filters">
+            <label>
+              <span className="sr-only">{translate(locale, 'exactActorKind')}</span>
+              <select
+                value={actorKind}
+                onChange={(event) => setActorKind(event.target.value as 'all' | ActorKind)}
+              >
+                <option value="all">{translate(locale, 'allActorKinds')}</option>
+                {(['human', 'collective', 'agent', 'hybrid'] as const).map((value) => (
+                  <option key={value} value={value}>
+                    {actorKindLabel(value, locale)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">{translate(locale, 'project')}</span>
+              <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                <option value="all">{translate(locale, 'allProjects')}</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {projectName(projects, project.id, locale)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">{translate(locale, 'tag')}</span>
+              <select value={tag} onChange={(event) => setTag(event.target.value)}>
+                <option value="all">{translate(locale, 'allTags')}</option>
+                {tags.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">{translate(locale, 'dateRole')}</span>
+              <select
+                value={dateRole}
+                onChange={(event) => setDateRole(event.target.value as ListeningDateRole)}
+              >
+                <option value="listened">{translate(locale, 'listeningDate')}</option>
+                <option value="created">{translate(locale, 'creationDate')}</option>
+              </select>
+            </label>
+          </div>
+          <label className="field">
+            <span>{translate(locale, 'from')}</span>
+            <input
+              type="date"
+              value={dateFrom}
+              max={dateTo || undefined}
+              onChange={(event) => setDateFrom(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>{translate(locale, 'to')}</span>
+            <input
+              type="date"
+              value={dateTo}
+              min={dateFrom || undefined}
+              onChange={(event) => setDateTo(event.target.value)}
+            />
+          </label>
         </div>
-        <div className="select-filters">
-          <label>
-            <span className="sr-only">{translate(locale, 'exactActorKind')}</span>
-            <select
-              value={actorKind}
-              onChange={(event) => setActorKind(event.target.value as 'all' | ActorKind)}
-            >
-              <option value="all">{translate(locale, 'allActorKinds')}</option>
-              {(['human', 'collective', 'agent', 'hybrid'] as const).map((value) => (
-                <option key={value} value={value}>
-                  {actorKindLabel(value, locale)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="sr-only">{translate(locale, 'project')}</span>
-            <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-              <option value="all">{translate(locale, 'allProjects')}</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {projectName(projects, project.id, locale)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="sr-only">{translate(locale, 'tag')}</span>
-            <select value={tag} onChange={(event) => setTag(event.target.value)}>
-              <option value="all">{translate(locale, 'allTags')}</option>
-              {tags.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="sr-only">{translate(locale, 'dateRole')}</span>
-            <select
-              value={dateRole}
-              onChange={(event) => setDateRole(event.target.value as ListeningDateRole)}
-            >
-              <option value="listened">{translate(locale, 'listeningDate')}</option>
-              <option value="created">{translate(locale, 'creationDate')}</option>
-            </select>
-          </label>
-        </div>
-        <label className="field">
-          <span>{translate(locale, 'from')}</span>
-          <input
-            type="date"
-            value={dateFrom}
-            max={dateTo || undefined}
-            onChange={(event) => setDateFrom(event.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span>{translate(locale, 'to')}</span>
-          <input
-            type="date"
-            value={dateTo}
-            min={dateFrom || undefined}
-            onChange={(event) => setDateTo(event.target.value)}
-          />
-        </label>
-      </div>
-
+      </ArchiveFilters>
       <div className="item-table-wrap">
         <table className="item-table">
           <thead>
@@ -298,9 +332,6 @@ export function ListeningArchiveView({
           <div className="empty-state">
             <Headphones aria-hidden="true" />
             <p>{translate(locale, 'noListeningRecordsMatchTheseFilters')}</p>
-            <button className="text-button" type="button" onClick={clearFilters}>
-              {translate(locale, 'clearFilters')}
-            </button>
           </div>
         )}
       </div>

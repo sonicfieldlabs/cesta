@@ -7,7 +7,8 @@ services later does not change the hosted workflow interfaces.
 
 ## Configuration and first invitation
 
-Copy `.env.example` to `.env`, replace every placeholder, and keep `.env` outside version control.
+On a new installation, copy `.env.example` to `.env` once. Replace every placeholder and keep
+`.env` outside version control. Preserve an existing configuration.
 The database password and bootstrap invitation token should be independently generated secrets.
 
 ```bash
@@ -54,8 +55,8 @@ Coordinators and administrators can create later project invitations through
 
 The API checks these capabilities before a transition. PostgreSQL independently constrains rows
 and sensitive tables after the connection applies `SET LOCAL ROLE cesta_api` and a transaction-local
-actor ID. The worker similarly uses `cesta_worker`. The login role is never used for application
-queries without switching to one of those restricted roles.
+actor ID. The worker similarly uses `cesta_worker`. Migrations, readiness, backups and aggregate
+operational counters use the service login outside these application transactions.
 
 ## Upload and worker lifecycle
 
@@ -65,12 +66,11 @@ queries without switching to one of those restricted roles.
 4. Completion assembles the parts, checks total bytes and checksum, sniffs WAV, FLAC, MP3, Ogg, or
    M4A/MP4 content, and atomically promotes verified bytes to `objects/sha256/<prefix>/<hash>`.
 5. PostgreSQL attaches the original and queues typed jobs in the same transaction.
-6. The worker claims supported jobs with `FOR UPDATE SKIP LOCKED`. It completes upload-evidence and
-   sidecar-contract validation, and Milestone 8 adds real `render_edit_recipe` processing. That
-   handler streams the private source to a bounded temporary directory, verifies its checksum,
-   invokes FFmpeg/ffprobe, stores a content-addressed result, and appends the attributed derivative
-   through a restricted database method. Other hosted derivative job types remain queued rather
-   than being reported as successful placeholders.
+6. The worker claims supported jobs with `FOR UPDATE SKIP LOCKED`. It validates audio,
+   extracts technical metadata, generates previews and waveform peaks and validates the
+   sidecar. Explicit render requests create attributed derivatives using FFmpeg and ffprobe.
+   The worker verifies the source and stores the output identifier in the same transaction as
+   the Item update. A retry can reuse a committed result after a lost acknowledgement.
 
 The worker image includes FFmpeg and ffprobe. Its `CESTA_OBJECT_ROOT` mount is the same writable
 object volume used by the API. Job scratch directories live under `TMPDIR=/var/lib/cesta/tmp` on
@@ -136,7 +136,11 @@ GET /api/v1/public/assets/{assetId}/content
 GET /api/v1/public/attachments/{attachmentId}/content
 ```
 
-The first seven routes derive data from the public projection. The attachment route serves only an
+The first seven routes derive data from the public projection. Migration 0012 also requires
+a current Item and template review. Earlier publications need individual review and
+republication. Withdrawal returns the server Item to a private draft. Cached responses must
+be revalidated, and copies already downloaded remain outside server control.
+The attachment route serves only an
 attachment whose own visibility is public, on a published, public Item that allows publication,
 and does not name the uploaded file. The Asset route admits only a ready
 `web_preview` or `excerpt` attached to a published/public Item. Original bytes remain available
@@ -167,9 +171,14 @@ Useful checks:
 docker compose config --quiet
 docker compose ps
 curl --fail http://localhost/api/v1/health
+curl --fail http://localhost/api/v1/ready
 curl --fail http://localhost/api/v1/openapi.json
 docker compose exec db psql -U cesta_owner -d cesta -c 'select version, applied_at from cesta.schema_migrations order by version;'
 ```
+
+Use `health` for liveness. Require `ready` for traffic. It checks the database, all migration
+hashes and object storage. Compose also requires recent worker progress. See the
+[operations guide](../operations/hosted-qualification.md) for failure drills and metrics.
 
 Use `docker compose logs api worker` for bounded service logs. Tokens, passwords, raw request
 bodies, exact geometry, and object keys should not be added to log statements.
@@ -177,7 +186,7 @@ bodies, exact geometry, and object keys should not be added to log statements.
 ## Backups and restore drills
 
 The backup service writes one checksummed bundle containing a PostgreSQL custom-format dump,
-compressed immutable-object snapshot, and manifest each day into `backup_data`, retaining 30 days
+compressed referenced objects, an object hash list and a manifest each day into `backup_data`, retaining 30 days
 by default. Caddy certificate state, PostgreSQL data, objects, backups, and Caddy configuration each
 have distinct named volumes.
 
@@ -192,20 +201,16 @@ named test Compose project:
    known sidecar, stream a permitted original, and confirm a public projection remains reduced;
 6. record the tested backup timestamps and application version.
 
-Database and object snapshots are created close together but are not a distributed transaction.
-Content-addressed immutable originals make reconciliation tractable; a production retention and
-restore policy should still require a tested matching pair.
-
-The complete commands, safety checks, and the 2026-08-10 disposable restore evidence are recorded
-in [`../operations/backup-restore.md`](../operations/backup-restore.md).
+An exported PostgreSQL snapshot supplies both the dump and the reference inventory.
+The archive must pass re-extraction and digest checks before publication. Follow the
+[recovery runbook](../operations/backup-restore.md) for offline staging, a matched generation
+switch and rollback. Do not change one half of the active pair in isolation.
 
 ## Current boundary
 
-The hosted API and deployment meet the Milestone 5 workflow, Milestone 6 batch/readiness
-contracts, Milestone 7 public read-only/export surface, and Milestone 8 recipe/render worker
-contract. The authenticated shared browser client
-has not yet been switched from its local repository adapter to hosted authentication/API calls.
-Continuous desktop/server sync, OIDC, S3 multipart signing, hosted FFmpeg derivative handlers,
-for job types other than recipe rendering, rate limiting, storage quotas, consent withdrawal,
-governed purge, recurring off-site restore drills, and production recovery governance remain
-explicit later work.
+The archive application uses local repositories even when served by Caddy. Shared Pool is
+an explicit metadata client of the authenticated API. Public catalog links use anonymous,
+reduced endpoints. Hosted administration, media upload and review workflows remain API-first.
+The client does not continuously replicate the workstation. OIDC, S3 multipart signing,
+general traffic and quota controls, governed purge and off-site recovery governance need
+separate work. Workshop join attempts already have a dedicated limit.

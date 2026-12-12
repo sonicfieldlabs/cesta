@@ -1,3 +1,4 @@
+import { FocusedAudio } from '../../playback/FocusedAudio.js'
 import {
   Activity,
   Bird,
@@ -15,7 +16,10 @@ import {
   Square,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { recorderMessage } from './recorderMessage.js'
+import { takeCapacity } from './wavEncoder.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Activity as CestaActivity, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import {
@@ -49,7 +53,7 @@ import {
 import { LEVEL_BLOCK_MS } from './captureWorkletSource.js'
 import {
   deleteStoredTake,
-  listRecoverableTakes,
+  scanStoredTakes,
   pruneEmptyStoredTakes,
   type StoredTake,
 } from './takeStore.js'
@@ -67,6 +71,7 @@ export interface FieldTakeSavePayload {
   activityId?: StableId
   notes: string
   coordinates?: { lat: number; lng: number; accuracyM?: number }
+  machineProcessingAllowed?: boolean
   birdnetAnalysis?: BirdnetAnalysisResult
 }
 
@@ -156,6 +161,7 @@ export function FieldRecorderView({
   } | null>(null)
   const [locating, setLocating] = useState(false)
   const [birdnetInstalled, setBirdnetInstalled] = useState(false)
+  const [machineAllowed, setMachineAllowed] = useState(false)
   const [birdnetRunning, setBirdnetRunning] = useState(false)
   const [birdnetResult, setBirdnetResult] = useState<BirdnetAnalysisResult | null>(null)
   const [saving, setSaving] = useState(false)
@@ -165,6 +171,15 @@ export function FieldRecorderView({
   const [recoverableTakes, setRecoverableTakes] = useState<StoredTake[]>([])
   const [recovering, setRecovering] = useState<string | null>(null)
 
+  const [occupied, setOccupied] = useState(false)
+  const [limit, setLimit] = useState<number>()
+  const [space, setSpace] = useState<StorageEstimate>()
+  const request = useRef(0)
+  const mounted = useRef(true)
+  const opening = useRef(false)
+  const committing = useRef(false)
+  const stopping = useRef(false)
+  const interrupt = useRef<(reason: 'limit' | 'disconnected') => void>(() => undefined)
   const sessionRef = useRef<FieldRecorderSession | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // The transport swaps its buttons with each phase; a keyboard user who pressed one keeps focus
@@ -180,26 +195,30 @@ export function FieldRecorderView({
     phaseRef.current = phase
   }, [phase])
 
+  useDraftGuard(false, undefined, saving)
   const busy = phase === 'recording' || phase === 'paused' || (phase === 'review' && take !== null)
   useEffect(() => {
     onBusyChange?.(busy)
     return () => onBusyChange?.(false)
   }, [busy, onBusyChange])
 
-  async function loadRecoverableTakes(): Promise<StoredTake[]> {
+  const refreshRecoverableTakes = useCallback(async () => {
     try {
       await pruneEmptyStoredTakes()
-      return await listRecoverableTakes()
+      const { available, active } = await scanStoredTakes()
+      if (!mounted.current || phaseRef.current !== 'idle') return
+      setOccupied(active > 0)
+      setRecoverableTakes(available.filter((t) => t.totalFrames > 0))
     } catch {
-      return []
+      setStorageNotice(translate(locale, 'recorderJournalError'))
     }
-  }
+  }, [locale])
 
-  async function refreshRecoverableTakes() {
-    setRecoverableTakes(await loadRecoverableTakes())
-  }
-
-  const previewUrl = useMemo(() => (take ? URL.createObjectURL(take.file) : undefined), [take])
+  const previewFile = take?.file
+  const previewUrl = useMemo(
+    () => (previewFile ? URL.createObjectURL(previewFile) : undefined),
+    [previewFile],
+  )
 
   useEffect(() => {
     if (!previewUrl) return
@@ -207,16 +226,44 @@ export function FieldRecorderView({
   }, [previewUrl])
 
   useEffect(() => {
+    if (phase !== 'idle') return
+    void Promise.resolve().then(refreshRecoverableTakes)
+    const timer = window.setInterval(() => void refreshRecoverableTakes(), 5000)
+    void navigator.storage
+      ?.estimate?.()
+      .then(setSpace)
+      .catch(() => undefined)
+    return () => window.clearInterval(timer)
+  }, [phase, refreshRecoverableTakes])
+
+  useEffect(() => {
+    const lease = take?.lease
+    return () => {
+      if (!committing.current) void lease?.release().catch(() => undefined)
+    }
+  }, [take?.lease])
+  useEffect(() => {
+    if (!take?.lease) return
+    void take.lease
+      .update({
+        markers: take.markers,
+        review: { title, notes, coordinates, projectId, activityId },
+      })
+      .catch(() => setStorageNotice(translate(locale, 'recorderJournalError')))
+  }, [take, title, notes, coordinates, projectId, activityId, locale])
+
+  useEffect(() => {
+    mounted.current = true
     void listAudioInputs()
       .then(setDevices)
       .catch(() => undefined)
     void getBirdnetInstallStatus()
       .then((status) => setBirdnetInstalled(status.installed))
       .catch(() => undefined)
-    void loadRecoverableTakes().then(setRecoverableTakes)
     return () => {
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
       if (timerRef.current !== null) window.clearInterval(timerRef.current)
+      mounted.current = false
       void sessionRef.current?.close()
     }
   }, [])
@@ -236,7 +283,7 @@ export function FieldRecorderView({
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!transportFocusRef.current) return
     const active = document.activeElement
     // Only focus lost with a removed button moves; focus still on an element stays where it is.
@@ -356,6 +403,8 @@ export function FieldRecorderView({
   async function armMicrophone(
     input: { deviceId?: string; channels?: 1 | 2; rawAudio?: boolean } = {},
   ) {
+    if (opening.current || recovering) return false
+    opening.current = true
     setError('')
     setNotice('')
     try {
@@ -367,6 +416,7 @@ export function FieldRecorderView({
             setMeter(reading)
           },
           onError: setError,
+          onInterrupt: (reason) => interrupt.current(reason),
           onStorageIssue: (issue) => setStorageNotice(describeStorageIssue(issue)),
         })
       sessionRef.current = session
@@ -375,18 +425,29 @@ export function FieldRecorderView({
         channels: input.channels ?? channels,
         rawAudio: input.rawAudio ?? rawAudio,
       })
+      if (!mounted.current) {
+        await session.close()
+        return false
+      }
       setMicLabel(info.micLabel)
       setSampleRate(info.sampleRate)
       setCalibration(getMicCalibration(info.micLabel))
-      setDevices(await listAudioInputs())
+      void listAudioInputs()
+        .then(setDevices)
+        .catch(() => undefined)
       if (format === 'wav' && !session.supportsLosslessCapture()) {
         setNotice(translate(locale, 'recorderWavUnavailable'))
       }
       setPhase('monitoring')
       phaseRef.current = 'monitoring'
       startVisualizerLoop()
+      return true
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : translate(locale, 'microphoneDenied'))
+      await closeMonitor()
+      setError(recorderMessage(locale, caught))
+      return false
+    } finally {
+      opening.current = false
     }
   }
 
@@ -402,17 +463,27 @@ export function FieldRecorderView({
 
   async function startRecording() {
     setError('')
-    if (phase === 'idle') {
-      await armMicrophone()
-    }
+    if (phase === 'idle' && !(await armMicrophone())) return
+    if (opening.current || phaseRef.current !== 'monitoring') return
+    opening.current = true
     const session = sessionRef.current
-    if (!session) return
+    if (!session) {
+      opening.current = false
+      return
+    }
     try {
+      clearReview()
       setMarkers([])
       setBirdnetResult(null)
+      setMachineAllowed(false)
       setStorageNotice('')
       setElapsedMs(0)
       const started = await session.startRecording({ channels, format })
+      if (!mounted.current) {
+        await session.close()
+        return
+      }
+      setLimit(started.seconds)
       if (started.channels < channels) setNotice(translate(locale, 'recorderMonoInput'))
       setPhase('recording')
       phaseRef.current = 'recording'
@@ -421,13 +492,14 @@ export function FieldRecorderView({
         setElapsedMs(session.getElapsedMs())
       }, 200)
     } catch (caught) {
+      await closeMonitor()
       setError(
         caught instanceof LosslessCaptureUnavailableError
           ? translate(locale, 'recorderWavUnavailable')
-          : caught instanceof Error
-            ? caught.message
-            : translate(locale, 'recorderFailed'),
+          : recorderMessage(locale, caught),
       )
+    } finally {
+      opening.current = false
     }
   }
 
@@ -445,34 +517,26 @@ export function FieldRecorderView({
     }
   }
 
-  async function stopRecording() {
-    const session = sessionRef.current
-    if (!session) return
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-    const captured = await session.stopRecording(markers, calibration?.offsetDb ?? null)
-    if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
-    await session.close()
-    if (!captured) {
-      setError(translate(locale, 'recorderNoAudio'))
-      setPhase('idle')
-      phaseRef.current = 'idle'
-      return
-    }
-    enterReview(captured)
-  }
-
   function enterReview(captured: FieldTake) {
     setTake(captured)
+    const review = captured.review
+    if (review) {
+      setCoordinates(review.coordinates)
+      setNotes(review.notes)
+      const project = projects.find((p) => p.id === review.projectId)
+      setProjectId(project?.id ?? ('' as StableId))
+      setActivityId(
+        activities.find((a) => a.id === review.activityId && a.projectId === project?.id)?.id ?? '',
+      )
+    }
     setTitle(
-      translate(locale, 'fieldRecordingAtTime', {
-        time: captured.startedAt.toLocaleTimeString(localeTag(locale), {
-          hour: '2-digit',
-          minute: '2-digit',
+      review?.title ??
+        translate(locale, 'fieldRecordingAtTime', {
+          time: captured.startedAt.toLocaleTimeString(localeTag(locale), {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
         }),
-      }),
     )
     if (captured.truncated) {
       setStorageNotice(translate(locale, 'theRecordingClosedWithoutTheAudio'))
@@ -481,20 +545,75 @@ export function FieldRecorderView({
     phaseRef.current = 'review'
   }
 
+  async function stopRecording() {
+    const session = sessionRef.current
+    if (!session || stopping.current) return
+    stopping.current = true
+    try {
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current)
+        timerRef.current = null
+      }
+      const captured = await session.stopRecording(markers, calibration?.offsetDb ?? null)
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
+      await session.close()
+      if (!captured) {
+        setError(translate(locale, 'recorderNoAudio'))
+        setPhase('idle')
+        phaseRef.current = 'idle'
+        return
+      }
+      if (!mounted.current) {
+        await captured.lease?.release()
+        return
+      }
+      enterReview(captured)
+    } catch (error) {
+      await closeMonitor()
+      setError(recorderMessage(locale, error))
+    } finally {
+      stopping.current = false
+    }
+  }
+  useLayoutEffect(() => {
+    interrupt.current = (reason) => {
+      setError(translate(locale, reason === 'limit' ? 'recorderLimit' : 'recorderDisconnect'))
+      if (phaseRef.current === 'recording' || phaseRef.current === 'paused') void stopRecording()
+      else void closeMonitor()
+    }
+  })
+  function clearReview() {
+    request.current++
+    setLocating(false)
+    setCoordinates(null)
+    setTitle('')
+    setNotes('')
+    setMarkerDraft('')
+    setMarkers([])
+    setProjectId(projects[0]?.id ?? ('' as StableId))
+    setActivityId('')
+    setBirdnetResult(null)
+    setMachineAllowed(false)
+    setStorageNotice('')
+    setLimit(undefined)
+  }
+
   async function recoverTake(stored: StoredTake) {
+    if (opening.current || recovering || phaseRef.current !== 'idle') return
     setRecovering(stored.id)
     setError('')
     try {
       const rebuilt = await recoverStoredTake(stored)
       if (!rebuilt) {
-        await deleteStoredTake(stored.id)
         await refreshRecoverableTakes()
         return
       }
       if (sessionRef.current) await closeMonitor()
-      setMarkers([])
-      setNotes('')
-      setCoordinates(null)
+      if (!mounted.current) {
+        await rebuilt.lease?.release()
+        return
+      }
+      clearReview()
       enterReview(rebuilt)
       setNotice(translate(locale, 'takeRecoveredFromItsLocalCopy'))
       setRecoverableTakes((current) => current.filter((entry) => entry.id !== stored.id))
@@ -505,9 +624,15 @@ export function FieldRecorderView({
     }
   }
 
-  async function discardStoredTake(takeId: string) {
+  function confirmDiscard(duration: number) {
+    return window.confirm(
+      translate(locale, 'recorderUnsavedDiscard', { time: formatClock(duration) }),
+    )
+  }
+  async function discardStoredTake(stored: StoredTake) {
+    if (!confirmDiscard((1000 * stored.totalFrames) / stored.sampleRate)) return
     try {
-      await deleteStoredTake(takeId)
+      await deleteStoredTake(stored)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     }
@@ -515,13 +640,21 @@ export function FieldRecorderView({
   }
 
   async function discardTake() {
-    const current = take
+    if (!take || saving || !confirmDiscard(take.durationMs)) return
+    try {
+      await take.lease?.remove()
+    } catch {
+      setError(translate(locale, 'recorderJournalError'))
+      return
+    }
+    clearReview()
     setTake(null)
     setBirdnetResult(null)
+    setMachineAllowed(false)
     setStorageNotice('')
     setPhase('idle')
     phaseRef.current = 'idle'
-    if (current?.takeId) await discardStoredTake(current.takeId)
+    await refreshRecoverableTakes()
   }
 
   function dropMarker() {
@@ -590,10 +723,12 @@ export function FieldRecorderView({
       setError(translate(locale, 'geolocationUnavailable'))
       return
     }
+    const token = ++request.current
     setLocating(true)
     setError('')
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        if (!mounted.current || token !== request.current) return
         setCoordinates({
           lat: position.coords.latitude,
           lng: position.coords.longitude,
@@ -602,6 +737,7 @@ export function FieldRecorderView({
         setLocating(false)
       },
       () => {
+        if (!mounted.current || token !== request.current) return
         setError(translate(locale, 'geolocationDenied'))
         setLocating(false)
       },
@@ -610,7 +746,8 @@ export function FieldRecorderView({
   }
 
   async function runBirdnetOnTake() {
-    if (!take) return
+    if (!take || !machineAllowed || !birdnetAnalysisAvailable()) return
+    const generation = request.current
     setBirdnetRunning(true)
     setError('')
     try {
@@ -620,6 +757,7 @@ export function FieldRecorderView({
       }
       const decoded = await decodeAudioUrlToPcm(previewUrl)
       const analysis = await runBirdnetAnalysis({
+        machineProcessingAllowed: machineAllowed,
         pcmSamples: decoded.samples,
         sampleRate: decoded.sampleRate,
         channels: decoded.channels,
@@ -629,7 +767,7 @@ export function FieldRecorderView({
         recordedAt: take.startedAt,
         locale,
       })
-      setBirdnetResult(analysis)
+      if (generation === request.current) setBirdnetResult(analysis)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -638,10 +776,11 @@ export function FieldRecorderView({
   }
 
   async function saveTakeToLibrary() {
-    if (!take || !projectId || !title.trim()) return
+    if (!take || !projectId || !title.trim() || saving || birdnetRunning) return
     setSaving(true)
     setError('')
     try {
+      committing.current = true
       await onSaveTake({
         take,
         title: title.trim(),
@@ -649,13 +788,16 @@ export function FieldRecorderView({
         activityId: (activityId || undefined) as StableId | undefined,
         notes: notes.trim(),
         coordinates: coordinates ?? undefined,
-        birdnetAnalysis: birdnetResult ?? undefined,
+        machineProcessingAllowed: machineAllowed,
+        birdnetAnalysis: machineAllowed ? (birdnetResult ?? undefined) : undefined,
       })
-      if (take.takeId) await deleteStoredTake(take.takeId).catch(() => undefined)
+      await take.lease?.remove().catch(() => setError(translate(locale, 'recorderCleanupFailed')))
+      clearReview()
       setTake(null)
       setMarkers([])
       setNotes('')
       setBirdnetResult(null)
+      setMachineAllowed(false)
       setStorageNotice('')
       setPhase('idle')
       phaseRef.current = 'idle'
@@ -663,6 +805,8 @@ export function FieldRecorderView({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : translate(locale, 'unableToCreateItem'))
     } finally {
+      committing.current = false
+      if (!mounted.current) await take.lease?.release().catch(() => undefined)
       setSaving(false)
     }
   }
@@ -759,7 +903,8 @@ export function FieldRecorderView({
         </section>
       )}
 
-      {recoverableTakes.length > 0 && phase !== 'review' && (
+      {occupied && phase === 'idle' && <p role="status">{translate(locale, 'recorderOther')}</p>}
+      {recoverableTakes.length > 0 && phase === 'idle' && (
         <section className="recorder-panel recorder-recovery" aria-labelledby="recorder-recovery">
           <header>
             <h3 id="recorder-recovery">{translate(locale, 'unsavedTakes')}</h3>
@@ -791,7 +936,7 @@ export function FieldRecorderView({
                     type="button"
                     className="button button--quiet"
                     disabled={recovering !== null}
-                    onClick={() => void discardStoredTake(stored.id)}
+                    onClick={() => void discardStoredTake(stored)}
                   >
                     {translate(locale, 'studyDiscard')}
                   </button>
@@ -873,6 +1018,19 @@ export function FieldRecorderView({
             </label>
           </div>
 
+          <p role={limit && limit * 1000 - elapsedMs < 30000 ? 'alert' : undefined}>
+            {translate(locale, 'recorderRemaining', {
+              time: formatClock(
+                Math.max(
+                  0,
+                  limit === undefined
+                    ? 1000 * takeCapacity(sampleRate, channels, space).seconds
+                    : 1000 * limit - elapsedMs,
+                ),
+              ),
+            })}
+          </p>
+          {format === 'webm' && <p>{translate(locale, 'recorderCompressedRisk')}</p>}
           <canvas
             ref={canvasRef}
             className="recorder-visualizer"
@@ -1048,13 +1206,16 @@ export function FieldRecorderView({
             <button
               type="button"
               className="button button--quiet"
+              disabled={saving || birdnetRunning}
               onClick={() => void discardTake()}
             >
               <RotateCcw aria-hidden="true" /> {translate(locale, 'discardRecording')}
             </button>
           </div>
 
-          {previewUrl && <audio controls src={previewUrl} className="recorder-review__audio" />}
+          {previewUrl && (
+            <FocusedAudio controls src={previewUrl} className="recorder-review__audio" />
+          )}
           {previewUrl && (
             <p className="recorder-review__download">
               <a className="button button--quiet" href={previewUrl} download={take.file.name}>
@@ -1217,22 +1378,36 @@ export function FieldRecorderView({
 
           <div className="recorder-review__actions">
             {birdnetAnalysisAvailable() && birdnetInstalled && (
-              <button
-                type="button"
-                className="button button--quiet"
-                disabled={birdnetRunning}
-                onClick={() => void runBirdnetOnTake()}
-              >
-                <Bird aria-hidden="true" />
-                {birdnetRunning
-                  ? translate(locale, 'analyzingWithBirdnet24')
-                  : translate(locale, 'analyzeBirdsBirdnet24')}
-              </button>
+              <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={machineAllowed}
+                    disabled={birdnetRunning || saving}
+                    onChange={(event) => {
+                      setMachineAllowed(event.target.checked)
+                      if (!event.target.checked) setBirdnetResult(null)
+                    }}
+                  />
+                  {translate(locale, 'birdnetOptIn')}
+                </label>
+                <button
+                  type="button"
+                  className="button button--quiet"
+                  disabled={birdnetRunning || !machineAllowed || saving}
+                  onClick={() => void runBirdnetOnTake()}
+                >
+                  <Bird aria-hidden="true" />
+                  {birdnetRunning
+                    ? translate(locale, 'analyzingWithBirdnet24')
+                    : translate(locale, 'analyzeBirdsBirdnet24')}
+                </button>
+              </>
             )}
             <button
               type="button"
               className="button button--primary"
-              disabled={saving || !title.trim() || !projectId}
+              disabled={saving || birdnetRunning || !title.trim() || !projectId}
               onClick={() => void saveTakeToLibrary()}
             >
               <Save aria-hidden="true" />

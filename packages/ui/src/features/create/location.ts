@@ -1,3 +1,4 @@
+import { buildLocationFromPicker } from '../map/mapPickerUtils.js'
 import { createStableId, type Locale, type Location } from '@cesta/domain'
 import { publicGridCellForPoint } from '@cesta/geospatial'
 import type { NewItemFormValue } from './CreateItemDialog.js'
@@ -12,6 +13,22 @@ export function captureLocations(
     value.mode === 'both'
       ? ['capture', 'listening']
       : [value.mode === 'recording' ? 'capture' : 'listening']
+  if (value.picker) {
+    const picker = value.picker
+    return roles.map((role) => ({
+      ...buildLocationFromPicker(
+        {
+          ...picker,
+          role,
+          label: value.place || picker.label || translate(locale, 'capturedLocation'),
+          privacy: value.visibility === 'private' ? 'hidden' : picker.privacy,
+        },
+        undefined,
+        now,
+      ),
+      createdAt: picker.capturedAt ?? now,
+    }))
+  }
   const geometry = value.coordinates
     ? {
         type: 'Point' as const,

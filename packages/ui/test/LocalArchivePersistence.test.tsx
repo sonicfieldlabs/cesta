@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 import {
   InMemoryItemRepository,
+  libraryAttachmentUri,
   type LocalArchiveState,
   type LocalArchiveStateRepository,
   type RevisionedLocalArchiveState,
@@ -45,7 +46,7 @@ class MemoryArchive implements LocalArchiveStateRepository {
   }
 }
 
-it('requires a native Library before any editing can begin', async () => {
+it('requires a native Library before editing and saves Note files inside that Library', async () => {
   const storage = memoryStorage()
   Object.defineProperty(window, 'localStorage', { configurable: true, value: storage })
   const archive = new MemoryArchive()
@@ -61,7 +62,16 @@ it('requires a native Library before any editing can begin', async () => {
     itemCount: 0,
     pendingJobCount: 0,
   }
+  const digest = 'a'.repeat(64)
+  const storageUri = 'objects/sha256/aa/aa/' + digest + '.txt'
   const controller: LocalLibraryController = {
+    saveAttachment: async (blob, name) => ({
+      storageUri,
+      originalFilename: name,
+      sha256: digest,
+      fileSizeBytes: blob.size,
+    }),
+    resolveAttachmentUrl: libraryAttachmentUri,
     mode: 'native',
     getStatus: async () => (archive.scope ? status : null),
     chooseLibraryFolder: async () => {
@@ -100,6 +110,26 @@ it('requires a native Library before any editing can begin', async () => {
   expect(await screen.findByRole('heading', { name: 'Library' })).toBeInTheDocument()
   await userEvent.setup().click(screen.getByRole('button', { name: 'Projects' }))
   expect(screen.queryByRole('heading', { name: 'Rivers and communities' })).not.toBeInTheDocument()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Notes' }))
+  await user.click(await screen.findByRole('button', { name: 'New note' }))
+  const file = new File(['sketch'], 'field.txt', { type: 'text/plain' })
+  await user.upload(
+    document.querySelector<HTMLInputElement>('.notes-page input[type=file][multiple]')!,
+    file,
+  )
+  await waitFor(() => expect(archive.document?.value.workstation).toContain(storageUri))
+  const { notes } = JSON.parse(archive.document!.value.workstation) as { notes: WorkstationNote[] }
+  const note = notes.find((entry) => entry.attachments?.length)!
+  expect(note.attachments![0]).toMatchObject({
+    itemId: note.id,
+    visibility: 'private',
+    storageUri,
+    sha256: digest,
+    originalFilename: file.name,
+    fileSizeBytes: file.size,
+  })
+  expect(libraryAttachmentUri(note, note.attachments![0]!)).toBe(storageUri)
 })
 
 function memoryStorage(): Storage {

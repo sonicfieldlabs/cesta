@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef } from 'react'
-import { type LocalArchiveState } from '@cesta/client'
+import { drainMediaCleanup, removedNoteMedia } from '../features/workstation/mediaCleanup.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type MediaRelease, type LocalArchiveState } from '@cesta/client'
 import { assertValidProjectTemplate, isStableId, type Item } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import {
@@ -16,6 +17,7 @@ import {
   pendingTabId,
   prunePendingArchives,
   recoverPendingArchive,
+  recoveryCopies,
   storePendingArchive,
 } from '../features/workstation/pendingArchive.js'
 import {
@@ -66,6 +68,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     reportError,
     setOpenItemId,
   } = context
+  const [saveAttempt, setSaveAttempt] = useState(0)
+  const [archiveScope, setArchiveScope] = useState<string | null>(null)
   const workstationStateRef = useRef<WorkstationState | undefined>(undefined)
   const localStateRevisionRef = useRef(0)
   const localStateScopeRef = useRef<string | null>(null)
@@ -74,22 +78,33 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
   const localStatePersistedRef = useRef('')
   const localStateWriteRef = useRef<Promise<void>>(Promise.resolve())
   const localStateValueRef = useRef<LocalArchiveState | undefined>(undefined)
+  const releasesRef = useRef(new Map<string, MediaRelease>())
   const pendingTabIdRef = useRef<string | undefined>(undefined)
   pendingTabIdRef.current ??= typeof window === 'undefined' ? '' : pendingTabId()
+  function retryArchiveSave() {
+    localStateQueuedRef.current = localStatePersistedRef.current
+    setSaveAttempt((value) => value + 1)
+  }
   const stageLocalArchive = useCallback(
     (update: Partial<LocalArchiveState>) => {
       if (!localStateRepository || !localStateReadyRef.current || !localStateValueRef.current)
         return
       const next = { ...localStateValueRef.current, ...update }
+      if (localStateRepository.cleanupQueue && update.workstation) {
+        for (const entry of removedNoteMedia(localStateValueRef.current, next))
+          releasesRef.current.set(entry.id, entry)
+      }
       localStateValueRef.current = next
-      storePendingArchive(
+      const staged = storePendingArchive(
         localStateScopeRef.current,
         pendingTabIdRef.current!,
         localStateRevisionRef.current,
         next,
+        [...releasesRef.current.values()],
       )
+      setWorkstationStorageStatus(staged ? 'pending' : 'unavailable')
     },
-    [localStateRepository],
+    [localStateRepository, setWorkstationStorageStatus],
   )
   const stageWorkstation = useCallback(
     (next: WorkstationState) => {
@@ -179,10 +194,21 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
           }
         }
         const durableValue = nextValue
+        releasesRef.current.clear()
         if (scope && document) {
           const pending = recoverPendingArchive(scope, pendingTabIdRef.current!, revision)
-          if (pending) nextValue = pending
+          if (pending) {
+            nextValue = pending
+            const copy = recoveryCopies(scope).find(
+              (c) =>
+                c.pending?.writer === pendingTabIdRef.current && c.pending?.revision === revision,
+            )
+            for (const entry of copy?.pending?.releases ?? [])
+              releasesRef.current.set(entry.id, entry)
+          }
           prunePendingArchives(scope, pendingTabIdRef.current!, revision)
+          if (localStateRepository.cleanupQueue)
+            void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
         }
         const workstation = nextValue
           ? parseWorkstationState(nextValue.workstation, report)
@@ -223,6 +249,7 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
         }
         localStateReadyRef.current = false
         localStateScopeRef.current = scope
+        setArchiveScope(scope)
         localStateRevisionRef.current = revision
         localStateQueuedRef.current = durableValue ? JSON.stringify(durableValue) : ''
         localStatePersistedRef.current = localStateQueuedRef.current
@@ -237,7 +264,9 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
         setWorkstationState(
           workstation ?? createEphemeralWorkstationState(nextItems, sources.users, workspace),
         )
-        setWorkstationStorageStatus(scope ? 'ready' : 'unavailable')
+        setWorkstationStorageStatus(
+          scope ? (nextValue === durableValue ? 'ready' : 'pending') : 'unavailable',
+        )
         setNeedsLibrary(localLibrary?.mode === 'native' && !scope)
         setLocalStateConflict(false)
         localStateReadyRef.current = Boolean(scope)
@@ -259,7 +288,6 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     [
       workstationSourcesRef,
       localStateRepository,
-      repository.recoveryNotice,
       notify,
       workspace,
       setProjects,
@@ -275,6 +303,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
       setLocalStateConflict,
       users,
       identityStorage,
+      repository,
+      reportError,
       setLocalContributor,
       setLocale,
     ],
@@ -344,15 +374,29 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
         pendingTabIdRef.current!,
         localStateRevisionRef.current,
         value,
+        [...releasesRef.current.values()],
       )
       return
     }
-    if (serialized === localStateQueuedRef.current) return
+    if (serialized === localStateQueuedRef.current && !releasesRef.current.size) {
+      if (serialized === localStatePersistedRef.current) {
+        clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
+        setWorkstationStorageStatus('ready')
+      }
+      return
+    }
     localStateQueuedRef.current = serialized
     const scope = localStateScopeRef.current
     // The recoverable copy is written at once; the durable save waits for the
     // burst of edits to settle so one write replaces many.
-    storePendingArchive(scope, pendingTabIdRef.current!, localStateRevisionRef.current, value)
+    const staged = storePendingArchive(
+      scope,
+      pendingTabIdRef.current!,
+      localStateRevisionRef.current,
+      value,
+      [...releasesRef.current.values()],
+    )
+    setWorkstationStorageStatus(staged ? 'pending' : 'unavailable')
     let fired = false
     const timer = window.setTimeout(() => {
       fired = true
@@ -363,7 +407,26 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
         .then(async () => {
           if (localStateQueuedRef.current !== serialized) return
           if (scope !== (await localStateRepository.scopeId())) return
-          const saved = await localStateRepository.save(value, localStateRevisionRef.current, scope)
+          const releases =
+            localStateRepository.cleanupQueue && localStatePersistedRef.current
+              ? removedNoteMedia(
+                  JSON.parse(localStatePersistedRef.current) as LocalArchiveState,
+                  value,
+                )
+              : []
+          const pendingReleases = [...releasesRef.current.values()]
+          const saved = await localStateRepository.save(
+            value,
+            localStateRevisionRef.current,
+            scope,
+            [
+              ...new Map(
+                [...releases, ...pendingReleases].map((entry) => [entry.id, entry]),
+              ).values(),
+            ],
+          )
+          for (const entry of pendingReleases)
+            if (releasesRef.current.get(entry.id) === entry) releasesRef.current.delete(entry.id)
           localStateRevisionRef.current = saved.revision
           localStatePersistedRef.current = serialized
           if (localStateQueuedRef.current === serialized)
@@ -374,8 +437,13 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
               pendingTabIdRef.current!,
               saved.revision,
               localStateValueRef.current,
+              [...releasesRef.current.values()],
             )
-          setWorkstationStorageStatus('ready')
+          setWorkstationStorageStatus(
+            localStateQueuedRef.current === serialized ? 'ready' : 'pending',
+          )
+          if (scope && (releases.length || pendingReleases.length))
+            void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
         })
         .catch((caught: unknown) => {
           setWorkstationStorageStatus('unavailable')
@@ -393,6 +461,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     }
   }, [
     activities,
+    saveAttempt,
+    repository,
     localContributor,
     localStateConflict,
     localStateRepository,
@@ -416,7 +486,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
       localStateQueuedRef.current = JSON.stringify(document.value)
       localStatePersistedRef.current = localStateQueuedRef.current
       localStateValueRef.current = document.value
-      clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
+      releasesRef.current.clear()
+      prunePendingArchives(localStateScopeRef.current!, pendingTabIdRef.current!, document.revision)
       setProjects(document.value.projects)
       setActivities(document.value.activities)
       setProjectTemplates(document.value.projectTemplates)
@@ -514,12 +585,16 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
   useEffect(() => {
     const flush = () => {
       if (localStateRepository && localStateValueRef.current) {
-        if (JSON.stringify(localStateValueRef.current) !== localStatePersistedRef.current)
+        if (
+          JSON.stringify(localStateValueRef.current) !== localStatePersistedRef.current ||
+          releasesRef.current.size
+        )
           storePendingArchive(
             localStateScopeRef.current,
             pendingTabIdRef.current!,
             localStateRevisionRef.current,
             localStateValueRef.current,
+            [...releasesRef.current.values()],
           )
         else clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
       }
@@ -547,6 +622,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     loadLocalArchive,
     persistFailureNoticeRef,
     loadSavedArchiveAfterConflict,
+    retryArchiveSave,
+    archiveScope,
   }
 }
 

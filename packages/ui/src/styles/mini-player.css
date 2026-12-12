@@ -55,6 +55,9 @@
 }
 
 .mini-player__queue-badge {
+  min-width: 4.5rem;
+  max-width: 10rem;
+  background: inherit;
   font-size: 0.72rem;
   color: var(--muted);
   border: 1px solid var(--line);

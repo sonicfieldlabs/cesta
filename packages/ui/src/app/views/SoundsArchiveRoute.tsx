@@ -9,7 +9,7 @@ export function SoundsArchiveRoute() {
     projects,
     activities,
     locale,
-    setOpenItemId,
+    openFromView,
     playItemInMiniPlayer,
   } = useArchive()
   return (
@@ -20,7 +20,7 @@ export function SoundsArchiveRoute() {
       locale={locale}
       mediaBaseUrl={demoMediaBaseUrl}
       resolveMediaSources={mediaResolver}
-      onOpenItem={setOpenItemId}
+      onOpenItem={openFromView}
       onPlayInMiniPlayer={playItemInMiniPlayer}
     />
   )

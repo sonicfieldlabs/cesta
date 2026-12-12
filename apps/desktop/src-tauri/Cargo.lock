@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "cesta-desktop"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cesta-desktop-native",
  "serde",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "cesta-desktop-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "mime_guess",

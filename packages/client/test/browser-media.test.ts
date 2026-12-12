@@ -83,7 +83,9 @@ describe('browser media identity', () => {
 
     const onNotify = vi.fn()
     const unsubscribe = subscribeBrowserAudio(onNotify)
-    const hydrated = await hydrateBrowserAudioRegistry(dbName)
+    const pending = hydrateBrowserAudioRegistry(dbName)
+    expect(hydrateBrowserAudioRegistry(dbName)).toBe(pending)
+    const hydrated = await pending
 
     expect(hydrated).toBe(1)
     expect(onNotify).toHaveBeenCalledOnce()
@@ -101,6 +103,17 @@ describe('browser media identity', () => {
     expect(await readBrowserMediaBlob(asset.id, dbName)).toBeNull()
   })
 
+  it('cancels an obsolete hydration when changing stores', async () => {
+    const first = 'cesta.first.' + crypto.randomUUID()
+    const second = 'cesta.second.' + crypto.randomUUID()
+    await persistBrowserAudio('first', 'asset', new Blob(['test']), first)
+    const stale = hydrateBrowserAudioRegistry(first)
+    const active = hydrateBrowserAudioRegistry(second)
+    expect(await stale).toBe(0)
+    expect(await active).toBe(0)
+    expect(await hydrateBrowserAudioRegistry(first)).toBe(1)
+    await clearPersistedBrowserAudio(first)
+  })
   it('rejects a registration the browser could not store and reports background failures', async () => {
     vi.stubGlobal('URL', { createObjectURL: () => 'blob:volatile', revokeObjectURL: vi.fn() })
     const item = cloneSeedItems()[0]!

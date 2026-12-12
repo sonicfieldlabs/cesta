@@ -12,7 +12,12 @@ import {
 } from 'lucide-react'
 import type { Locale, StableId } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
-import { nextPlaybackRate, playbackStore, usePlaybackState } from './playbackStore.js'
+import {
+  PLAYBACK_BLOCKED_BY_RECORDER,
+  nextPlaybackRate,
+  playbackStore,
+  usePlaybackState,
+} from './playbackStore.js'
 
 export interface MiniPlayerProps {
   locale: Locale
@@ -58,10 +63,14 @@ export function MiniPlayer({ locale, onOpenItem, onShowOnMap }: MiniPlayerProps)
         <button
           type="button"
           className="button button--primary mini-player__play"
-          aria-label={translate(locale, state.isPlaying ? 'pause' : 'play')}
+          aria-label={translate(locale, state.isPlaying || state.isLoading ? 'pause' : 'play')}
           onClick={() => playbackStore.togglePlayPause()}
         >
-          {state.isPlaying ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+          {state.isPlaying || state.isLoading ? (
+            <Pause aria-hidden="true" />
+          ) : (
+            <Play aria-hidden="true" />
+          )}
         </button>
         <button
           type="button"
@@ -77,11 +86,39 @@ export function MiniPlayer({ locale, onOpenItem, onShowOnMap }: MiniPlayerProps)
       <div className="mini-player__track">
         <div className="mini-player__meta">
           <strong title={track.title}>{track.title}</strong>
-          {track.subtitle && <small>{track.subtitle}</small>}
+          {state.error ? (
+            <small role="alert">
+              {translate(
+                locale,
+                state.error === PLAYBACK_BLOCKED_BY_RECORDER ? 'queueBlocked' : 'mediaUnavailable',
+              )}
+            </small>
+          ) : state.isLoading ? (
+            <small role="status">{translate(locale, 'queuePending')}</small>
+          ) : (
+            track.subtitle && <small>{track.subtitle}</small>
+          )}
           {state.queue.length > 1 && (
-            <span className="mini-player__queue-badge">
-              {state.queueIndex + 1}/{state.queue.length} {translate(locale, 'queueCount')}
-            </span>
+            <select
+              className="mini-player__queue-badge"
+              aria-label={translate(locale, 'queueJump')}
+              value={state.queueIndex}
+              onChange={(event) => {
+                const entry = state.queue[Number(event.target.value)]
+                if (entry) playbackStore.playTrack(entry, [...state.queue])
+              }}
+            >
+              {state.queue.map((entry, i) => (
+                <option key={entry.itemId + entry.assetId} value={i}>
+                  {i + 1}/{state.queue.length} {translate(locale, 'queueCount')} · {entry.title}
+                  {state.availability.get(entry) === 'pending'
+                    ? ' · ' + translate(locale, 'queuePending')
+                    : state.availability.get(entry) === 'missing'
+                      ? ' · ' + translate(locale, 'mediaUnavailable')
+                      : ''}
+                </option>
+              ))}
+            </select>
           )}
         </div>
         <div className="mini-player__scrub">

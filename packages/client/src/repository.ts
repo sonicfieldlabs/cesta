@@ -34,6 +34,7 @@ export interface QuarantinedRecord {
 }
 
 export interface ItemRepository {
+  starterItems?(): Item[]
   list(): Promise<Item[]>
   get(id: StableId): Promise<Item | null>
   search(query: ItemSearchQuery): Promise<ItemSearchResult>
@@ -388,7 +389,8 @@ export class IndexedDbItemRepository implements ItemRepository {
     const quarantined: QuarantinedRecord[] = []
     for (const value of raw) {
       try {
-        valid.push(clone(assertValidItem(value as Item)))
+        // getAll already returns a fresh structured clone for this transaction.
+        valid.push(assertValidItem(value as Item))
       } catch (caught) {
         const id =
           value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string'
@@ -497,6 +499,9 @@ export class IndexedDbItemRepository implements ItemRepository {
     })
   }
 
+  starterItems(): Item[] {
+    return clone(this.seedItems)
+  }
   async reset(): Promise<Item[]> {
     await this.write(async (store) => {
       store.clear()

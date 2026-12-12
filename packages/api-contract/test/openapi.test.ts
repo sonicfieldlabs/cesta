@@ -1,3 +1,4 @@
+import appPackage from '../package.json' with { type: 'json' }
 import { describe, expect, it } from 'vitest'
 import { openApiDocument } from '../src/index.js'
 
@@ -28,6 +29,10 @@ function resolveReference(reference: string): unknown {
 }
 
 describe('OpenAPI contract', () => {
+  it('advertises the package version separately from the archive schema', () => {
+    expect(openApiDocument.info.version).toBe(appPackage.version)
+  })
+
   it('serializes with resolvable local references and unique operation IDs', () => {
     expect(() => JSON.stringify(openApiDocument)).not.toThrow()
     for (const reference of new Set(localReferences(openApiDocument))) {

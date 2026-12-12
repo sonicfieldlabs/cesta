@@ -38,7 +38,9 @@ describe('Settings maintenance controls', () => {
 
     await user.click(screen.getByRole('button', { name: 'Reset local workspace' }))
     expect(onReset).not.toHaveBeenCalled()
-    expect(screen.getByRole('group', { name: 'Confirm reset' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Confirm reset' })).toHaveTextContent(
+      /Delete local recordings, attachments and edits/,
+    )
 
     await user.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))

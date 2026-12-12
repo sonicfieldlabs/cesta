@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Locale, type StableId } from '@cesta/domain'
 import type { NavigationSection } from '../types.js'
 import { appNavigationUrl, readAppNavigation, type AppNavigation } from '../navigation.js'
+import type { DraftGuard } from '../components/draftGuard.js'
 import { unsavedWorkMessage } from './archiveHelpers.js'
 
 /** The section and open Item, kept in the URL; leaving unsaved editor or recorder work asks first. */
@@ -18,6 +19,8 @@ export function useAppNavigation(locale: Locale) {
   // True while the recorder holds a recording in progress or an unsaved take.
   const [recorderBusy, setRecorderBusy] = useState(false)
   const [openItemId, setOpenItemId] = useState<StableId | undefined>(initialNavigation.itemId)
+  const guards = useMemo(() => new Set<DraftGuard>(), [])
+  const [mapIntent, setMapIntent] = useState<{ itemId: StableId; token: number }>()
   const navigationInitializedRef = useRef(false)
 
   useEffect(() => {
@@ -36,45 +39,74 @@ export function useAppNavigation(locale: Locale) {
     navigationInitializedRef.current = true
   }, [section, openItemId])
 
-  useEffect(() => {
-    const restoreNavigation = () => {
-      const next = readAppNavigation(new URL(window.location.href))
-      const leavingEditor = Boolean(openItemId && editorDirty && next.itemId !== openItemId)
-      const leavingRecorder = recorderBusy && (next.section !== 'recorder' || Boolean(next.itemId))
-      if (
-        (leavingEditor || leavingRecorder) &&
-        !window.confirm(unsavedWorkMessage(leavingRecorder ? 'recorder' : 'editor', locale))
-      ) {
-        const current = new URL(window.location.href)
-        const restored = appNavigationUrl(current, { section, itemId: openItemId })
-        window.history.pushState(window.history.state, '', restored)
-        return
-      }
-      if (next.itemId !== openItemId) setEditorDirty(false)
-      setSection(next.section)
-      setOpenItemId(next.itemId)
-    }
-    window.addEventListener('popstate', restoreNavigation)
-    return () => window.removeEventListener('popstate', restoreNavigation)
-  }, [editorDirty, locale, openItemId, recorderBusy, section])
+  const confirmLeavingWork = useMemo(
+    () =>
+      (target: { section: NavigationSection; itemId?: StableId }, force = false) => {
+        const leavingRecorder =
+          recorderBusy && (force || target.section !== 'recorder' || !!target.itemId)
+        const entries = [...guards]
+        if (entries.some((entry) => entry.blocked)) return false
+        const changes =
+          entries.some((entry) => entry.dirty) ||
+          (editorDirty && (force || target.itemId !== openItemId))
+        if (
+          (changes || leavingRecorder) &&
+          !window.confirm(unsavedWorkMessage(leavingRecorder ? 'recorder' : 'editor', locale))
+        )
+          return false
+        for (const entry of entries) entry.dismiss?.()
+        return true
+      },
+    [editorDirty, guards, locale, openItemId, recorderBusy],
+  )
 
   useEffect(() => {
-    if (!(openItemId && editorDirty) && !recorderBusy) return
-    const confirmLeave = (event: BeforeUnloadEvent) => {
+    function restoreNavigation() {
+      const url = new URL(window.location.href)
+      const target = readAppNavigation(url)
+      if (!confirmLeavingWork(target)) {
+        window.history.pushState(
+          window.history.state,
+          '',
+          appNavigationUrl(url, { section, itemId: openItemId }),
+        )
+        return
+      }
+      if (target.itemId !== openItemId) setEditorDirty(false)
+      setMapIntent(undefined)
+      setSection(target.section)
+      setOpenItemId(target.itemId)
+    }
+    function confirmLeave(event: BeforeUnloadEvent) {
+      if (
+        !editorDirty &&
+        !recorderBusy &&
+        ![...guards].some((entry) => entry.dirty || entry.blocked)
+      )
+        return
       event.preventDefault()
       event.returnValue = true
     }
+    window.addEventListener('popstate', restoreNavigation)
     window.addEventListener('beforeunload', confirmLeave)
-    return () => window.removeEventListener('beforeunload', confirmLeave)
-  }, [editorDirty, openItemId, recorderBusy])
+    return () => {
+      window.removeEventListener('popstate', restoreNavigation)
+      window.removeEventListener('beforeunload', confirmLeave)
+    }
+  }, [confirmLeavingWork, editorDirty, guards, openItemId, recorderBusy, section])
 
-  function confirmLeavingWork(target: { section: NavigationSection; itemId?: StableId }): boolean {
-    if (recorderBusy && (target.section !== 'recorder' || target.itemId)) {
-      return window.confirm(unsavedWorkMessage('recorder', locale))
-    }
-    if (openItemId && editorDirty && target.itemId !== openItemId) {
-      return window.confirm(unsavedWorkMessage('editor', locale))
-    }
+  function openFromView(itemId: StableId) {
+    if (itemId === openItemId || !confirmLeavingWork({ section, itemId })) return false
+    setEditorDirty(false)
+    setOpenItemId(itemId)
+    return true
+  }
+  function showOnMap(itemId: StableId) {
+    if (!confirmLeavingWork({ section: 'map' })) return false
+    setEditorDirty(false)
+    setMapIntent({ itemId, token: Date.now() })
+    setOpenItemId(undefined)
+    setSection('map')
     return true
   }
 
@@ -82,6 +114,7 @@ export function useAppNavigation(locale: Locale) {
     if (!confirmLeavingWork({ section: nextSection })) return
     setEditorDirty(false)
     setOpenItemId(undefined)
+    setMapIntent(undefined)
     setSection(nextSection)
     // Move reading order into the new section instead of leaving focus on
     // the navigation button.
@@ -99,6 +132,10 @@ export function useAppNavigation(locale: Locale) {
     setRecorderBusy,
     openItemId,
     setOpenItemId,
+    guards,
+    openFromView,
+    showOnMap,
+    mapIntent,
     initialNavigation,
     navigationInitializedRef,
     confirmLeavingWork,

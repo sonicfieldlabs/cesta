@@ -1,3 +1,5 @@
+import appPackage from '../package.json' with { type: 'json' }
+import { demoMediaSources } from '@cesta/testing'
 import { Channel, convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
@@ -231,6 +233,13 @@ export class TauriLocalLibraryController implements LocalLibraryController {
     return nativeUpload<ImportCandidate>(data, { kind: 'recording', filename })
   }
 
+  inventoryObjects(expectedLibraryId: string) {
+    return nativeInvoke<{ storageUri: string; sha256: string; sizeBytes: number }[]>(
+      'inventory_objects',
+      { expectedLibraryId },
+    )
+  }
+
   async saveAttachment(data: Blob, filename: string): Promise<SavedAttachmentResult> {
     return nativeUpload<SavedAttachmentResult>(data, { kind: 'attachment', filename })
   }
@@ -324,7 +333,7 @@ export class TauriLocalLibraryController implements LocalLibraryController {
     return response.ok ? response.blob() : null
   }
 
-  resolveAttachmentUrl(item: Item, attachment: MediaAttachment): string | undefined {
+  resolveAttachmentUrl(item: Pick<Item, 'id'>, attachment: MediaAttachment): string | undefined {
     if (attachment.itemId !== item.id) return undefined
     const browserUrl = resolveBrowserAttachmentUrl(attachment)
     if (browserUrl) return browserUrl
@@ -472,6 +481,7 @@ export class BrowserPreviewLocalLibraryController implements LocalLibraryControl
         ...(request.activityId ? { activityId: request.activityId } : {}),
         ownerUserId: request.ownerUserId,
         createdByUserId: request.createdByUserId,
+        createdByActorId: request.recordistActorId,
         title: request.title?.trim() || 'ANTIOQUIA 001 BWF',
         visibility: request.visibility,
         language: request.language,
@@ -572,7 +582,7 @@ export class BrowserPreviewLocalLibraryController implements LocalLibraryControl
         sha256: BWF_SHA256,
         fileSizeBytes: 0,
         toolName: 'browser-design-preview',
-        toolVersion: '0.1.0',
+        toolVersion: appPackage.version,
       })),
       job: { id: jobId, state: 'succeeded', stage: 'ready', progressPercent: 100 },
       warnings,
@@ -646,7 +656,7 @@ export class BrowserPreviewLocalLibraryController implements LocalLibraryControl
         sourceSha256: source.sha256,
       },
       extractorName: 'browser-design-preview',
-      extractorVersion: '0.1.0',
+      extractorVersion: appPackage.version,
       ingestStatus: 'ready',
       createdAt: new Date().toISOString(),
     }
@@ -660,7 +670,7 @@ export class BrowserPreviewLocalLibraryController implements LocalLibraryControl
       outputPath: derivative.storageUri,
       sourceSha256: source.sha256,
       outputSha256,
-      toolVersions: { renderer: 'browser-design-preview-0.1.0' },
+      toolVersions: { renderer: `browser-design-preview-${appPackage.version}` },
     }
   }
 
@@ -668,6 +678,7 @@ export class BrowserPreviewLocalLibraryController implements LocalLibraryControl
     if (asset.itemId !== item.id) return {}
     const session = resolveBrowserMediaSources(item, asset)
     if (session.audioUrl) return session
+    if (asset.storageUri.startsWith('fixture://')) return demoMediaSources(item, asset)
     const uris = derivativeUris(item)
     const soleOriginal =
       asset.role === 'original' &&

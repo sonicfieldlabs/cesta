@@ -21,6 +21,7 @@ import type {
   MetadataTemplateField,
   GeoJsonGeometry,
   Location,
+  Project,
   ProjectTemplate,
   ProvenanceEntry,
   RightsRecord,
@@ -450,7 +451,8 @@ export function collectItemReadinessIssues(
       )
     }
     if (
-      template.publicationRequiresConsent &&
+      (template.publicationRequiresConsent ||
+        ['withdrawn', 'restricted'].includes(item.rights.consentStatus)) &&
       !['granted', 'not_required'].includes(item.rights.consentStatus)
     ) {
       issues.push(
@@ -953,6 +955,64 @@ export function assertValidItem(item: Item): Item {
   return item
 }
 
+// An absent or unsupported audience must never broaden access on creation.
+export function captureDefaults(
+  project?: Project,
+  activity?: Activity,
+  template?: ProjectTemplate,
+) {
+  const selected = activity?.projectId === project?.id ? activity : undefined
+  const visibility =
+    project?.defaultVisibility === 'project' &&
+    (!selected || selected.defaultVisibility === 'project')
+      ? ('project' as const)
+      : ('private' as const)
+  const projectPolicy =
+    template && template.projectId === project?.id
+      ? template.defaultLocationPrivacy
+      : (project?.defaultLocationPrivacy ?? 'hidden')
+  const publicLocationPolicy =
+    visibility === 'private'
+      ? ('hidden' as const)
+      : narrowerLocationPolicy(projectPolicy, selected?.defaultRights?.publicLocationPolicy)
+  return { visibility, publicLocationPolicy }
+}
+
+function narrowerLocationPolicy(
+  current: RightsRecord['publicLocationPolicy'],
+  incoming?: RightsRecord['publicLocationPolicy'],
+) {
+  const order = ['exact', 'blurred', 'area_only', 'hidden']
+  return incoming && order.indexOf(incoming) > order.indexOf(current) ? incoming : current
+}
+
+/** A stored public flag alone is insufficient. Hosted reads additionally require a current review. */
+export function isPubliclyEligible(item: Item, template?: ProjectTemplate): boolean {
+  return Boolean(
+    !item.deletedAt &&
+    item.status === 'published' &&
+    item.visibility === 'public' &&
+    item.rights?.publicationAllowed &&
+    item.rights.sensitivity !== 'confidential' &&
+    (template
+      ? template.projectId === item.projectId &&
+        collectItemReadinessIssues(item, template, 'publication').length === 0
+      : ['granted', 'not_required'].includes(item.rights.consentStatus)),
+  )
+}
+
+/** Legacy captures sometimes copied the Listening body into the broader Item summary. */
+export function transferSummary(item: Item): string {
+  return item.listeningRecords.some(
+    (record) =>
+      record.body.trim() &&
+      item.summary.includes(record.body.trim()) &&
+      (record.visibility !== 'public' || !isListeningRecordHead(item, record.id)),
+  )
+    ? ''
+    : item.summary
+}
+
 export function createItemDraft(input: CreateItemInput, now = new Date()): Item {
   const timestamp = now.toISOString()
   return {
@@ -972,7 +1032,7 @@ export function createItemDraft(input: CreateItemInput, now = new Date()): Item 
     provenance: {
       '/title': {
         source: 'user',
-        actorId: input.createdByUserId,
+        actorId: input.createdByActorId ?? input.createdByUserId,
         updatedAt: timestamp,
       },
     },
@@ -1223,7 +1283,12 @@ export function applyActivityInheritance(
   }
 
   let visibility = item.visibility
-  if (canReplaceInherited(provenance, '/visibility')) {
+  if (
+    canReplaceInherited(provenance, '/visibility') &&
+    (activity.defaultVisibility === visibility ||
+      activity.defaultVisibility === 'private' ||
+      (activity.defaultVisibility === 'project' && ['public', 'link'].includes(visibility)))
+  ) {
     visibility = activity.defaultVisibility
     provenance['/visibility'] = inheritedProvenance(activity, updatedAt)
   }
@@ -1232,6 +1297,25 @@ export function applyActivityInheritance(
     if (value === undefined) continue
     const path = `/rights/${pointerSegment(key)}`
     if (!canReplaceInherited(provenance, path)) continue
+    // Defaults may restrict an Item. They cannot supply consent or grant new permissions.
+    if ((key === 'publicationAllowed' || key === 'machineProcessingAllowed') && value === true)
+      continue
+    if (
+      key === 'consentStatus' &&
+      (['granted', 'not_required'].includes(String(value)) ||
+        rights.consentStatus === 'withdrawn' ||
+        (rights.consentStatus === 'restricted' && value !== 'withdrawn'))
+    )
+      continue
+    if (key === 'sensitivity' && rights.sensitivity !== 'normal' && value !== 'confidential')
+      continue
+    if (
+      key === 'publicLocationPolicy' &&
+      narrowerLocationPolicy(rights.publicLocationPolicy, incomingRights.publicLocationPolicy) !==
+        value
+    )
+      continue
+    if (key === 'downloadPolicy' && rights.downloadPolicy) continue
     ;(rights as unknown as Record<string, unknown>)[key] = value
     provenance[path] = inheritedProvenance(activity, updatedAt)
   }

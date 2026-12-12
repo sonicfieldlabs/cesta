@@ -10,18 +10,8 @@ import type {
   WorkstationCue,
   WorkstationNote,
 } from '@cesta/domain'
+import { fadeGain } from '../item/browserRenderCore.js'
 import type { SoundCueRuntime } from '../workstation/store.js'
-
-/**
- * Steady-state source drift beyond this is corrected so parallel stems stay
- * aligned; entry into a cue window snaps exactly regardless.
- */
-export const SOURCE_DRIFT_TOLERANCE_SECONDS = 0.08
-
-export interface PlaybackOrigin {
-  origin: number
-  seekGeneration: number
-}
 
 export interface SoundCuePlaybackState {
   playheadMs: number
@@ -49,48 +39,6 @@ export function listeningReferenceEntries(items: Item[]) {
       item.listeningRecords.map((record) => [record.id, { item, record }] as const),
     ),
   )
-}
-
-/**
- * Frame origin such that playhead = frame timestamp − origin. The origin is
- * re-anchored whenever the playhead was moved outside the frame loop (a seek
- * bumps the generation) so seeking during playback takes effect; between
- * seeks the same anchor is kept so timing stays drift-free.
- */
-export function resolvePlaybackOrigin(
-  current: PlaybackOrigin | undefined,
-  now: number,
-  playheadMs: number,
-  seekGeneration: number,
-): PlaybackOrigin {
-  if (current && current.seekGeneration === seekGeneration) return current
-  return { origin: now - playheadMs, seekGeneration }
-}
-
-/**
- * An element entering its cue window (cue start, transport start, or seek)
- * must start exactly at the cue's source position; once inside, only drift
- * beyond the tolerance is corrected so element playback is not disturbed.
- */
-export function shouldSetSourceTime(
-  wasInsideWindow: boolean,
-  currentTimeSeconds: number,
-  targetSeconds: number,
-): boolean {
-  if (!wasInsideWindow) return true
-  return Math.abs(currentTimeSeconds - targetSeconds) > SOURCE_DRIFT_TOLERANCE_SECONDS
-}
-
-/**
- * Pausing an element with a pending play() rejects that promise with an
- * AbortError; the interruption is an expected transport race, not a failure
- * of the source.
- */
-export function isPlaybackInterruption(error: unknown): boolean {
-  // Matched by name because not every runtime exposes the rejection as a
-  // DOMException that inherits from Error.
-  if (typeof error !== 'object' || error === null) return false
-  return (error as { name?: unknown }).name === 'AbortError'
 }
 
 /** Cue windows are start-inclusive and end-exclusive. */
@@ -144,16 +92,16 @@ export function soundCueVolume(
   // the legacy migration copies normalizationGainDb with normalized:false.
   const normalizationGainDb = runtime.normalized ? (runtime.normalizationGainDb ?? 0) : 0
   const base = Math.pow(10, (trackGainDb + runtime.gainDb + normalizationGainDb) / 20)
-  const fadeIn = cue.fadeIn ? Math.min(1, localMs / cue.fadeIn.durationMs) : 1
+  const fadeIn = cue.fadeIn ? fadeGain(localMs / cue.fadeIn.durationMs, cue.fadeIn.curve) : 1
   const remaining = cue.durationMs - localMs
-  const fadeOut = cue.fadeOut ? Math.min(1, remaining / cue.fadeOut.durationMs) : 1
+  const fadeOut = cue.fadeOut ? fadeGain(remaining / cue.fadeOut.durationMs, cue.fadeOut.curve) : 1
   return Math.max(0, base * fadeIn * fadeOut)
 }
 
 /**
  * Collects the records a score export references. Scores may carry multiple
  * tracks per kind, so every track is walked and shared sources are deduped
- * by id; unresolvable references are omitted, matching the interface.
+ * by id. The export lists unresolved IDs separately in its source report.
  */
 export function collectScoreReferences(
   score: ListeningScore,

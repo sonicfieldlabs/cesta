@@ -1,6 +1,8 @@
-import type { LocalArchiveState } from '@cesta/client'
+import type { LocalArchiveState, MediaRelease } from '@cesta/client'
 
-interface PendingArchive {
+export interface PendingArchive {
+  writer?: string
+  releases?: MediaRelease[]
   format: 'cesta-local-archive-pending@1'
   revision: number
   value: LocalArchiveState
@@ -39,18 +41,24 @@ export function storePendingArchive(
   tabId: string,
   revision: number,
   value: LocalArchiveState,
-): void {
-  if (!scope) return
+  releases: MediaRelease[] = [],
+): boolean {
+  if (!scope) return false
   const pending: PendingArchive = {
     format: 'cesta-local-archive-pending@1',
     revision,
+    writer: tabId,
+    ...(releases.length ? { releases } : {}),
     value,
     updatedAt: Date.now(),
   }
   try {
-    storage()?.setItem(key(scope, tabId), JSON.stringify(pending))
+    const store = storage()
+    if (!store) return false
+    store.setItem(key(scope, tabId), JSON.stringify(pending))
+    return true
   } catch {
-    /* Durable save still reports its own failure. */
+    return false
   }
 }
 
@@ -81,14 +89,14 @@ export function recoverPendingArchive(
 }
 
 /**
- * Removes recovery entries other tabs left behind for this scope that can no
+ * Retires recovery entries left behind for this scope that can no
  * longer apply: their revision is older than the committed one, so the
  * compare-and-swap save would reject them. Entries this code cannot parse and
  * entries at the committed revision (possibly another live tab) are kept.
  */
 export function prunePendingArchives(
   scope: string,
-  currentTabId: string,
+  _currentTabId: string,
   committedRevision: number,
 ): number {
   const store = storage()
@@ -98,7 +106,7 @@ export function prunePendingArchives(
   try {
     for (let index = 0; index < store.length; index += 1) {
       const entryKey = store.key(index)
-      if (!entryKey?.startsWith(prefix) || entryKey === key(scope, currentTabId)) continue
+      if (!entryKey?.startsWith(prefix)) continue
       try {
         const pending = JSON.parse(
           store.getItem(entryKey) ?? 'null',
@@ -113,9 +121,63 @@ export function prunePendingArchives(
         /* Unreadable entries are left for a person to inspect. */
       }
     }
-    for (const entryKey of stale) store.removeItem(entryKey)
+    for (const entryKey of stale) {
+      const raw = store.getItem(entryKey)
+      if (!raw) continue
+      // Stale copies can contain the only copy of an edit. Retire them from
+      // automatic replay but keep them discoverable for explicit recovery.
+      store.setItem(entryKey.replace(PREFIX, CONFLICT_PREFIX) + '.' + crypto.randomUUID(), raw)
+      store.removeItem(entryKey)
+    }
   } catch {
     return 0
   }
   return stale.length
+}
+
+const CONFLICT_PREFIX = 'cesta.ui.local-archive.recovery.v1.'
+
+export interface RecoveryCopy {
+  key: string
+  writer: string
+  raw: string
+  pending?: PendingArchive
+}
+export function recoveryCopies(scope: string | null, strict = false): RecoveryCopy[] {
+  try {
+    return readRecoveryCopies(scope, strict)
+  } catch (error) {
+    if (strict) throw error
+    return []
+  }
+}
+function readRecoveryCopies(scope: string | null, strict: boolean): RecoveryCopy[] {
+  if (!scope) return []
+  const store = storage()
+  if (!store && strict) throw new Error('Recovery storage unavailable.')
+  if (!store) return []
+  const prefixes = [PREFIX, CONFLICT_PREFIX].map((p) => p + encodeURIComponent(scope) + '.')
+  const copies: RecoveryCopy[] = []
+  for (let index = 0; index < store.length; index++) {
+    const entryKey = store.key(index)
+    if (!entryKey) continue
+    const prefix = prefixes.find((p) => entryKey.startsWith(p))
+    if (!prefix) continue
+    const raw = store.getItem(entryKey)
+    if (!raw) continue
+    const entry: RecoveryCopy = { key: entryKey, writer: entryKey.slice(prefix.length), raw }
+    try {
+      const pending = JSON.parse(raw) as PendingArchive
+      if (
+        pending.format === 'cesta-local-archive-pending@1' &&
+        Number.isSafeInteger(pending.revision) &&
+        pending.value
+      )
+        entry.pending = pending
+    } catch {
+      /* Raw recovery export remains available. */
+    }
+    copies.push(entry)
+  }
+  return copies.sort((a, b) => (b.pending?.updatedAt ?? 0) - (a.pending?.updatedAt ?? 0))
 }

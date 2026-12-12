@@ -10,3 +10,16 @@ apps/desktop/src-tauri/gen
 docs/design/*.png
 tmp
 *.log
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.key
+**/*.p8
+**/*.mobileprovision
+**/*.dmg
+**/*.zip
+**/cesta-session.json
+operations
+audits
+plans
+output

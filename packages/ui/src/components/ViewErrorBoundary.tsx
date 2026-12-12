@@ -72,6 +72,16 @@ export class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, ViewErr
         <p className="view-error__message">
           <code>{`${error.name}: ${error.message}`}</code>
         </p>
+        {/dynamically imported|importing a module|loading chunk|module script/i.test(
+          error.message,
+        ) && (
+          <p>
+            {translate(this.props.locale, 'toolReload')}{' '}
+            <button className="button" type="button" onClick={() => window.location.reload()}>
+              {translate(this.props.locale, 'reloadCesta')}
+            </button>
+          </p>
+        )}
         <div className="view-error__actions">
           <button className="button button--primary" type="button" onClick={this.reset}>
             {translate(this.props.locale, 'reopenView')}

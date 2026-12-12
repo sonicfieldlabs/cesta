@@ -797,6 +797,41 @@ describe('Cesta Milestones 5–7 hosted workflow', () => {
     })
     expect(viewerExport.statusCode).toBe(403)
 
+    const withdrawal = {
+      method: 'POST' as const,
+      url: '/api/v1/pool/items/' + encodeURIComponent(item.id) + '/withdrawal',
+      payload: { projectId: project.id, expectedRevision: fullItem.revision },
+    }
+    expect((await server.inject({ ...withdrawal, headers: auth(viewerToken) })).statusCode).toBe(
+      403,
+    )
+    const receipt = await server.inject({ ...withdrawal, headers: auth(coordinatorToken) })
+    expect(receipt.statusCode).toBe(200)
+    expect(receipt.json().data).toMatchObject({ id: item.id, revision: fullItem.revision + 1 })
+    expect(
+      (await server.inject({ ...withdrawal, headers: auth(coordinatorToken) })).statusCode,
+    ).toBe(409)
+    const publicBase = '/api/v1/public/projects/' + encodeURIComponent(project.id)
+    for (const url of [
+      zipUrl,
+      publicBase,
+      publicBase + '/items',
+      publicBase + '/locations.geojson',
+      publicBase + '/items.csv',
+      '/api/v1/public/items/' + encodeURIComponent(item.id),
+      '/api/v1/public/attachments/' + encodeURIComponent(photo.id) + '/content',
+      ...fullItem.audioAssets.map(
+        (asset) => '/api/v1/public/assets/' + encodeURIComponent(asset.id) + '/content',
+      ),
+    ]) {
+      const denied = await server.inject({
+        method: 'GET',
+        url,
+        headers: { 'if-none-match': archiveTag, range: 'bytes=0-3' },
+      })
+      expect(denied.statusCode, url).toBe(404)
+    }
+
     const audits = await server.inject({
       method: 'GET',
       url: `/api/v1/projects/${encodeURIComponent(project.id)}/audit-events`,

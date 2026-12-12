@@ -2,14 +2,13 @@ import { StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import {
   BrowserLocalArchiveStateRepository,
-  hydrateBrowserAudioRegistry,
   IndexedDbItemRepository,
   resolveBrowserMediaSources,
 } from '@cesta/client'
 import {
   cloneSeedItems,
   seedActivities,
-  seedIds,
+  demoMediaSources,
   seedProjects,
   seedProjectTemplates,
   seedUsers,
@@ -19,29 +18,14 @@ import { CestaApp } from '@cesta/ui'
 import { version } from '../package.json'
 
 export function renderArchiveApp(root: Root) {
-  void hydrateBrowserAudioRegistry().catch(() => undefined)
   registerOfflineShell()
 
   const databaseName = 'cesta.web.archive.v1'
   const seedItems = cloneSeedItems()
-  const waterAsset = seedItems
-    .find((item) => item.id === seedIds.itemWater)
-    ?.audioAssets.find((asset) => asset.role === 'original')
   const resolveMediaSources: typeof resolveBrowserMediaSources = (item, asset) => {
     const session = resolveBrowserMediaSources(item, asset)
     if (session.audioUrl) return session
-    if (
-      item.id === seedIds.itemWater &&
-      asset.id === waterAsset?.id &&
-      asset.storageUri === waterAsset.storageUri
-    ) {
-      return {
-        audioUrl: '/demo/water-channel-demo.ogg',
-        waveformUrl: '/demo/water-channel-waveform.png',
-        spectrogramUrl: '/demo/water-channel-spectrogram.png',
-      }
-    }
-    return {}
+    return demoMediaSources(item, asset)
   }
 
   root.render(

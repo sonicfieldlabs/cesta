@@ -110,7 +110,8 @@ export function useWorkstationActions(
       workstationStateRef.current = next
       setWorkstationState(next)
       stageWorkstation(next)
-      const persisted = localStateRepository ? true : persistWorkstationState(next)
+      if (localStateRepository) return
+      const persisted = persistWorkstationState(next)
       setWorkstationStorageStatus(persisted ? 'ready' : 'unavailable')
       if (!persisted && getWorkstationStorage())
         reportError(
@@ -131,6 +132,23 @@ export function useWorkstationActions(
   function deleteWorkstationNote(id: StableId) {
     const current = workstationStateRef.current
     if (!current) return
+    const affected = current.scores
+      .flatMap((score) => score.tracks)
+      .reduce(
+        (count, track) =>
+          count + (track.kind === 'text' ? track.cues.filter((c) => c.noteId === id).length : 0),
+        0,
+      )
+    const titles = current.scores
+      .filter((s) => s.tracks.some((t) => t.kind === 'text' && t.cues.some((c) => c.noteId === id)))
+      .map((s) => s.title)
+    if (
+      affected &&
+      !window.confirm(
+        [translate(locale, 'noteCueRemoval', { count: affected }), ...titles].join('\n'),
+      )
+    )
+      return
     const remaining = current.notes.filter((note) => note.id !== id)
     const notes = remaining.length
       ? remaining

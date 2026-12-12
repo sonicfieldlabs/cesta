@@ -1,3 +1,4 @@
+import { FocusedAudio } from '../playback/FocusedAudio.js'
 import { Pause, Play, ShieldCheck, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Annotation, AudioAsset, Locale } from '@cesta/domain'
@@ -34,6 +35,9 @@ export function MediaSurface({
   const [duration, setDuration] = useState((asset.durationMs ?? 0) / 1000)
   const [volume, setVolume] = useState(0.72)
   const [speed, setSpeed] = useState(1)
+  const [attempt, retry] = useState(0)
+  const [missing, setMissing] = useState<string[]>([])
+  const imageFailed = (url: string) => setMissing((previous) => [...previous, url])
   const [playbackError, setPlaybackError] = useState(false)
 
   useEffect(() => {
@@ -43,6 +47,18 @@ export function MediaSurface({
     audio.playbackRate = speed
   }, [speed, volume])
 
+  useEffect(() => {
+    const audio = audioRef.current
+    if (!audio || !audioUrl) return
+    function failed() {
+      setPlaying(false)
+      setPlaybackError(true)
+    }
+    // Cached failures can arrive before the first passive effect.
+    audio.addEventListener('error', failed)
+    if (audio.error) failed()
+    return () => audio.removeEventListener('error', failed)
+  }, [audioUrl])
   useEffect(() => {
     if (!seekRequest || !audioUrl) return
     const audio = audioRef.current
@@ -108,11 +124,12 @@ export function MediaSurface({
 
   return (
     <div className={compact ? 'media-surface media-surface--compact' : 'media-surface'}>
-      <audio
+      <FocusedAudio
         ref={audioRef}
         {...(audioUrl ? { src: audioUrl } : {})}
         preload="metadata"
         onLoadedMetadata={(event) => {
+          setPlaybackError(false)
           const audio = event.currentTarget
           setDuration(Number.isFinite(audio.duration) ? audio.duration : duration)
           audio.currentTime = 0
@@ -167,8 +184,10 @@ export function MediaSurface({
         aria-valuenow={Math.round(currentTime * 1000)}
         aria-valuetext={`${formatDuration(currentTime * 1000)} / ${formatDuration(duration * 1000)}`}
       >
-        {waveformUrl ? (
+        {waveformUrl && !missing.includes(waveformUrl) ? (
           <img
+            key={attempt}
+            onError={() => imageFailed(waveformUrl)}
             src={waveformUrl}
             alt={`${translate(locale, 'waveformFor')} ${asset.originalFilename}`}
           />
@@ -212,9 +231,11 @@ export function MediaSurface({
         <span className="playhead" style={{ left: `${progress}%` }} />
       </button>
 
-      {!compact && spectrogramUrl && (
+      {!compact && spectrogramUrl && !missing.includes(spectrogramUrl) && (
         <div className="spectrogram-frame">
           <img
+            key={attempt}
+            onError={() => imageFailed(spectrogramUrl)}
             src={spectrogramUrl}
             alt={`${translate(locale, 'spectrogramFor')} ${asset.originalFilename}`}
           />
@@ -230,9 +251,34 @@ export function MediaSurface({
         <span className="time-readout">
           {formatDuration(currentTime * 1000)} <i>/</i> {formatDuration(duration * 1000)}
         </span>
+        {missing.some((url) => url === waveformUrl || url === spectrogramUrl) && (
+          <span role="status">
+            {translate(locale, 'visualsUnavailable')}{' '}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setMissing([])
+                retry((n) => n + 1)
+              }}
+            >
+              {translate(locale, 'retry')}
+            </button>
+          </span>
+        )}
         {playbackError && (
           <span className="media-playback-error" role="alert">
             {translate(locale, 'audioPlaybackFailed')}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                audioRef.current?.load()
+                void togglePlayback()
+              }}
+            >
+              {translate(locale, 'retryAudio')}
+            </button>
           </span>
         )}
         {!audioUrl && (

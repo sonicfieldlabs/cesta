@@ -1,4 +1,9 @@
-import { normalizeLicense, type GeoJsonGeometry, type Item } from '@cesta/domain'
+import {
+  isPubliclyEligible,
+  normalizeLicense,
+  type GeoJsonGeometry,
+  type Item,
+} from '@cesta/domain'
 import { publicLocationFor } from '@cesta/geospatial'
 import { csvCell } from './csv.js'
 
@@ -78,7 +83,8 @@ export function projectLocationsGeoJson(
   items: Item[],
   scope: LocationExportScope = 'exact',
 ): ItemLocationFeatureCollection {
-  const features = [...items]
+  const features = items
+    .filter((item) => scope === 'exact' || isPubliclyEligible(item))
     .sort((left, right) => left.id.localeCompare(right.id))
     .flatMap((item) =>
       item.locations.flatMap((location) => {

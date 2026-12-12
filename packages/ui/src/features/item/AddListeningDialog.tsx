@@ -1,4 +1,5 @@
 import { CalendarDays, Clock3, MapPin, Plus, Trash2, X } from 'lucide-react'
+import { useDraftDialog } from '../../components/draftGuard.js'
 import { useMemo, useState } from 'react'
 import {
   createStableId,
@@ -12,6 +13,9 @@ import {
   type StableId,
   type UserProfile,
   situatedLocalInputValue,
+  situatedFromLocal,
+  localDateTimeString,
+  resolveTimeZone,
 } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { formatTimecode, parseTimecode } from './timecode.js'
@@ -84,9 +88,13 @@ export function AddListeningDialog({
       ? (existingRecord.target.assetId ?? 'item')
       : (item.audioAssets[0]?.id ?? 'item'),
   )
+  const [title, setTitle] = useState(existingRecord?.title ?? '')
+  const [timeZone, setTimeZone] = useState(
+    () => existingRecord?.listenedAt?.timeZone ?? resolveTimeZone(),
+  )
   const [body, setBody] = useState(existingRecord?.body ?? '')
-  const [date, setDate] = useState(
-    () => listeningDateValue(existingRecord) || currentLocalDateTimeValue(),
+  const [date, setDate] = useState(() =>
+    existingRecord ? listeningDateValue(existingRecord) : currentLocalDateTimeValue(),
   )
   const existingLocation = item.locations.find(
     (location) => location.id === existingRecord?.locationId,
@@ -116,9 +124,33 @@ export function AddListeningDialog({
       createdAt: annotation.createdAt,
     })),
   )
+  const [initialAnnotations] = useState(annotations)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const dialogRef = useModalFocusTrap<HTMLElement>(true, onClose)
+  const close = useDraftDialog(
+    locale,
+    [
+      title,
+      timeZone,
+      authorId,
+      actorKind,
+      targetId,
+      body,
+      date,
+      place,
+      method,
+      context,
+      epistemicSummary,
+      model,
+      modelVersion,
+      runtime,
+      harness,
+      annotations,
+    ],
+    saving,
+    onClose,
+  )
+  const dialogRef = useModalFocusTrap<HTMLElement>(true, close)
 
   const targetAsset = useMemo(
     () => item.audioAssets.find((asset) => asset.id === targetId),
@@ -193,25 +225,33 @@ export function AddListeningDialog({
 
       const now = new Date().toISOString()
       const normalizedAnnotations = annotations.map((annotation, index) =>
-        normalizeAnnotation(annotation, index, recordId, item, now, locale),
+        existingRecord && initialAnnotations.includes(annotation)
+          ? existingRecord.annotations[initialAnnotations.indexOf(annotation)]!
+          : normalizeAnnotation(annotation, index, recordId, item, now, locale),
       )
       const locationSubmission = listeningLocation(item, existingLocation, place, now)
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-      // If the date field was not touched while editing, keep the original
-      // situated timestamp; recomputing UTC in the editor's current timezone
-      // would shift the event when editing from another place.
-      const dateUnchanged = existingRecord && date === listeningDateValue(existingRecord)
-      const listenedAt = dateUnchanged
+      const unchanged =
+        existingRecord &&
+        date === listeningDateValue(existingRecord) &&
+        timeZone === (existingRecord.listenedAt?.timeZone ?? resolveTimeZone())
+      const listenedAt = unchanged
         ? existingRecord.listenedAt
         : date
-          ? {
-              local: date,
-              timeZone,
-              utc: new Date(date).toISOString(),
-              source: 'user' as const,
-              confirmed: true,
-            }
+          ? situatedFromLocal(date, timeZone)
           : undefined
+      if (!unchanged && date) {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone })
+          if (
+            !listenedAt?.utc ||
+            localDateTimeString(new Date(listenedAt.utc), timeZone).slice(0, 16) !==
+              date.slice(0, 16)
+          )
+            throw new Error()
+        } catch {
+          throw new Error(translate(locale, 'invalidWallTime'))
+        }
+      }
       const selectedTarget = item.audioAssets.some((asset) => asset.id === targetId)
         ? ({ type: 'asset', assetId: targetId as StableId } as const)
         : ({ type: 'item' } as const)
@@ -219,7 +259,10 @@ export function AddListeningDialog({
       const record: ListeningRecord = {
         id: recordId,
         itemId: item.id,
-        target: selectedTarget,
+        target:
+          existingRecord && (existingRecord.target.assetId ?? 'item') === targetId
+            ? existingRecord.target
+            : selectedTarget,
         authorIdentityId: authorId,
         actorKind,
         authorship:
@@ -228,6 +271,7 @@ export function AddListeningDialog({
         ...(existingRecord?.revisesRecordId
           ? { revisesRecordId: existingRecord.revisesRecordId }
           : {}),
+        ...(title.trim() ? { title: title.trim() } : {}),
         body: body.trim(),
         language: existingRecord?.language ?? locale,
         ...(listenedAt ? { listenedAt } : {}),
@@ -270,7 +314,13 @@ export function AddListeningDialog({
   }
 
   return (
-    <div className="dialog-backdrop" role="presentation">
+    <div
+      className="dialog-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close()
+      }}
+    >
       <section
         ref={dialogRef}
         className="dialog listening-dialog"
@@ -289,7 +339,7 @@ export function AddListeningDialog({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label={translate(locale, 'close')}
           >
             <X aria-hidden="true" />
@@ -305,6 +355,14 @@ export function AddListeningDialog({
               </div>
             </div>
             <div className="listening-form-grid">
+              <label className="field">
+                {translate(locale, 'listeningTitleField')}
+                <input value={title} onChange={(e) => setTitle(e.target.value)} />
+              </label>
+              <label className="field">
+                {translate(locale, 'listenZone')}
+                <input value={timeZone} onChange={(e) => setTimeZone(e.target.value)} />
+              </label>
               <label className="field">
                 <span>{translate(locale, 'authorProfile')}</span>
                 <select
@@ -621,7 +679,7 @@ export function AddListeningDialog({
             </p>
           )}
           <footer>
-            <button className="button button--quiet" type="button" onClick={onClose}>
+            <button className="button button--quiet" type="button" onClick={close}>
               {translate(locale, 'close')}
             </button>
             <button

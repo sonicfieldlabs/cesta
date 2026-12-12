@@ -269,9 +269,50 @@ describe('Phase 4 — Canonical Listening Exercises & Study Lexicon data integri
       author: 'Me',
     })
     expect(fewer!.steps).toEqual([{ en: '', es: 'Camina sin parar.' }])
+    expect(fewer!.translationReview).toEqual(both!.steps)
+    expect(loadCustomExercises()[0]?.translationReview).toEqual(both!.steps)
     expect(fewer!.summary).toEqual({ en: 'Walk after dark.', es: 'Caminar de noche.' })
   })
 
+  it('keeps linked translations through reordering, insertion, export and blocked writes', () => {
+    const input = {
+      language: 'en',
+      title: 'A',
+      summary: 'B',
+      steps: ['One', 'Two'],
+      reflectionPrompts: [],
+      category: 'soundscape',
+      setting: 'anywhere',
+      durationMinutes: 5,
+      author: 'Me',
+    } as const
+    const initial = upsertCustomExercise({
+      ...input,
+      steps: [...input.steps],
+      reflectionPrompts: [],
+    })[0]!
+    const revised = upsertCustomExercise({
+      ...input,
+      id: initial.id,
+      language: 'es',
+      steps: ['Dos', 'Nuevo', 'Uno'],
+      stepIds: [initial.stepIds![1]!, 'new', initial.stepIds![0]!],
+      reflectionPrompts: [],
+    })[0]!
+    expect(revised.steps.map((row) => row.en)).toEqual(['Two', '', 'One'])
+    expect(
+      parseCustomExercisesJson(exportCustomExercisesJson([revised])).exercises[0]?.stepIds,
+    ).toEqual(revised.stepIds)
+    const failed = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    try {
+      expect(() => deleteCustomExercise(initial.id)).toThrow(/not persisted/)
+    } finally {
+      failed.mockRestore()
+    }
+    expect(loadCustomExercises()[0]?.steps).toEqual(revised.steps)
+  })
   it('carries a custom exercise text in the record it produces', () => {
     const [exercise] = upsertCustomExercise({
       language: 'en',
@@ -297,9 +338,12 @@ describe('Phase 4 — Canonical Listening Exercises & Study Lexicon data integri
         durationSec: 480,
       },
       authorIdentityId: ACTOR_ID,
-      locale: 'en',
+      locale: 'es',
     })
+    expect(record.title).toBe('Bridge drones')
     expect(record.customFields['cesta:exercise']).toMatchObject({
+      titleLanguage: 'en',
+      title: 'Bridge drones',
       definition: {
         steps: [{ en: 'Stand under the span.', es: '' }],
         reflectionPrompts: [{ en: 'What changed when a truck passed?', es: '' }],
@@ -444,6 +488,21 @@ describe('Phase 4 — StudyView UI, ExerciseRunner, CustomExerciseModal & Lexico
     fireEvent.change(screen.getByLabelText(/Procedure steps/i), {
       target: { value: 'Sit beneath the eaves.\nCount texture shifts.' },
     })
+    const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /Create exercise/i }))
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not be saved/i)
+      expect(screen.getByLabelText(/^Title$/i)).toHaveValue('Rain on Corrugated Roof')
+      const url = screen.getByRole('link', { name: 'Export draft' }).getAttribute('href')!
+      expect(
+        parseCustomExercisesJson(decodeURIComponent(url.slice(url.indexOf(',') + 1))).exercises[0]
+          ?.title.en,
+      ).toBe('Rain on Corrugated Roof')
+    } finally {
+      blocked.mockRestore()
+    }
     fireEvent.click(screen.getByRole('button', { name: /Create exercise/i }))
 
     expect(screen.getByText('Rain on Corrugated Roof')).toBeInTheDocument()

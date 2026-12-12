@@ -1,6 +1,6 @@
 {
   "name": "@cesta/integrations",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -18,7 +18,8 @@
   },
   "dependencies": {
     "@cesta/domain": "workspace:*",
-    "@cesta/geospatial": "workspace:*"
+    "@cesta/geospatial": "workspace:*",
+    "ajv": "^8.20.0"
   },
   "devDependencies": {
     "@cesta/testing": "workspace:*"

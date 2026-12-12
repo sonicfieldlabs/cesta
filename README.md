@@ -20,6 +20,15 @@ Self-Hosted)** stack (Node + PostgreSQL/PostGIS + Caddy local HTTPS) enables QR-
 joining, controlled review/publication, and public map/player exports with zero cloud vendor
 lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md).
 
+[Where Cesta keeps your work](docs/architecture/capabilities.md) · [Guía en español](docs/architecture/capabilities.md#dónde-se-guarda-tu-trabajo)
+
+> **0.2.0 release candidate.** Use synthetic data for workshops and publication tests. Keep sensitive
+> material offline. Explicit Private choices survive Activity selection and listening prose stays
+> separate from the summary. Review older summaries and shared copies individually. A local edit
+> cannot withdraw an earlier server copy. Use **Withdraw Pool copy** and check direct links.
+> Earlier downloads may remain. See [workshop privacy](docs/lan-workshop-hosting.md#5-privacy)
+> and [release checks](docs/operations/release-checks.md).
+
 ## What works
 
 - **Field Recorder & Bioacoustics:** capture lossless 16-bit PCM WAV directly in the browser or
@@ -42,9 +51,8 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
   Public Players with playback speed controls, tag filters, and archival citations.
 - **Shared Pool (Local Network / Self-Hosted):** connect optionally to a local Wi-Fi or self-hosted
   pool via short Workshop Join Codes and offline-generated SVG QR codes, and sync Item metadata by
-  id with per-field conflict review. Private items stay on the device, and only public location
-  geometry is shared unless the participant chooses otherwise. Implemented and unit-tested; not
-  yet run in a workshop between devices.
+  id with per-field conflict review. Use sample data until the privacy checks pass and a
+  workshop between devices has verified the sharing controls.
 - Open a workstation Home that frames composition through sound, place, memory, and attention and
   links directly to Composer, Sounds, Listening Records, Notes, and Study.
 - Author a Listening Score through three semantic track types: Text cues reference shared Notes,
@@ -74,7 +82,8 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
   roles, connections, login/logout controls, or artificial per-account quotas.
 - Preserve existing author and actor IDs when migrating old local profiles. Fresh installations
   use a separate local contributor so example recordings retain their original attribution.
-- Export a versioned `.cesta-score.json` reference package containing the score, its track mixer and
+- Export a private `.cesta-score.zip` with permitted sources for browser recovery, or a
+  versioned `.cesta-score.json` reference package containing the score, its track mixer and
   automation data, playback-only cue state, and the Note, Listening Record, and Audio Asset
   references it uses.
 - Browse and filter seeded recording-only, listening-only, and mixed Items.
@@ -87,7 +96,7 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
   across browser, sidecar, and SQLite reloads.
 - Compare listening records for one Item without merging or ranking their accounts.
 - Attach or remove audio files stored in the browser profile (IndexedDB); the browser can still
-  clear them, so a complete Project bundle is the way to keep a copy.
+  clear them. Keep originals and a verified browser backup separately.
 - Preserve distinct capture and listening locations.
 - Browse the current map viewport through synchronized MapLibre geometry and Item results.
 - Filter mapped records by location role and geometry type, with clustered points plus polygon and
@@ -135,7 +144,7 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
 - Validate all bundle paths, declared files, relationships, identifiers, sizes, and checksums before
   committing an import; reject identifier conflicts rather than overwriting an existing archive.
 - Download a static public dataset as JSON, CSV, GeoJSON, or a checksum-verified ZIP containing
-  only publication geometry and ready `web_preview`/`excerpt` derivatives.
+  only eligible public metadata and references to permitted media. Audio streams are separate.
 - Read published Projects, Items, safe audio derivatives, and public datasets through auth-free
   `/api/v1/public` endpoints guarded by the same projection and PostgreSQL row policies.
 - Embed a responsive public recording catalog, lazy-loaded publication map, and HTML audio player
@@ -148,9 +157,9 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
   the desktop-native or hosted FFmpeg worker with progress and complete derivative lineage.
 - Review automatic technical metadata and edit human capture context without collapsing their
   provenance.
-- Exchange human or machine Listening Records through Akousma 1.6 envelopes, classifying them from
-  auditum listener types while retaining actor kind, execution provenance, unknown source fields,
-  additive human revisions, and explicit location scope. Machine-authored accounts remain immutable
+- Exchange human or machine Listening Records through Akousma 1.6.0 envelopes, classifying them from
+  auditum listener types while retaining actor kind, execution provenance, additive human revisions and
+  explicit location scope. The raw source stays in the private import. Machine-authored accounts remain immutable
   and cannot use the structured `heard` status for machine inference or measurement.
 - Model optional Agent Identities and Project research policies that require explicit capability,
   runtime, and Item machine-processing permission.
@@ -160,17 +169,18 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
 
 ## Run locally
 
-Browser requirements: Node 22.12+ and pnpm 10+. Native development additionally requires the
-current stable Rust toolchain, FFmpeg/ffprobe, Tauri 2 platform dependencies, and optionally
+Development requires Node 22.12+ and pnpm 10.34.7. Native development also requires the
+pinned Rust toolchain, FFmpeg/ffprobe, Tauri 2 platform dependencies, and optionally
 MediaInfo. When MediaInfo is absent, Cesta retains an explicit unavailable report rather than
 inventing values.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-The default web client runs at `http://localhost:5173`. Other useful commands:
+Open the local address printed by Vite. Keep using the same scheme, host, port and browser profile.
+The development server has no offline shell. Other useful commands include
 
 ```bash
 pnpm dev:desktop
@@ -185,17 +195,17 @@ pnpm --filter @cesta/desktop build:tauri
 design-preview mode at `http://127.0.0.1:5174`; that preview demonstrates interaction with the
 committed synthetic fixture but does not claim to copy files or invoke native tools.
 
-The native build command produces a locally ad-hoc-signed macOS app and DMG. A public release
-still requires an appropriate Developer ID identity and Apple notarization.
+The macOS build uses ad-hoc signing. Updater signatures are separate. See the
+[desktop release checks](docs/operations/desktop-release.md) before distribution.
 
-The browser preview uses an OpenFreeMap style by default, so its contextual base tiles require a
-network connection. Cesta geometry and metadata remain local, and hosts can supply a MapLibre style
-object or URL through `mapProvider`, including a blank or locally served offline style.
+Default OpenFreeMap tiles require a network connection and can disclose the viewed area.
+Hosts can specify a blank or locally served MapLibre style through `mapProvider`. Online place
+search sends text to the displayed provider only on request. Recognized coordinates stay local.
 
 ## Run the hosted profile
 
-The single-node pilot requires Docker with Compose. Copy `.env.example` to `.env`, replace both
-placeholder secrets, and keep `.env` untracked. Generate the bootstrap invitation token once with
+The single-node pilot requires Docker with Compose. For a new installation, copy `.env.example` to
+`.env` once, replace both placeholder secrets and keep `.env` untracked. Generate the bootstrap invitation token once with
 `openssl rand -base64 48`.
 
 ```bash
@@ -204,14 +214,14 @@ docker compose config --quiet
 docker compose up --build
 ```
 
-With the default local address, the web client is served at `http://localhost` and the API contract
-at `http://localhost/api/v1/openapi.json`. Accept the bootstrap invitation through
-`POST /api/v1/auth/invitations/accept` using the token configured in `.env`; the returned bearer
-session is the first administrator session. A real DNS name in `CESTA_SITE_ADDRESS` lets Caddy
+Check `http://localhost/api/v1/ready` and open `http://localhost`. The API contract is at
+`http://localhost/api/v1/openapi.json`. Use the one-time bootstrap invitation either in
+**Settings → Shared Pool → Coordinator sign-in** or through
+`POST /api/v1/auth/invitations/accept`. The first session has the administrator role. A real DNS name in `CESTA_SITE_ADDRESS` lets Caddy
 obtain and renew HTTPS certificates automatically.
 
-The hosted administration surface is currently API-first. The browser client remains the shared
-local/fixture interface until its later HTTP repository adapter is wired to these endpoints. See
+The archive stays local. Shared Pool connects to the API for explicit metadata sync, and public
+links use anonymous read endpoints. Hosted review and administration are API-first. See
 [`docs/architecture/hosted-deployment.md`](./docs/architecture/hosted-deployment.md) for bootstrap,
 role, and deployment details, and
 [`docs/operations/backup-restore.md`](./docs/operations/backup-restore.md) for the tested recovery
@@ -244,25 +254,18 @@ runbook.
 
 ## Status and data boundary
 
-The Tauri distribution stores a selected library locally as SQLite, JSON sidecars,
-content-addressed originals, versioned edit recipes, and reproducible derivatives. It does not
-mutate the selected source audio. The browser preview remains backed by browser local storage and
-synthetic fixtures only; it simulates the edit-render lifecycle for interface evaluation and does
-not claim to create an FFmpeg file.
+Use the [capability table](docs/architecture/capabilities.md) to choose a backup or export.
 
-In the current release, Workstation Notes, Listening Scores, track mixer/automation data, and playback-only cue
-state are UI-local metadata.
-The browser stores them in one versioned `localStorage` envelope and can read the preceding split
-Workstation keys plus earlier browser Notes and Composer payloads; if browser storage is unavailable
-they last only for the current page lifetime. This workstation state is not yet written to native
-SQLite, canonical Cesta sidecars, PostgreSQL, or a synchronization service. A score export is an
-explicit reference package, not an audio render or a guarantee that referenced media will exist on
-another device.
-
-The hosted profile stores normalized records in PostgreSQL/PostGIS and immutable bytes in the
-configured object-store root. Exact geometry and original object keys live in RLS-protected secret
-tables separate from public projections. No analytics, AI model, external research runtime, plugin
-executor, or external identity provider is required.
+- **Browser local** stores Items, Projects, attribution, Notes and scores in IndexedDB, with a
+  separate managed media store. The editor can render a new WAV. In **Settings → Backup and
+  recovery**, download a verified ZIP and test it in a fresh browser profile. A complete
+  Project ZIP covers one Project and excludes workstation Notes and scores.
+- **Desktop design preview** uses a separate browser archive. Its native folder import and edit
+  rendering are simulated. **Installed desktop** uses SQLite in the selected Library, plus
+  sidecars, immutable originals and derivatives. Copy the entire closed folder.
+- **Shared Pool** syncs selected metadata on request. Audio, attachments, Listening Records,
+  Notes and scores stay local. **Hosted public** reads reviewed, eligible records from the
+  server. Recover PostgreSQL/PostGIS and the object store as a matched pair.
 
 See [`docs/architecture/portable-exports.md`](./docs/architecture/portable-exports.md) for bundle
 contents, verification order, public-data allowlists, and embed endpoints.

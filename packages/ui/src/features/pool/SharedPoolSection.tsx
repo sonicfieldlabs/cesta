@@ -1,3 +1,4 @@
+import { blockedConnection } from '../../connectionPolicy.js'
 import {
   Check,
   Copy,
@@ -11,11 +12,12 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import {
   encodeWorkshopJoinUri,
   HttpPoolSyncTransport,
   parseWorkshopJoinUri,
+  poolPayloadFor,
   PoolRequestError,
   resolvePoolConflict,
   syncItemsWithPool,
@@ -28,15 +30,18 @@ import {
   type PoolSyncTransport,
   type WorkshopCodeResult,
 } from '@cesta/client'
+import { transferSummary, updateItem, isPubliclyEligible } from '@cesta/domain'
 import type { Item, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
 import {
   isPoolSessionExpired,
+  forgetPoolDevice,
   loadOrCreateDeviceKey,
   loadPoolConnection,
   loadPoolLedger,
   savePoolConnection,
   savePoolLedger,
+  savePoolReceipt,
 } from './poolStore.js'
 import { encodeQrMatrix, renderQrSvgPath } from './qrSvg.js'
 
@@ -48,6 +53,7 @@ export interface SharedPoolSectionProps {
   defaultDisplayName?: string
   transport?: PoolSyncTransport
   /** Who owns Items pulled from the pool, locally. Without it, sync is unavailable. */
+  libraryKey?: string
   syncContext?: Omit<PoolSyncContext, 'localProjectId'>
   /** Persist a local Item: create it when `expectedRevision` is null. */
   onSaveLocalItem?: (item: Item, expectedRevision: number | null) => Promise<Item>
@@ -84,17 +90,27 @@ export function SharedPoolSection({
   transport,
   syncContext,
   onSaveLocalItem,
+  libraryKey,
   now = () => new Date(),
 }: SharedPoolSectionProps) {
   const t = (key: MessageKey) => translate(locale, key)
   const activeTransport = useMemo(() => transport ?? new HttpPoolSyncTransport(), [transport])
+  const syncController = useRef<AbortController | null>(null)
+  const [storageWarning, setStorageWarning] = useState(false)
+  useEffect(
+    () => () => {
+      syncController.current?.abort()
+      activeTransport.cancelPending?.()
+    },
+    [activeTransport],
+  )
   const initialInvite = useMemo(
     () => (typeof window !== 'undefined' ? parseWorkshopJoinUri(window.location.href) : null),
     [],
   )
 
   const [connection, setConnection] = useState<PoolConnectionConfig | null>(() =>
-    loadPoolConnection(),
+    loadPoolConnection(now(), libraryKey),
   )
   const [serverUrl, setServerUrl] = useState(
     () => initialInvite?.serverUrl ?? connection?.serverUrl ?? 'https://cesta.local',
@@ -119,7 +135,12 @@ export function SharedPoolSection({
   const signedIn = Boolean(connection?.sessionToken)
   const sessionExpired = Boolean(connection && !connection.sessionToken)
   const isCoordinator = Boolean(connection && COORDINATOR_ROLES.has(connection.role))
-  const localProjectId: StableId | undefined = connection?.localProjectId ?? projects[0]?.id
+  const localProjectId: StableId | undefined = projects.find(
+    (p) => p.id === connection?.localProjectId,
+  )?.id
+  const mappedItems = items.filter((item) => item.projectId === localProjectId)
+  const ledgerForConnection = connection ? loadPoolLedger(connection) : {}
+  const eligible = mappedItems.filter((item) => item.visibility !== 'private')
   const syncAvailable = Boolean(syncContext && onSaveLocalItem && localProjectId)
 
   const qrSvg = useMemo(() => {
@@ -132,7 +153,7 @@ export function SharedPoolSection({
   }, [workshopJoinUrl])
 
   function persist(next: PoolConnectionConfig | null) {
-    savePoolConnection(next)
+    if (!savePoolConnection(next, libraryKey)) setStorageWarning(true)
     setConnection(next)
   }
 
@@ -145,7 +166,23 @@ export function SharedPoolSection({
   }
 
   function handleRequestError(caught: unknown, fallback: string) {
-    if (caught instanceof PoolRequestError && caught.status === 401) {
+    if (caught instanceof PoolRequestError && caught.code === 'wrong_destination') {
+      setErrorMessage(t('poolWrongEndpoint'))
+      return
+    }
+    if (caught instanceof PoolRequestError && caught.status === 0) {
+      setErrorMessage(
+        t(
+          caught.code === 'timeout'
+            ? 'poolTimedOut'
+            : caught.code === 'cancelled'
+              ? 'poolCancelled'
+              : 'poolUnavailable',
+        ),
+      )
+      return
+    }
+    if (caught instanceof PoolRequestError && caught.status === 401 && connection) {
       expireSession()
       return
     }
@@ -153,6 +190,7 @@ export function SharedPoolSection({
   }
 
   async function testConnection() {
+    if (blockedConnection(serverUrl, locale)) return
     setBusy('health')
     setErrorMessage('')
     setStatusMessage('')
@@ -174,10 +212,15 @@ export function SharedPoolSection({
 
   function connectionFrom(joined: PoolJoinResult): PoolConnectionConfig {
     const sameParticipant =
-      connection?.serverUrl === joined.serverUrl && connection.projectId === joined.projectId
+      connection?.serverUrl === joined.serverUrl &&
+      connection.projectId === joined.projectId &&
+      !!joined.userId &&
+      connection.userId === joined.userId &&
+      !!localProjectId
     return {
-      id: `pool-${Date.now()}`,
+      id: `pool-${now().getTime()}`,
       label: joined.serverUrl,
+      ...(libraryKey ? { libraryKey } : {}),
       serverUrl: joined.serverUrl,
       projectId: joined.projectId,
       sessionToken: joined.sessionToken,
@@ -186,9 +229,11 @@ export function SharedPoolSection({
       connectedAt: now().toISOString(),
       expiresAt: joined.expiresAt,
       ...(joined.userId ? { userId: joined.userId } : {}),
-      ...(sameParticipant && connection?.localProjectId
-        ? { localProjectId: connection.localProjectId }
-        : {}),
+      ...(sameParticipant && localProjectId
+        ? { localProjectId }
+        : projects.length === 1
+          ? { localProjectId: projects[0]!.id }
+          : {}),
       ...(sameParticipant && connection?.shareExactLocations ? { shareExactLocations: true } : {}),
       ...(sameParticipant && connection?.lastSyncedAt
         ? { lastSyncedAt: connection.lastSyncedAt }
@@ -199,11 +244,13 @@ export function SharedPoolSection({
 
   async function handleJoin(event: React.FormEvent) {
     event.preventDefault()
+    if (blockedConnection(serverUrl, locale)) return
     setBusy('join')
     setErrorMessage('')
     setStatusMessage('')
     try {
-      const deviceKey = loadOrCreateDeviceKey()
+      const deviceKey = loadOrCreateDeviceKey(libraryKey, serverUrl)
+      if (!deviceKey) setStorageWarning(true)
       const joined =
         mode === 'code'
           ? await activeTransport.joinWithCode({
@@ -220,6 +267,8 @@ export function SharedPoolSection({
               locale,
               ...(deviceKey ? { deviceKey } : {}),
             })
+      setConflicts([])
+      setLastSummary(null)
       persist(connectionFrom(joined))
       setJoinCode('')
       setInvitationToken('')
@@ -232,7 +281,7 @@ export function SharedPoolSection({
             }),
       )
     } catch (caught) {
-      setErrorMessage(errorText(caught, translate(locale, 'unableToJoinTheSharedPool')))
+      handleRequestError(caught, translate(locale, 'unableToJoinTheSharedPool'))
     } finally {
       setBusy(null)
     }
@@ -248,7 +297,13 @@ export function SharedPoolSection({
     setErrorMessage('')
     setStatusMessage('')
     try {
+      const controller = new AbortController()
+      syncController.current = controller
       const summary = await syncItemsWithPool({
+        signal: controller.signal,
+        onReceipt: (id, entry) => {
+          if (!savePoolReceipt(connection, id, entry)) throw new Error(t('poolStorageUnavailable'))
+        },
         transport: activeTransport,
         config: connection,
         localItems: items,
@@ -257,7 +312,7 @@ export function SharedPoolSection({
         saveLocalItem: onSaveLocalItem,
         now,
       })
-      savePoolLedger(connection, summary.ledger)
+      if (!savePoolLedger(connection, summary.ledger)) throw new Error(t('poolStorageUnavailable'))
       persist({ ...connection, localProjectId, lastSyncedAt: summary.syncedAt })
       setLastSummary(summary)
       setConflicts(summary.conflicts)
@@ -306,7 +361,8 @@ export function SharedPoolSection({
           now: now(),
         })
         if (resolved.item) await onSaveLocalItem(resolved.item, local.revision)
-        savePoolLedger(connection, { ...ledger, [conflict.itemId]: resolved.entry })
+        if (!savePoolLedger(connection, { ...ledger, [conflict.itemId]: resolved.entry }))
+          throw new Error(t('poolStorageUnavailable'))
       }
       setConflicts((current) => current.filter((entry) => entry.itemId !== conflict.itemId))
     } catch (caught) {
@@ -369,8 +425,12 @@ export function SharedPoolSection({
   }
 
   async function handleRenew() {
-    const deviceKey = loadOrCreateDeviceKey()
-    if (!connection || !deviceKey || !activeTransport.renewSession) return
+    if (!connection || !activeTransport.renewSession) return
+    const deviceKey = loadOrCreateDeviceKey(libraryKey, connection.serverUrl)
+    if (!deviceKey) {
+      setStorageWarning(true)
+      return
+    }
     setBusy('renew')
     setErrorMessage('')
     setStatusMessage('')
@@ -380,6 +440,13 @@ export function SharedPoolSection({
         projectId: connection.projectId,
         deviceKey,
       })
+      setConflicts([])
+      setLastSummary(null)
+      if (
+        renewed.projectId !== connection.projectId ||
+        (connection.userId && connection.userId !== renewed.userId)
+      )
+        throw new Error(t('poolRenewRefused'))
       persist(connectionFrom(renewed))
       setStatusMessage(t('poolRenewed'))
     } catch (caught) {
@@ -388,27 +455,116 @@ export function SharedPoolSection({
         persist({ ...connection, renewable: false })
         setErrorMessage(t('poolRenewRefused'))
       } else {
-        setErrorMessage(errorText(caught, t('poolRenewFailed')))
+        handleRequestError(caught, t('poolRenewFailed'))
       }
     } finally {
       setBusy(null)
     }
   }
 
+  const flagged = items.filter(
+    (item) =>
+      transferSummary(item) !== item.summary ||
+      (item.visibility !== 'private' &&
+        item.listeningRecords.some((r) => r.visibility === 'private') &&
+        item.provenance['/visibility']?.source === 'inherited') ||
+      (item.status === 'published' && !isPubliclyEligible(item)),
+  )
+  async function repair(item: Item) {
+    if (!syncContext || !onSaveLocalItem || !window.confirm(t('privacyRepair'))) return
+    setBusy('resolve')
+    try {
+      const next = updateItem(
+        item,
+        {
+          ...(item.listeningRecords.some((record) => record.body.trim() === item.summary.trim()) &&
+          !transferSummary(item)
+            ? { summary: '' }
+            : {}),
+          visibility: 'private',
+          rights: { ...item.rights, publicationAllowed: false },
+        },
+        item.revision,
+        now(),
+        syncContext.actorId,
+      )
+      if (next.status === 'published') {
+        next.status = 'draft'
+        delete next.publishedAt
+      }
+      await onSaveLocalItem(next, item.revision)
+    } catch (error) {
+      setErrorMessage(errorText(error, t('privacyRepair')))
+    } finally {
+      setBusy(null)
+    }
+  }
+  async function withdraw(id: StableId) {
+    if (!connection || !activeTransport.withdrawItem || !window.confirm(t('poolWithdrawHint')))
+      return
+    setBusy('sync')
+    setErrorMessage('')
+    try {
+      const remote = (await activeTransport.listRemoteItems(connection)).find(
+        (r) => r.id === id && r.projectId === connection.projectId,
+      )
+      if (!remote) throw new Error(t('poolSynchronizationFailed'))
+      const receipt = await activeTransport.withdrawItem(connection, id, remote.revision)
+      setStatusMessage(
+        translate(locale, 'poolReceipt', {
+          id,
+          revision: receipt.revision,
+          time: receipt.withdrawnAt,
+        }),
+      )
+      setConflicts((current) => current.filter((entry) => entry.itemId !== id))
+    } catch (error) {
+      handleRequestError(error, t('poolSynchronizationFailed'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function clearIdentity() {
+    setWorkshopCode(null)
+    setWorkshopJoinUrl('')
+    setLastSummary(null)
+    setConflicts([])
+    setInvitationToken('')
+    setJoinCode('')
+    setDisplayName('')
+    setServerUrl('https://cesta.local')
+    setErrorMessage('')
+  }
+  function forget() {
+    if (!window.confirm(t('poolForgetDetails'))) return
+    clearIdentity()
+    setConnection(null)
+    const removed = forgetPoolDevice(libraryKey)
+    setStorageWarning(!removed)
+    setStatusMessage(removed ? t('poolForgot') : '')
+  }
+
   async function handleDisconnect() {
     if (!connection) return
     setBusy('disconnect')
+    let confirmed = false
     try {
       if (connection.sessionToken) {
-        await activeTransport.disconnect(connection, loadOrCreateDeviceKey())
+        await activeTransport.disconnect(
+          connection,
+          loadOrCreateDeviceKey(libraryKey, connection.serverUrl),
+        )
+        confirmed = true
       }
-      persist(null)
-      setWorkshopCode(null)
-      setWorkshopJoinUrl('')
-      setLastSummary(null)
-      setConflicts([])
-      setStatusMessage(translate(locale, 'disconnectedYourLibraryRemainsIntactIn'))
+    } catch {
+      confirmed = false
     } finally {
+      persist(null)
+      clearIdentity()
+      setStatusMessage(
+        confirmed ? t('disconnectedYourLibraryRemainsIntactIn') : t('poolLocalDisconnect'),
+      )
       setBusy(null)
     }
   }
@@ -428,7 +584,13 @@ export function SharedPoolSection({
 
   function updateConnection(changes: Partial<PoolConnectionConfig>) {
     if (!connection) return
-    persist({ ...connection, ...changes })
+    if (changes.localProjectId && changes.localProjectId !== localProjectId) {
+      setLastSummary(null)
+      setConflicts([])
+      const changed = { ...connection, ...changes, shareExactLocations: false }
+      delete changed.lastSyncedAt
+      persist(changed)
+    } else persist({ ...connection, ...changes })
   }
 
   const joinForm = (
@@ -486,7 +648,7 @@ export function SharedPoolSection({
             type="url"
             value={serverUrl}
             onChange={(event) => setServerUrl(event.target.value)}
-            placeholder="https://192.168.1.42:8443"
+            placeholder="https://cesta.local:8443"
             required
           />
         </label>
@@ -591,6 +753,25 @@ export function SharedPoolSection({
         </span>
       </header>
 
+      <p className="archive-warning">{t('poolPrivacyWarning')}</p>
+      {flagged.length > 0 && onSaveLocalItem && syncContext && (
+        <details>
+          <summary>
+            {t('privacyReview')} · {flagged.length}
+          </summary>
+          {flagged.map((item) => (
+            <button
+              className="button button--quiet"
+              type="button"
+              key={item.id}
+              disabled={!!busy}
+              onClick={() => void repair(item)}
+            >
+              {t('private')} · {item.id}
+            </button>
+          ))}
+        </details>
+      )}
       <div className="pool-card">
         {!connection || !signedIn ? (
           joinForm
@@ -618,15 +799,19 @@ export function SharedPoolSection({
             </dl>
 
             <div className="pool-field-grid">
-              {projects.length > 1 && (
+              {projects.length > 0 && (
                 <label className="pool-field">
                   <span>{t('poolLocalProject')}</span>
                   <select
+                    disabled={busy !== null}
                     value={localProjectId ?? ''}
                     onChange={(event) =>
                       updateConnection({ localProjectId: event.target.value as StableId })
                     }
                   >
+                    <option disabled value="">
+                      {t('poolChooseProject')}
+                    </option>
                     {projects.map((project) => (
                       <option key={project.id} value={project.id}>
                         {getLocalizedText(project.title, locale)}
@@ -638,6 +823,7 @@ export function SharedPoolSection({
               <label className="pool-field pool-field--check">
                 <input
                   type="checkbox"
+                  disabled={!localProjectId || !connection.userId || busy !== null}
                   checked={connection.shareExactLocations === true}
                   onChange={(event) =>
                     updateConnection({ shareExactLocations: event.target.checked })
@@ -646,6 +832,57 @@ export function SharedPoolSection({
                 <span>{t('poolShareExact')}</span>
               </label>
               <p className="pool-note">{t('poolShareExactHint')}</p>
+              {localProjectId && (
+                <details>
+                  <summary>
+                    {translate(locale, 'poolPreview', {
+                      count: eligible.length,
+                      project: connection.projectId,
+                    })}
+                  </summary>
+                  {eligible.map((item) => (
+                    <details key={item.id}>
+                      <summary>{item.title}</summary>
+                      {ledgerForConnection[item.id]?.remoteRevision !== undefined && (
+                        <small>
+                          {translate(locale, 'poolRevisionSeen', {
+                            revision: ledgerForConnection[item.id]!.remoteRevision!,
+                            time: ledgerForConnection[item.id]!.syncedAt,
+                          })}
+                        </small>
+                      )}
+                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                        {JSON.stringify(
+                          poolPayloadFor(item, {
+                            shareExactLocations: !!connection.shareExactLocations,
+                          }),
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                  ))}
+                </details>
+              )}
+              <small>
+                {translate(locale, 'poolDisconnectScope', {
+                  count: Object.keys(ledgerForConnection).length,
+                })}
+              </small>
+              {activeTransport.withdrawItem &&
+                mappedItems
+                  .filter((item) => ledgerForConnection[item.id])
+                  .map((item) => (
+                    <button
+                      type="button"
+                      className="button button--quiet"
+                      key={item.id}
+                      disabled={!!busy}
+                      onClick={() => void withdraw(item.id)}
+                    >
+                      {t('poolWithdraw')} · {item.title}
+                    </button>
+                  ))}
             </div>
 
             <div className="pool-actions">
@@ -767,6 +1004,7 @@ export function SharedPoolSection({
                     <button
                       className="button button--quiet"
                       type="button"
+                      disabled={!!busy}
                       onClick={() => void handleRevokeWorkshopCode()}
                     >
                       <Trash2 aria-hidden="true" />
@@ -779,6 +1017,29 @@ export function SharedPoolSection({
           </div>
         )}
 
+        {blockedConnection(signedIn && connection ? connection.serverUrl : serverUrl, locale) && (
+          <p role="alert">
+            {blockedConnection(signedIn && connection ? connection.serverUrl : serverUrl, locale)}
+          </p>
+        )}
+        {busy && busy !== 'resolve' && activeTransport.cancelPending && (
+          <button
+            type="button"
+            className="button button--quiet"
+            onClick={() => {
+              syncController.current?.abort()
+              activeTransport.cancelPending?.()
+            }}
+          >
+            {t('poolStopRequest')}
+          </button>
+        )}
+        {!busy && (
+          <button type="button" className="button button--quiet" onClick={forget}>
+            {t('poolForget')}
+          </button>
+        )}
+        {storageWarning && <p role="alert">{t('poolStorageUnavailable')}</p>}
         {statusMessage && (
           <p className="pool-status-message" role="status">
             {statusMessage}

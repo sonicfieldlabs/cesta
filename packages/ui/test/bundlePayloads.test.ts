@@ -57,6 +57,9 @@ describe('complete Project bundles from the browser archive', () => {
     const bundle = await readProjectBundle(created.bytes)
     const staged = await stageBundlePayloads(bundle)
     expect(staged.items[0]?.audioAssets[0]?.storageUri).toBe(browserMediaUri(asset.id))
+    // A second import adopts this exact payload before the first one fails.
+    await stageBundlePayloads(bundle)
+    await staged.release()
     const stored = await readBrowserMediaBlob(asset.id)
     expect(stored).not.toBeNull()
     expect(await readBlobBytes(stored!)).toEqual(bytes)

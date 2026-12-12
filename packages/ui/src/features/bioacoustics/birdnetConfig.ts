@@ -57,7 +57,10 @@ export function saveBirdnetConfig(config: BirdnetConfig): void {
 }
 
 export function resolveBirdnetBaseUrl(config: BirdnetConfig): string {
-  if (config.sourceMode === 'custom_url' && config.customMirrorUrl.trim()) {
+  if (config.sourceMode === 'custom_url') {
+    const url = new URL(config.customMirrorUrl.trim())
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+      throw new Error('Use an HTTPS model mirror without credentials, query or fragment.')
     return config.customMirrorUrl.trim().replace(/\/+$/u, '')
   }
   return BIRDNET_MANIFEST.officialSource

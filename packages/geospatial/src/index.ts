@@ -1,8 +1,10 @@
+import { isPubliclyEligible } from '@cesta/domain'
 import type {
   GeoJsonGeometry,
   Item,
   Location,
   LocationPrivacy,
+  ProjectTemplate,
   SpatialBounds,
   SpatialGeometryScope,
   SpatialItemQuery,
@@ -318,6 +320,30 @@ export interface CestaGeoJsonFeatureCollection {
 }
 
 export function itemsToFeatureCollection(
+  items: Item[],
+  scope: SpatialGeometryScope,
+  options: {
+    roles?: Location['role'][]
+    geometryTypes?: GeoJsonGeometry['type'][]
+    templates?: readonly ProjectTemplate[]
+  } = {},
+): CestaGeoJsonFeatureCollection {
+  const templates =
+    options.templates &&
+    new Map(options.templates.map((template) => [template.projectId, template]))
+  return workingMapFeatures(
+    items.filter((item) => {
+      if (scope === 'exact') return true
+      const template = templates?.get(item.projectId)
+      return (!templates || !!template) && isPubliclyEligible(item, template)
+    }),
+    scope,
+    options,
+  )
+}
+
+/** Local preview can include unpublished records. Never serialize this as a shareable export. */
+export function workingMapFeatures(
   items: Item[],
   scope: SpatialGeometryScope,
   options: { roles?: Location['role'][]; geometryTypes?: GeoJsonGeometry['type'][] } = {},

@@ -23,7 +23,12 @@ import {
   DEFAULT_BIRDNET_CONFIG,
   resolveBirdnetBaseUrl,
 } from '../src/features/bioacoustics/birdnetConfig.js'
-import { downloadBirdnetModel } from '../src/features/bioacoustics/birdnetStorage.js'
+import { runBirdnetAnalysis } from '../src/features/bioacoustics/birdnetRunner.js'
+import {
+  downloadBirdnetModel,
+  readCachedBirdnetBytes,
+  removeBirdnetModel,
+} from '../src/features/bioacoustics/birdnetStorage.js'
 import {
   allowedSpecies,
   BIRDNET_WINDOW,
@@ -107,6 +112,26 @@ describe('Phase 3 Field Recorder metrology & lossless WAV encoder', () => {
 })
 
 describe('Phase 3 BirdNET 2.4 manifest, SHA-256 verification, and machine ListeningRecords', () => {
+  it('requires both per-recording authorization and a qualification runtime', async () => {
+    const input = {
+      machineProcessingAllowed: false,
+      locale: 'en' as const,
+      pcmSamples: new Float32Array(1),
+      channels: 1,
+      sampleRate: 48000,
+      minConfidence: 0.5,
+      useGeoFilter: false,
+    }
+    await expect(runBirdnetAnalysis(input)).rejects.toThrow()
+    await expect(runBirdnetAnalysis({ ...input, machineProcessingAllowed: true })).rejects.toThrow()
+    expect(() =>
+      resolveBirdnetBaseUrl({
+        ...DEFAULT_BIRDNET_CONFIG,
+        sourceMode: 'custom_url',
+        customMirrorUrl: 'http://untrusted.example',
+      }),
+    ).toThrow()
+  })
   it('pins the exact birdnet-team/real-time-pwa commit and rejects tampered downloads', async () => {
     expect(BIRDNET_MANIFEST.commit).toBe('5801fb639e786b0ccfcc265d64ed0b003334701f')
     expect(BIRDNET_FILE_LIST).toHaveLength(19)
@@ -128,6 +153,7 @@ describe('Phase 3 BirdNET 2.4 manifest, SHA-256 verification, and machine Listen
       match: vi.fn().mockResolvedValue(undefined),
       put: vi.fn().mockResolvedValue(undefined),
       keys: vi.fn().mockResolvedValue([]),
+      delete: vi.fn().mockResolvedValue(true),
     }
     const previousCaches = globalThis.caches
     Object.defineProperty(globalThis, 'caches', {
@@ -149,6 +175,20 @@ describe('Phase 3 BirdNET 2.4 manifest, SHA-256 verification, and machine Listen
         }),
       ).rejects.toThrow(/SHA-256 mismatch/i)
       expect(fakeCache.put).not.toHaveBeenCalled()
+      fakeCache.match.mockResolvedValueOnce(new Response('tampered'))
+      await expect(readCachedBirdnetBytes('model.json')).rejects.toThrow()
+      expect(fakeCache.delete).toHaveBeenCalledOnce()
+      const controller = new AbortController()
+      controller.abort()
+      await expect(
+        downloadBirdnetModel(DEFAULT_BIRDNET_CONFIG, undefined, {
+          signal: controller.signal,
+          fetcher: tamperedFetcher,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(tamperedFetcher).toHaveBeenCalledOnce()
+      await removeBirdnetModel()
+      expect(caches.delete).toHaveBeenCalledOnce()
     } finally {
       Object.defineProperty(globalThis, 'caches', { value: previousCaches, configurable: true })
     }

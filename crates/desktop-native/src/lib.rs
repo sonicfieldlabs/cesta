@@ -16,8 +16,8 @@ pub use layout::CestaLibrary;
 pub use license::{DEFAULT_LICENSE, LICENSE_IDS, normalize_license, normalize_rights_license};
 pub use types::{
     ArtifactRecord, EditRenderProgress, EditRenderResult, EditRenderStage, IngestJobRecord,
-    IngestProgress, IngestRequest, IngestResult, IngestStage, LibraryManifest, LibraryStatus,
-    SpatialBounds, SpatialGeometryScope, SpatialQuery, ToolPaths,
+    IngestProgress, IngestRequest, IngestResult, IngestStage, IngestTarget, LibraryManifest,
+    LibraryStatus, SpatialBounds, SpatialGeometryScope, SpatialQuery, ToolPaths,
 };
 pub use upload::{
     ATTACHMENT_MAX_BYTES, CompletedUpload, MEDIA_MAX_BYTES, ObjectUpload, StoredObject,

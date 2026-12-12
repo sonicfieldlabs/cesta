@@ -469,8 +469,10 @@ export class FfmpegHostedMediaPipeline implements HostedMediaPipeline {
         }),
         'utf8',
       )
-      const peaksKey = `derivatives/${item.id.replace('urn:uuid:', '')}/${source.id.replace('urn:uuid:', '')}/waveform-peaks.json`
-      await this.objectStore.put(peaksKey, Readable.from(payload))
+      const digest = createHash('sha256').update(payload).digest('hex')
+      const peaksKey = 'objects/sha256/' + digest.slice(0, 2) + '/' + digest
+      const receipt = await this.objectStore.put(peaksKey, Readable.from(payload))
+      if (receipt.sha256 !== digest) throw new Error('Stored waveform checksum mismatch.')
       const apply = (current: Item): Item => {
         const existingDerivatives =
           typeof current.customFields['cesta:derivatives'] === 'object' &&

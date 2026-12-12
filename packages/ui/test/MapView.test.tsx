@@ -78,7 +78,7 @@ describe('MapView', () => {
     ).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Geometry type'), 'Route')
     expect(await within(resultRail).findByText('Roadside insects at dusk')).toBeInTheDocument()
-    expect(screen.getByText(/1 records in viewport/)).toBeInTheDocument()
+    expect(await screen.findByText(/1 records in viewport/)).toBeInTheDocument()
   })
 
   it('generalizes and hides public geometry without changing exact coordinates', async () => {

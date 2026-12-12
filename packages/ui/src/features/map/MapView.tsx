@@ -1,3 +1,5 @@
+import { publicPlaceLabel } from '../../public/placeLabel.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
 import {
   Compass,
   Crosshair,
@@ -21,6 +23,7 @@ import {
   updateLocationGeometry,
   type GeoJsonGeometry,
   type Item,
+  type ProjectTemplate,
   type Locale,
   type Location,
   type LocationPrivacy,
@@ -32,7 +35,9 @@ import {
 } from '@cesta/domain'
 import {
   publicGridCellForPoint,
+  geometryBbox,
   geometryIntersectsBounds,
+  workingMapFeatures,
   itemsToFeatureCollection,
   publicGeometryFor,
   publicLocationFor,
@@ -46,6 +51,7 @@ import {
   formatCoordinates,
   searchLocalArchivePlaces,
   searchPlacesOnline,
+  getPlaceSearchEndpoint,
   type PlaceSearchResult,
 } from './placeSearch.js'
 
@@ -78,6 +84,9 @@ interface Selection {
 }
 
 interface MapViewProps {
+  archiveItems?: Item[]
+  intent?: { itemId: StableId; token: number }
+  templates?: ProjectTemplate[]
   repository: ItemRepository
   locale: Locale
   onOpen: (id: StableId) => void
@@ -87,23 +96,46 @@ interface MapViewProps {
   actorId: StableId
 }
 
-export function MapView({ repository, locale, onOpen, onSave, provider, actorId }: MapViewProps) {
+export function MapView({
+  archiveItems,
+  intent,
+  repository,
+  templates,
+  locale,
+  onOpen,
+  onSave,
+  provider,
+  actorId,
+}: MapViewProps) {
   const mapProvider = provider ?? DEFAULT_PROVIDER
+  const [resultsOpen, setResultsOpen] = useState(false)
   const [bounds, setBounds] = useState(INITIAL_BOUNDS)
   const [items, setItems] = useState<Item[]>([])
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<RoleFilter>('all')
   const [geometry, setGeometry] = useState<GeometryFilter>('all')
   const [scope, setScope] = useState<SpatialGeometryScope>('exact')
-  const [selection, setSelection] = useState<Selection>()
+  const target = archiveItems?.find((i) => i.id === intent?.itemId)
+  const place = target?.locations.find((loc) => loc.geometry)
+  const [selection, setSelection] = useState<Selection | undefined>(() =>
+    target && place ? { itemId: target.id, locationId: place.id } : undefined,
+  )
   const [editMode, setEditMode] = useState<MapEditMode>('select')
   const [draftPositions, setDraftPositions] = useState<[number, number][]>([])
   const [longitude, setLongitude] = useState('')
   const [latitude, setLatitude] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [completedQuery, setCompletedQuery] = useState('')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [focusTarget, setFocusTarget] = useState<MapFocusTarget>()
+  const [notice, setNotice] = useState(intent && !place ? translate(locale, 'missingMapItem') : '')
+  const [focusTarget, setFocusTarget] = useState<MapFocusTarget | undefined>(() => {
+    if (!place?.geometry || !intent) return undefined
+    const [w, s, e, n] = geometryBbox(place.geometry)
+    return {
+      center: [(w + e) / 2, (s + n) / 2],
+      zoom: place.geometry.type === 'Point' ? 13 : 9,
+      token: intent.token,
+    }
+  })
   const [placeJumpOpen, setPlaceJumpOpen] = useState(false)
   const [placeQuery, setPlaceQuery] = useState('')
   const [onlinePlaceResults, setOnlinePlaceResults] = useState<PlaceSearchResult[]>([])
@@ -112,11 +144,23 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
   const geometryTypes = useMemo(() => geometryTypesFor(geometry), [geometry])
   const roles = useMemo(() => (role === 'all' ? undefined : [role]), [role])
   const queryBounds = useMemo(() => viewportQueryBounds(bounds), [bounds])
+  const drawing = !!draftPositions.length || !!longitude || !!latitude
+  useDraftGuard(drawing)
+  const abandon = () =>
+    !drawing || window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))
+  const queryKey = JSON.stringify([
+    archiveItems?.map((i) => [i.id, i.revision]),
+    queryBounds,
+    scope,
+    roles,
+    geometryTypes,
+    search,
+  ])
+  const loading = completedQuery !== queryKey
 
   useEffect(() => {
     let current = true
     const timeout = window.setTimeout(() => {
-      setLoading(true)
       void Promise.all(
         queryBounds.map((window) =>
           repository.searchSpatial({
@@ -139,22 +183,23 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
         })
         .catch((caught: unknown) => {
           if (!current) return
+          setItems([])
           setError(
             caught instanceof Error ? caught.message : translate(locale, 'theSpatialQueryFailed'),
           )
         })
         .finally(() => {
-          if (current) setLoading(false)
+          if (current) setCompletedQuery(queryKey)
         })
     }, 120)
     return () => {
       current = false
       window.clearTimeout(timeout)
     }
-  }, [repository, queryBounds, scope, search, roles, geometryTypes, locale])
+  }, [repository, queryBounds, scope, search, roles, geometryTypes, locale, queryKey])
 
   const collection = useMemo(() => {
-    const result = itemsToFeatureCollection(items, scope, {
+    const result = workingMapFeatures(items, scope, {
       ...(roles ? { roles } : {}),
       ...(geometryTypes ? { geometryTypes } : {}),
     })
@@ -185,12 +230,12 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
         feature.properties.itemId === selection?.itemId &&
         feature.properties.locationId === selection.locationId,
     )
-    if (stillVisible) return selection
+    if (stillVisible || drawing) return selection
     const first = collection.features[0]
     return first
       ? { itemId: first.properties.itemId, locationId: first.properties.locationId }
       : undefined
-  }, [collection, selection])
+  }, [collection, selection, drawing])
 
   const selectedItem = visibleSelection ? itemById.get(visibleSelection.itemId) : undefined
   const selectedLocation = selectedItem?.locations.find(
@@ -205,6 +250,8 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
   const resetEdit = useCallback(() => {
     setEditMode('select')
     setDraftPositions([])
+    setLatitude('')
+    setLongitude('')
   }, [])
 
   // Panning and zooming must not cancel an in-progress drawing: MapLibre
@@ -215,9 +262,12 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
   }, [])
 
   function selectFeature(itemId: string, locationId: string) {
+    if (!abandon()) return
     setSelection({ itemId: itemId as StableId, locationId: locationId as StableId })
     setEditMode('select')
     setDraftPositions([])
+    setLatitude('')
+    setLongitude('')
   }
 
   function beginEdit(nextMode: Exclude<MapEditMode, 'select'>) {
@@ -235,6 +285,10 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
         return
       }
     }
+    if (!abandon()) return
+    if (visibleSelection) setSelection(visibleSelection)
+    setLongitude('')
+    setLatitude('')
     setEditMode(nextMode)
     setDraftPositions([])
     setNotice(
@@ -370,8 +424,8 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
   }
 
   const localPlaceResults = useMemo(
-    () => (placeQuery.trim() ? searchLocalArchivePlaces(items, placeQuery, 5) : []),
-    [items, placeQuery],
+    () => (placeQuery.trim() ? searchLocalArchivePlaces(archiveItems ?? items, placeQuery, 5) : []),
+    [archiveItems, items, placeQuery],
   )
 
   const jumpResults = useMemo(() => {
@@ -413,14 +467,29 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
     setItems((current) => current.map((item) => (item.id === saved.id ? saved : item)))
   }
 
+  const output = useMemo(() => {
+    const exportable = itemsToFeatureCollection(items, scope, { templates })
+    const visible = new Set(collection.features.map((feature) => feature.id))
+    return {
+      ...exportable,
+      features: exportable.features.filter((feature) => visible.has(feature.id)),
+    }
+  }, [items, scope, collection, templates])
+  const hasExact =
+    scope === 'exact' || output.features.some((feature) => feature.properties.privacy === 'exact')
+  const exportNotice = translate(locale, hasExact ? 'mapExactNotice' : 'mapPublicNotice', {
+    count: output.features.length,
+  })
   function exportGeoJson() {
-    const blob = new Blob([`${JSON.stringify(collection, null, 2)}\n`], {
+    if (loading || error || !output.features.length || (hasExact && !window.confirm(exportNotice)))
+      return
+    const blob = new Blob([`${JSON.stringify(output, null, 2)}\n`], {
       type: 'application/geo+json',
     })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `cesta-${scope}-viewport.geojson`
+    anchor.download = `cesta-${hasExact ? 'private-exact' : 'published'}-viewport.geojson`
     document.body.append(anchor)
     anchor.click()
     anchor.remove()
@@ -430,7 +499,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
       translate(
         locale,
         scope === 'exact' ? 'exactGeometriesExported' : 'publicGeometriesExported',
-        { count: collection.features.length },
+        { count: output.features.length },
       ),
     )
   }
@@ -487,6 +556,11 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
                     {searchingPlaces ? translate(locale, 'searching') : translate(locale, 'online')}
                   </button>
                 </div>
+                <small>
+                  {translate(locale, 'placeSearchDestination', {
+                    origin: new URL(getPlaceSearchEndpoint()).origin,
+                  })}
+                </small>
                 {jumpResults.length > 0 && (
                   <ul className="map-picker__results">
                     {jumpResults.map((result) => (
@@ -505,7 +579,14 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
               </div>
             )}
           </div>
-          <button className="button button--quiet" type="button" onClick={exportGeoJson}>
+          <small id="map-export-scope">{exportNotice}</small>
+          <button
+            className="button button--quiet"
+            type="button"
+            onClick={exportGeoJson}
+            disabled={loading || !!error || !output.features.length}
+            aria-describedby="map-export-scope"
+          >
             <Download aria-hidden="true" />
             {translate(locale, 'exportGeojson')}
           </button>
@@ -530,6 +611,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
             type="search"
             placeholder={translate(locale, 'searchRecordsOrPlaces')}
             onChange={(event) => {
+              if (!abandon()) return
               setSearch(event.target.value)
               resetEdit()
             }}
@@ -540,6 +622,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
           <select
             value={role}
             onChange={(event) => {
+              if (!abandon()) return
               setRole(event.target.value as RoleFilter)
               resetEdit()
             }}
@@ -556,6 +639,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
           <select
             value={geometry}
             onChange={(event) => {
+              if (!abandon()) return
               setGeometry(event.target.value as GeometryFilter)
               resetEdit()
             }}
@@ -575,6 +659,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
             type="button"
             data-selected={scope === 'exact'}
             onClick={() => {
+              if (!abandon()) return
               setScope('exact')
               resetEdit()
             }}
@@ -586,6 +671,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
             type="button"
             data-selected={scope === 'public'}
             onClick={() => {
+              if (!abandon()) return
               setScope('public')
               resetEdit()
             }}
@@ -597,7 +683,19 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
       </div>
 
       <div className="map-workspace">
-        <aside className="map-result-rail" aria-label={translate(locale, 'recordsInViewport')}>
+        <button
+          className="map-results-toggle button button--quiet"
+          type="button"
+          aria-expanded={resultsOpen}
+          onClick={() => setResultsOpen(!resultsOpen)}
+        >
+          {translate(locale, 'recordsInViewport')} ({visibleItems.length})
+        </button>
+        <aside
+          data-open={resultsOpen}
+          className="map-result-rail"
+          aria-label={translate(locale, 'recordsInViewport')}
+        >
           <div className="map-result-heading">
             <span>{translate(locale, 'recordsInViewport')}</span>
             <strong>{visibleItems.length}</strong>
@@ -618,7 +716,11 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
                     {geometryLabel(feature.geometry.type, locale)}
                   </span>
                   <strong>{item.title}</strong>
-                  <span>{feature.properties.label}</span>
+                  <span>
+                    {scope === 'public'
+                      ? publicPlaceLabel(feature.properties, locale)
+                      : feature.properties.label}
+                  </span>
                   <span className="map-result-meta">
                     <StatusLabel status={item.status} locale={locale} />
                     <small>{item.updatedAt.slice(0, 10)}</small>
@@ -647,8 +749,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
               aria-label={translate(locale, 'selectGeometry')}
               data-selected={editMode === 'select'}
               onClick={() => {
-                setEditMode('select')
-                setDraftPositions([])
+                if (abandon()) resetEdit()
               }}
             >
               <MousePointer2 aria-hidden="true" />
@@ -683,8 +784,7 @@ export function MapView({ repository, locale, onOpen, onSave, provider, actorId 
                 type="button"
                 aria-label={translate(locale, 'cancelGeometryEdit')}
                 onClick={() => {
-                  setEditMode('select')
-                  setDraftPositions([])
+                  if (abandon()) resetEdit()
                 }}
               >
                 <X aria-hidden="true" />
@@ -858,7 +958,9 @@ function LocationInspector({
         <p>
           {roleLabel(location.role, locale)} ·{' '}
           {scope === 'public'
-            ? (publicLocation?.label ?? translate(locale, 'hiddenLocation'))
+            ? publicLocation
+              ? publicPlaceLabel(publicLocation, locale)
+              : translate(locale, 'hiddenLocation')
             : location.label}
         </p>
       </header>

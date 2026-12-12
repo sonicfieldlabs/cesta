@@ -1,10 +1,10 @@
-import { memo, useMemo, useState } from 'react'
+import { Fragment, memo, useMemo, useState } from 'react'
 import type { Item, Locale, StableId } from '@cesta/domain'
 import { deriveItemKind } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { StatusLabel } from '../../components/StatusLabel.js'
 import { useStableCallback } from '../../components/useStableCallback.js'
-import { compareByEventDateDesc, formatDate, itemEventDate, primaryPlace } from '../../utils.js'
+import { currentListeningRecords, localeTag, primaryPlace } from '../../utils.js'
 
 /** Events shown at first and added by each "show more", as in the archives. */
 const TIMELINE_PAGE_SIZE = 60
@@ -18,7 +18,14 @@ export function TimelineView({
   locale: Locale
   onOpen: (id: StableId) => void
 }) {
-  const sorted = useMemo(() => [...items].sort(compareByEventDateDesc), [items])
+  const [events, setEvents] = useState(false)
+  const sorted = useMemo(
+    () =>
+      items
+        .flatMap((item) => timelineRows(item, events))
+        .sort((a, b) => b.time - a.time || a.key.localeCompare(b.key)),
+    [items, events],
+  )
   const [visibleLimit, setVisibleLimit] = useState(TIMELINE_PAGE_SIZE)
   const visible = sorted.slice(0, visibleLimit)
   const open = useStableCallback(onOpen)
@@ -27,12 +34,34 @@ export function TimelineView({
       <header className="page-heading">
         <div>
           <h1>{translate(locale, 'timeline')}</h1>
-          <p>{translate(locale, 'recordingAndListeningEventsOrderedBy')}</p>
+          <p>{translate(locale, 'timelineBasis')}</p>
+          <div className="segmented-control">
+            {[false, true].map((value) => (
+              <button
+                type="button"
+                key={String(value)}
+                aria-pressed={value === events}
+                data-selected={value === events}
+                onClick={() => {
+                  setEvents(value)
+                  setVisibleLimit(TIMELINE_PAGE_SIZE)
+                }}
+              >
+                {translate(locale, value ? 'timelineEvents' : 'timelineOverview')}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
       <div className="timeline-list">
-        {visible.map((item, index) => (
-          <TimelineEntry key={item.id} item={item} index={index} locale={locale} onOpen={open} />
+        {visible.length === 0 && <p>{translate(locale, 'timelineEmpty')}</p>}
+        {visible.map((row, index) => (
+          <Fragment key={row.key}>
+            {!row.utc && (index === 0 || visible[index - 1]?.utc) && (
+              <h2>{translate(locale, 'timelineNoDate')}</h2>
+            )}
+            <TimelineEntry row={row} index={index} locale={locale} onOpen={open} />
+          </Fragment>
         ))}
       </div>
       {sorted.length > visible.length && (
@@ -54,24 +83,39 @@ export function TimelineView({
 }
 
 const TimelineEntry = memo(function TimelineEntry({
-  item,
+  row,
   index,
   locale,
   onOpen,
 }: {
-  item: Item
+  row: TimelineRow
   index: number
   locale: Locale
   onOpen: (id: StableId) => void
 }) {
+  const { item } = row
   return (
     <article>
-      <time dateTime={itemEventDate(item)}>{formatDate(itemEventDate(item), locale)}</time>
+      <time dateTime={row.utc}>
+        {row.utc
+          ? new Intl.DateTimeFormat(localeTag(locale), {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+              timeZone: 'UTC',
+            }).format(row.time) + ' UTC'
+          : row.local || '—'}
+      </time>
       <span className="timeline-node" aria-hidden="true">
         {String(index + 1).padStart(2, '0')}
       </span>
       <button type="button" onClick={() => onOpen(item.id)}>
         <strong>{item.title}</strong>
+        <span>
+          {translate(locale, row.source)}
+          {row.label ? ' · ' + row.label : ''}
+          {row.zone ? ' · ' + row.zone : ''}
+          {row.uncertain ? ' · ' + translate(locale, 'timelineUnconfirmed') : ''}
+        </span>
         <span>
           {primaryPlace(item)} · {translate(locale, deriveItemKind(item) ?? 'draft')}
         </span>
@@ -80,3 +124,36 @@ const TimelineEntry = memo(function TimelineEntry({
     </article>
   )
 })
+
+type TimelineRow = ReturnType<typeof timelineRows>[number]
+function timelineRows(item: Item, events: boolean) {
+  function row(
+    key: string,
+    source: 'captureDate' | 'listeningDate' | 'timelineMetadata' | 'timelineFallback',
+    date?: { utc?: string; local?: string; timeZone?: string; confirmed: boolean },
+    label?: string,
+  ) {
+    const time = Date.parse(date?.utc ?? '')
+    return {
+      item,
+      key: item.id + '/' + key,
+      source,
+      label,
+      zone: date?.timeZone,
+      local: date?.local,
+      uncertain: !date?.confirmed,
+      utc: Number.isFinite(time) ? date?.utc : undefined,
+      time: Number.isFinite(time) ? time : -Infinity,
+    }
+  }
+  const captures = item.captureEvents.map((e) => row(e.id, 'captureDate', e.startedAt))
+  const listenings = currentListeningRecords(item).map((e) =>
+    row(e.id, 'listeningDate', e.listenedAt, e.title),
+  )
+  if (events) return [...captures, ...listenings]
+  const metadata = item.audioAssets.map((e) => row(e.id, 'timelineMetadata', e.embeddedCreatedAt))
+  return [
+    [...captures, ...metadata, ...listenings].find((r) => r.utc) ??
+      row(item.id, 'timelineFallback', { utc: item.createdAt, confirmed: true }),
+  ]
+}

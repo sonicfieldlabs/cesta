@@ -1,3 +1,4 @@
+import appPackage from '../../../package.json' with { type: 'json' }
 import {
   Archive,
   AudioLines,
@@ -26,8 +27,8 @@ import { PlaceSearchSection } from './PlaceSearchSection.js'
 import { localeTag } from '../../utils.js'
 
 export type SettingsRuntimeProfile =
-  'browser-local' | 'desktop-local' | 'local-server' | 'hosted-server'
-export type SettingsStorageStatus = 'checking' | 'ready' | 'unavailable'
+  'browser-local' | 'desktop-preview' | 'desktop-local' | 'local-server' | 'hosted-server'
+export type SettingsStorageStatus = 'checking' | 'pending' | 'ready' | 'unavailable'
 
 export interface SettingsArchiveStats {
   itemCount: number
@@ -42,6 +43,8 @@ export interface SettingsArchiveStats {
 }
 
 export interface SettingsViewProps {
+  libraryKey?: string
+  recoveryPanel?: React.ReactNode
   locale: Locale
   onToggleLocale: () => void
   onReset: () => Promise<void>
@@ -77,11 +80,13 @@ export function SettingsView({
   locale,
   onToggleLocale,
   onReset,
+  recoveryPanel,
+  libraryKey,
   onSwitchLibraryFolder,
   activeLibraryPath,
   nativeStorage = false,
   runtimeProfile,
-  appVersion = '0.1.0',
+  appVersion = appPackage.version,
   schemaVersion = CESTA_SCHEMA_VERSION,
   storageStatus = nativeStorage ? 'ready' : 'checking',
   stats,
@@ -212,6 +217,7 @@ export function SettingsView({
             <div>
               <h2>{runtime.label}</h2>
               <p>{runtime.description}</p>
+              {activeRuntime === 'browser-local' && <p>{translate(locale, 'browserLimits')}</p>}
             </div>
             <span>{runtime.state}</span>
           </article>
@@ -304,7 +310,7 @@ export function SettingsView({
             </div>
             <span>{storage.state}</span>
           </article>
-          {activeRuntime === 'browser-local' && (
+          {(activeRuntime === 'browser-local' || activeRuntime === 'desktop-preview') && (
             <article data-testid="browser-storage">
               <HardDrive aria-hidden="true" />
               <div>
@@ -366,6 +372,7 @@ export function SettingsView({
         </div>
       </section>
 
+      {recoveryPanel}
       <section aria-labelledby="settings-capabilities-heading">
         <header className="section-heading">
           <div>
@@ -383,9 +390,11 @@ export function SettingsView({
               <p>{translate(locale, 'theLibraryListeningsNotesAndScores')}</p>
             </div>
             <span>
-              {activeRuntime === 'browser-local' && storageStatus === 'unavailable'
-                ? translate(locale, 'sessionOnly')
-                : translate(locale, 'ready')}
+              {storageStatus === 'pending'
+                ? translate(locale, 'savePending')
+                : storageStatus === 'unavailable'
+                  ? translate(locale, 'sessionOnly')
+                  : translate(locale, 'ready')}
             </span>
           </article>
           <article>
@@ -410,6 +419,8 @@ export function SettingsView({
       <BirdnetSettingsSection locale={locale} />
 
       <SharedPoolSection
+        key={libraryKey ?? activeLibraryPath ?? poolSyncContext?.workspaceId}
+        libraryKey={libraryKey ?? activeLibraryPath ?? poolSyncContext?.workspaceId}
         locale={locale}
         items={items}
         defaultDisplayName={defaultDisplayName}
@@ -533,6 +544,13 @@ export function SettingsView({
 
 function runtimeDetails(profile: SettingsRuntimeProfile, locale: Locale) {
   switch (profile) {
+    case 'desktop-preview':
+      return {
+        icon: Database,
+        label: translate(locale, 'browserDesignPreview'),
+        description: translate(locale, 'previewLimits'),
+        state: translate(locale, 'localNoAccount'),
+      }
     case 'browser-local':
       return {
         icon: Database,
@@ -574,14 +592,14 @@ function storageDetails(
   if (nativeStorage) {
     return {
       description: translate(locale, 'theActiveCestaLibraryKeepsSqlite'),
-      state: 'SQLite · sidecars · originals',
+      state: translate(locale, 'nativeStorageSummary'),
     }
   }
-  if (profile === 'browser-local') {
+  if (profile === 'browser-local' || profile === 'desktop-preview') {
     if (storageStatus === 'unavailable') {
       return {
         description: translate(locale, 'browserStorageIsBlockedOrFull'),
-        state: translate(locale, 'memorySessionOnly'),
+        state: translate(locale, 'saveUnconfirmed'),
       }
     }
     if (storageStatus === 'checking') {

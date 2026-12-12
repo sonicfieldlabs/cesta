@@ -1,6 +1,6 @@
 {
   "name": "@cesta/web",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
   "dependencies": {
     "@cesta/client": "workspace:*",
     "@cesta/domain": "workspace:*",
+    "@cesta/i18n": "workspace:*",
     "@cesta/testing": "workspace:*",
     "@cesta/ui": "workspace:*",
     "react": "^19.3.1",

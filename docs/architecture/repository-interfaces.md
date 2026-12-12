@@ -54,7 +54,12 @@ interface HostedStore {
   saveItems(inputs: SaveItemInput[]): Promise<Item[]>
   retryJob(userId: StableId, jobId: StableId, audit: AuditEvent): Promise<HostedJob>
   queueJob(job: HostedJob, audit: AuditEvent): Promise<HostedJob>
-  saveWorkerItem(item: Item, expectedRevision: number): Promise<Item>
+  saveWorkerItem(
+    item: Item,
+    expectedRevision: number,
+    projection: ItemProjection,
+    job?: Pick<ProcessingJob, 'id' | 'attemptCount'>,
+  ): Promise<Item>
   finalizeUpload(input: FinalizeUploadInput): Promise<Item>
   claimNextJob(workerId: string, startedAt: string, types?: JobType[]): Promise<HostedJob | null>
 }
@@ -68,9 +73,10 @@ interface ObjectStore {
 ```
 
 `NativeItemRepository` delegates sidecar persistence and reload to a Tauri bridge. The local
-library controller owns selection, ingestion progress, and media URL resolution. Its browser
-implementation is explicitly a fixture-driven design preview; only the Tauri implementation
-claims binary preservation or native processing.
+library controller owns selection, ingestion progress, and media URL resolution. The desktop design
+preview simulates its native commands. The regular web app instead uses
+`IndexedDbItemRepository` and `BrowserLocalArchiveStateRepository` with browser media blobs and
+a WAV renderer. Native originals and FFmpeg processing require the installed application.
 
 The batch helper remains controller-agnostic: it imports candidates sequentially so progress can
 name one source, retains per-file failures, and continues with the rest of the recorder folder.
@@ -87,5 +93,5 @@ capability in the current interface.
 Edit recipe creation and versioning remain domain operations. The local render capability invokes
 Tauri without exposing a filesystem path to React. Hosted recipe routes save through the workflow
 authorization boundary and queue `render_edit_recipe`; the worker receives only object-store and
-restricted aggregate persistence capabilities. Its save method permits an append-only attributed
-derivative, not an arbitrary user-facing edit.
+restricted aggregate persistence capabilities. Worker writes require an active lease. They cover derived media, the output
+receipt and technical metadata without replacing the original bytes.

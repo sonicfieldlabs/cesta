@@ -1,6 +1,7 @@
+import { canDecode, renderEditRecipeInBrowser } from '../src/features/item/browserRender.js'
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import type { EditOperation } from '@cesta/domain'
+import type { EditOperation, AudioAsset, Item, EditRecipe } from '@cesta/domain'
 import {
   applyRecipeOperations,
   BrowserRenderError,
@@ -196,4 +197,27 @@ describe('browser render sample rate', () => {
     expect(browserRenderSampleRate(recipe('preserve'), asset())).toBeNull()
     expect(browserRenderSampleRate(recipe('44100'), asset(96_000))).toBe(44_100)
   })
+})
+
+it('rejects excessive decode estimates and honors cancellation before source loading', async () => {
+  const asset = {
+    sampleRateHz: 48000,
+    channels: 2,
+    durationMs: 600000,
+    fileSizeBytes: 1000,
+  } as AudioAsset
+  expect(canDecode(asset)).toBe(false)
+  expect(canDecode({ ...asset, durationMs: 2000 })).toBe(true)
+  const signal = new AbortController()
+  signal.abort()
+  await expect(
+    renderEditRecipeInBrowser(
+      {} as Item,
+      asset,
+      {} as EditRecipe,
+      'blob:test',
+      () => undefined,
+      signal.signal,
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' })
 })

@@ -118,16 +118,15 @@ export function ExerciseRunner({
     .map((id) => lexiconIndex.get(id))
     .filter((entry): entry is LexiconEntry => Boolean(entry))
 
+  const target = items.find((item) => item.id === targetItemId)
   const effectiveProjectId =
-    destination === 'existing'
-      ? (items.find((entry) => entry.id === targetItemId)?.projectId ?? projectId)
-      : projectId
+    destination === 'existing' ? (target?.projectId ?? projectId) : projectId
 
   const canSave =
     Boolean(onSave) &&
     responseBody.trim().length > 0 &&
     Boolean(effectiveProjectId) &&
-    (destination === 'new' ? title.trim().length > 0 : Boolean(targetItemId)) &&
+    (destination === 'new' ? title.trim().length > 0 : Boolean(target)) &&
     !saving
 
   function insertPrompt(promptText: string) {
@@ -375,10 +374,18 @@ export function ExerciseRunner({
             ) : (
               <label className="study-field">
                 <span>{translate(locale, 'targetItem')}</span>
+                {!target && (
+                  <strong role="alert">{translate(locale, 'exerciseTargetMissing')}</strong>
+                )}
                 <select
                   value={targetItemId}
                   onChange={(event) => setTargetItemId(event.target.value as StableId)}
                 >
+                  {!target && (
+                    <option disabled value={targetItemId}>
+                      {translate(locale, 'exerciseTargetMissing')}
+                    </option>
+                  )}
                   {items.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.title}

@@ -46,6 +46,9 @@ jobs:
         run: node .github/scripts/ci-scope.mjs "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
       - name: Verify CI routing policy
         run: node --test .github/tests/*.test.mjs
+      - name: Verify release version agreement
+        if: steps.scope.outputs.run_full == 'true'
+        run: node .github/scripts/release.mjs versions
       - name: Validate administrative documentation changes
         if: steps.scope.outputs.scope == 'documentation'
         env:
@@ -95,6 +98,7 @@ jobs:
             librsvg2-dev \
             patchelf
       - run: pnpm install --frozen-lockfile
+        id: install
         if: steps.scope.outputs.run_checks == 'true'
       - name: Audit all locked dependency scopes
         if: steps.scope.outputs.run_checks == 'true'
@@ -105,3 +109,10 @@ jobs:
       - name: Complete main or sensitive-change qualification
         if: steps.scope.outputs.run_full == 'true'
         run: pnpm check
+      # Still collect the independent browser and sharing results after a native failure.
+      - name: Install Chromium for release checks
+        if: "!cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_full == 'true'"
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Verify browser and sharing release contracts
+        if: "!cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_full == 'true'"
+        run: pnpm test:release

@@ -116,7 +116,18 @@ impl Default for ToolPaths {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct IngestTarget {
+    pub library_id: String,
+    pub expected_revision: Option<i64>,
+    pub asset_id: String,
+    pub sidecar: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IngestRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<IngestTarget>,
     pub source_path: PathBuf,
     pub workspace_id: String,
     pub project_id: String,

@@ -1,0 +1,448 @@
+/* Archive panels use the space left by navigation and the inspector. */
+.library-panel,
+.listening-archive-page {
+  container-type: inline-size;
+  min-width: 0;
+}
+.library-panel {
+  overflow-y: auto;
+}
+.library-panel .item-table-wrap {
+  flex: 1 0 14rem;
+}
+.archive-filter-panel {
+  padding-block: 10px;
+  min-width: 0;
+}
+.archive-filter-summary,
+.archive-filter-panel .filter-band,
+.archive-filter-panel .segmented-control,
+.item-tools,
+.cue-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.archive-filter-panel .filter-band {
+  padding: 10px 0 0;
+  justify-content: flex-start;
+  max-width: 100%;
+}
+.archive-filter-panel .segmented-control {
+  gap: 3px;
+  max-width: 100%;
+  overflow: visible;
+}
+.archive-filter-panel .segmented-control button {
+  white-space: normal;
+  flex: 1 1 auto;
+  padding-inline: 10px;
+}
+.archive-filter-panel .select-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 8px;
+  flex: 1 1 100%;
+  width: 100%;
+}
+.archive-filter-panel .select-filters label,
+.archive-filter-panel .field,
+.archive-filter-panel input {
+  min-width: 0;
+  max-width: 100%;
+}
+.archive-filter-panel .field {
+  flex: 1 1 120px;
+}
+.filter-chip,
+.cue-quick button,
+.cue-quick select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--ctl);
+  font-size: 13px;
+  min-height: 36px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.archive-filter-summary .button {
+  min-height: 40px;
+}
+.item-table th:nth-child(n) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container (max-width:950px) {
+  .item-table,
+  .item-table tbody {
+    display: block;
+  }
+  .item-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .item-table tbody tr {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) minmax(68px, auto);
+    padding: 12px 4px;
+    gap: 5px 8px;
+  }
+  .item-table tbody tr td:nth-child(n) {
+    grid-column: 2;
+    grid-row: auto;
+    display: block;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    white-space: normal;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .item-table tbody tr td.selection-cell {
+    grid-area: 1/1;
+  }
+  .item-table tbody tr td:last-child {
+    grid-area: 1/3;
+    align-self: center;
+  }
+  .item-table tbody tr td:has(.status-label) {
+    grid-area: 2/3;
+  }
+  .item-table tbody tr td.title-cell:first-child {
+    grid-column: 1/3;
+  }
+  .item-table .title-cell strong,
+  .item-table .title-cell button,
+  .item-table .row-visual {
+    max-width: 100%;
+  }
+  .item-table .title-cell strong {
+    font-size: 17px;
+  }
+  .item-table .row-selector,
+  .item-table td:last-child button {
+    min-width: 34px;
+    min-height: 36px;
+  }
+}
+.editor-header .editor-title-row {
+  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  grid-template-areas: 'back title status save' 'tools tools tools tools';
+  gap: 10px;
+}
+.editor-title-row .back-button {
+  grid-area: back;
+}
+.editor-title-row .editor-title-input {
+  grid-area: title;
+}
+.editor-title-row .status-label {
+  grid-area: status;
+  display: inline-flex;
+}
+.editor-header .editor-title-row > .item-save {
+  grid-area: save;
+  min-height: 44px;
+}
+.item-tools {
+  grid-area: tools;
+}
+.item-tools .button,
+.item-tools summary {
+  min-height: 40px;
+  font-size: 13px;
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: normal;
+}
+.item-tools details {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.editor-tabs {
+  overflow-x: auto;
+}
+.editor-tabs button {
+  flex-shrink: 0;
+}
+.media-controls .play-button {
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.media-controls {
+  flex-wrap: wrap;
+  height: auto;
+}
+:where(button, a, select, input, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.search-field:focus-within,
+.map-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.status-label[data-status='draft'],
+.inbox-record .issue-labels small,
+.context-field[data-warning='true'] div select {
+  color: var(--ink);
+  background: var(--well);
+  font-size: 12px;
+}
+.daw-clip.semantic-cue-clip .daw-clip-label :is(span, strong) {
+  color: var(--ink);
+  background: var(--ctl);
+  font-size: 11px;
+}
+.compact-scores.button,
+.compact-archive.button,
+.map-results-toggle.button {
+  display: none;
+}
+.cue-quick {
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.cue-quick label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 170px;
+  font-size: 12px;
+}
+.cue-quick select {
+  width: 100%;
+}
+.map-page-v2,
+.map-page-v2 > * {
+  min-width: 0;
+}
+.map-page-v2 {
+  grid-template-columns: minmax(0, 1fr);
+}
+.map-page-v2 .map-filterbar {
+  grid-template-columns: minmax(140px, 1fr) minmax(100px, 150px) minmax(100px, 150px) auto;
+}
+.map-page-v2 .map-workspace {
+  grid-template-columns: minmax(190px, 23%) minmax(0, 1fr) minmax(210px, 28%);
+}
+.map-header-actions,
+.map-page-header {
+  flex-wrap: wrap;
+}
+.map-page-v2 .map-draw-toolbar {
+  max-width: calc(100% - 62px);
+  flex-wrap: wrap;
+}
+.map-page-v2 .map-draw-toolbar button {
+  min-height: 36px;
+}
+.workstation-composer .daw-transport {
+  flex-wrap: wrap;
+  min-width: 0;
+  height: auto;
+  overflow: visible;
+}
+.workstation-composer .daw-transport .composer-project {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+}
+.composer-project select {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 1180px) {
+  .map-page-v2 .map-filterbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .map-page-v2 .map-filterbar > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .map-search,
+  .map-scope-control {
+    grid-column: 1/-1;
+  }
+  .map-scope-control button {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: normal;
+  }
+  .map-page-v2 .map-workspace {
+    grid-template-columns: minmax(175px, 25%) minmax(0, 1fr);
+  }
+  .map-page-v2 .location-inspector {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    max-height: 40%;
+    overflow: auto;
+  }
+}
+@media (max-width: 860px) {
+  .editor-header .editor-title-row {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    grid-template-areas: 'back title title' 'status save save' 'tools tools tools';
+    gap: 6px;
+  }
+  .editor-title-row .editor-title-input {
+    font-size: 25px;
+  }
+  .item-tools .button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+  .library-panel .item-table-wrap {
+    flex: auto;
+  }
+  .map-page-v2 {
+    height: auto;
+    min-height: 0;
+    grid-template-rows: auto;
+    overflow: visible;
+    padding-bottom: 90px;
+  }
+  .map-page-v2 .map-page-header,
+  .map-page-v2 .map-header-actions {
+    display: flex;
+    align-items: stretch;
+    height: auto;
+    gap: 8px;
+  }
+  .map-page-v2 .map-header-actions {
+    width: 100%;
+  }
+  .map-header-actions .button {
+    flex: auto;
+    white-space: normal;
+    min-height: 44px;
+    max-width: 100%;
+  }
+  .map-page-v2 .map-workspace {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+  }
+  .map-results-toggle.button,
+  .compact-scores.button,
+  .compact-archive.button {
+    display: flex;
+    min-height: 42px;
+  }
+  .map-result-rail[data-open='true'] {
+    display: grid;
+    max-height: 270px;
+  }
+  .map-workspace .map-stage {
+    position: relative;
+    inset: auto;
+    min-height: clamp(360px, 60dvh, 650px);
+  }
+  .map-page-v2 .location-inspector {
+    position: static;
+    width: 100%;
+    max-height: none;
+    overflow: visible;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .map-page-v2 .map-draw-toolbar button {
+    flex: auto;
+  }
+  .map-page-v2 .location-privacy-warning {
+    display: block;
+  }
+  .map-page-v2 .map-statusbar {
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .map-page-v2 .map-coordinate-entry {
+    max-width: calc(100% - 24px);
+  }
+  :is(.projects-page, .study-page)
+    :is(div, section, header, label, fieldset, article, select, input, textarea) {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  :is(.projects-page, .study-page)
+    :is(.page-heading, .section-heading, .heading-actions, .template-field-actions) {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  :is(.projects-page, .study-page) button {
+    white-space: normal;
+    height: auto;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .workstation-composer[data-index='false'] .composer-index,
+  .workstation-editor-layout[data-archive='false'] .composer-archive-rail {
+    display: none;
+  }
+  .workstation-composer,
+  .workstation-editor-layout,
+  .workstation-composer .composer-workspace,
+  .workstation-composer .workstation-score-editor {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .workstation-composer .composer-archive-results {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    overflow: auto;
+  }
+  .workstation-composer .daw-transport {
+    position: sticky;
+    top: 0;
+    z-index: 8;
+    display: flex;
+    flex-wrap: wrap;
+    height: auto;
+    gap: 6px;
+    background: var(--ctl);
+  }
+  .workstation-composer .workstation-cue-inspector {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+    gap: 10px;
+    overflow: visible;
+    max-width: 100%;
+    height: auto;
+  }
+  .workstation-cue-inspector > * {
+    min-width: 0;
+  }
+  .workstation-composer .daw-session {
+    min-height: 300px;
+    max-height: 55dvh;
+    overflow: auto;
+  }
+  .workstation-composer .composer-archive-rail {
+    max-height: 45dvh;
+    overflow: auto;
+  }
+  .cue-quick button,
+  .cue-quick select {
+    min-height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .projects-page :is(.template-field-list > *, .template-field-labels, .template-add-field) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

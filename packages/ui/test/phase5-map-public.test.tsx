@@ -15,6 +15,7 @@ import {
   searchLocalArchivePlaces,
   searchPlacesOnline,
 } from '../src/features/map/placeSearch.js'
+import { publicPlaceLabel } from '../src/public/placeLabel.js'
 import { PublicPlayer } from '../src/public/PublicPlayer.js'
 import { PublicProjectApp } from '../src/public/PublicProjectApp.js'
 
@@ -266,6 +267,40 @@ describe('Phase 5 — PublicPlayer & PublicProjectApp UX Polish', () => {
     listeningRecords: [],
   }
 
+  it('offers selectable credit and every listening without playable media or clipboard permission', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('blocked')) },
+    })
+    render(
+      <PublicPlayer
+        item={{
+          ...itemOne,
+          audioAssets: [],
+          listeningRecords: [
+            ...itemOne.listeningRecords,
+            ...[itemTwo, itemOne].map((entry, i) => ({
+              ...itemOne.listeningRecords[0]!,
+              id: entry.id,
+              body: 'More ' + i,
+            })),
+          ],
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Copy citation/i }))
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox')).value).toContain(
+      'Harbor foghorns',
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Show all listening/i }))
+    expect(screen.getByText(/More 1/)).toBeInTheDocument()
+  })
+  it('localizes protected locations without translating authored exact labels', () => {
+    expect(publicPlaceLabel({ privacy: 'area_only', label: 'Generalized location' }, 'es')).toBe(
+      'Área pública generalizada',
+    )
+    expect(publicPlaceLabel({ privacy: 'exact', label: 'Harbour' }, 'es')).toBe('Harbour')
+  })
   it('exposes playback speed controls, tags, listening notes, and citation copy on PublicPlayer', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {

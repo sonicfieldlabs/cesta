@@ -125,6 +125,67 @@ fn copy_closed_library(source: &Path, destination: &Path) {
 }
 
 #[test]
+fn attach_ingested_audio_to_an_existing_item() {
+    require_tool("ffprobe");
+    require_tool("ffmpeg");
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let root = temporary.path().join("attachment-library");
+    let library = CestaLibrary::initialize(&root).expect("initialize");
+    let mut target = minimal_sidecar(1, "Existing listening");
+    let mut input = request(&fixture_path());
+    input.workspace_id = target["workspace_id"].as_str().unwrap().into();
+    input.project_id = target["project_id"].as_str().unwrap().into();
+    input.owner_user_id = target["owner_user_id"].as_str().unwrap().into();
+    input.created_by_user_id.clone_from(&input.owner_user_id);
+    input.activity_id = None;
+    input.visibility = "private".into();
+    library
+        .save_item_sidecar(&target, None)
+        .expect("save target");
+
+    let asset_id = cesta_desktop_native::new_stable_id();
+    target["revision"] = json!(2);
+    target["derived_kind"] = json!("recording");
+    target["audio_assets"] = json!([{"id":asset_id,"item_id":target["id"],"role":"original",
+        "original_filename":"fixture.wav","sha256":EXPECTED_FIXTURE_SHA256,"file_size_bytes":fs::metadata(fixture_path()).unwrap().len()}]);
+    target["capture_events"] = json!([{"id":cesta_desktop_native::new_stable_id(),"item_id":target["id"],"asset_id":asset_id,
+        "equipment":{"recorder":"test recorder"},"recordist_identity_ids":[input.owner_user_id],"custom_fields":{},
+        "created_at":target["created_at"],"updated_at":target["updated_at"],"revision":1}]);
+    input.target = Some(cesta_desktop_native::IngestTarget {
+        library_id: library.manifest().library_id.clone(),
+        expected_revision: Some(1),
+        asset_id: asset_id.clone(),
+        sidecar: target.clone(),
+    });
+    let imported = library
+        .ingest_audio(&input)
+        .expect("attach preserved audio to target");
+    assert_eq!(imported.asset_id, asset_id);
+    assert_eq!(
+        imported.item_sidecar["capture_events"][0]["equipment"]["recorder"],
+        "test recorder"
+    );
+    assert!(matches!(
+        library.ingest_audio(&input),
+        Err(cesta_desktop_native::CestaNativeError::RevisionConflict { .. })
+    ));
+    drop(library);
+    let reopened = CestaLibrary::open(&root).expect("reopen");
+    let items = reopened.list_item_sidecars().expect("read saved items");
+    assert_eq!(items.len(), 1, "temporary ingest Item must not remain");
+    assert_eq!(items[0]["id"], target["id"]);
+    assert_eq!(
+        items[0]["audio_assets"][0]["sha256"],
+        EXPECTED_FIXTURE_SHA256
+    );
+    assert_eq!(
+        items[0]["capture_events"][0]["asset_id"],
+        items[0]["audio_assets"][0]["id"]
+    );
+    assert_eq!(sha256(&imported.original_path), EXPECTED_FIXTURE_SHA256);
+}
+
+#[test]
 fn cold_library_backup_restores_metadata_and_original_bytes() {
     require_tool("ffprobe");
     require_tool("ffmpeg");
@@ -139,9 +200,21 @@ fn cold_library_backup_restores_metadata_and_original_bytes() {
             &|_| {},
         )
         .expect("ingest original");
+    let note_bytes = b"portable-note-attachment";
+    let mut upload = library.begin_upload(1024).expect("begin attachment");
+    upload.write(note_bytes).expect("write attachment");
+    let attachment = library
+        .store_uploaded_object(upload.finish().expect("finish"), "txt", None)
+        .expect("store note file");
+    let workstation = json!({
+        "format": "cesta-workstation-state@0.3",
+        "notes": [{"id":"urn:uuid:019c0000-0000-7000-8000-000000000901",
+            "attachments":[{"storageUri": attachment.storage_uri,"sha256":attachment.sha256}]}],
+        "scores": []
+    });
     library
         .save_local_state(
-            &json!({ "value": { "projects": [], "activities": [], "projectTemplates": [], "attribution": { "displayName": "Backup test" }, "workstation": "notes" } }),
+            &json!({ "value": { "projects": [], "activities": [], "projectTemplates": [], "attribution": { "displayName": "Backup test" }, "workstation": workstation.to_string() } }),
             0,
         )
         .expect("save local archive");
@@ -157,6 +230,27 @@ fn cold_library_backup_restores_metadata_and_original_bytes() {
     let restored = CestaLibrary::open(&backup).expect("open restored library");
     assert_eq!(restored.manifest().library_id, original_id);
     assert_eq!(restored.status().expect("restored status").item_count, 1);
+    let document = restored
+        .read_local_state()
+        .expect("state")
+        .expect("document");
+    let saved: Value = serde_json::from_str(
+        document["value"]["workstation"]
+            .as_str()
+            .expect("workstation"),
+    )
+    .expect("read workstation");
+    let note_file = &saved["notes"][0]["attachments"][0];
+    let path = restored
+        .resolve_relative(note_file["storageUri"].as_str().expect("note URI"))
+        .expect("portable note path");
+    assert!(
+        path.canonicalize()
+            .expect("note path")
+            .starts_with(backup.canonicalize().expect("backup path"))
+    );
+    assert_eq!(sha256(&path), note_file["sha256"]);
+    assert_eq!(fs::read(path).expect("reopen note"), note_bytes);
     assert_eq!(
         sha256(&backup.join(relative_original)),
         EXPECTED_FIXTURE_SHA256
@@ -1144,6 +1238,7 @@ fn imports_the_same_original_into_two_items() {
 
 fn request(source_path: &Path) -> IngestRequest {
     IngestRequest {
+        target: None,
         source_path: source_path.to_path_buf(),
         workspace_id: "urn:uuid:01990a00-0000-7000-8000-000000000001".into(),
         project_id: "urn:uuid:01990a00-0000-7000-8000-000000000002".into(),

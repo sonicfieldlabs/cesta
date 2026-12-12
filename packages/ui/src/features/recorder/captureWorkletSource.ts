@@ -37,6 +37,7 @@ class CestaFieldCaptureProcessor extends AudioWorkletProcessor {
   command(data) {
     if (data.type === 'record') {
       this.channels = Math.max(1, Math.min(2, data.channels || 1));
+      this.maxFrames = data.maxFrames ?? Infinity;
       this.chunkFrames = data.chunkFrames || this.chunkFrames;
       this.buffer = new Int16Array(this.chunkFrames * this.channels);
       this.frames = 0;
@@ -191,6 +192,12 @@ class CestaFieldCaptureProcessor extends AudioWorkletProcessor {
         this.frames += 1;
         this.recordedFrames += 1;
         if (this.frames >= this.chunkFrames) this.flush();
+        if (this.recordedFrames >= this.maxFrames) {
+          this.recording = false;
+          this.flush();
+          this.port.postMessage({ type: 'limit' });
+          break;
+        }
       }
     }
 

@@ -28,7 +28,8 @@ export type NavigationSection =
   | 'profile'
   | 'settings'
 
-export type RuntimeProfile = 'browser-local' | 'desktop-local' | 'local-server' | 'hosted-server'
+export type RuntimeProfile =
+  'browser-local' | 'desktop-preview' | 'desktop-local' | 'local-server' | 'hosted-server'
 
 export interface MapProviderConfig {
   style: string | Record<string, unknown>

@@ -8,13 +8,13 @@ import { relaunch } from '@tauri-apps/plugin-process'
  */
 export const tauriDesktopUpdater: DesktopUpdater = {
   async check() {
-    const update = await check()
+    const update = await check({ timeout: 15000 })
     if (!update) return null
     return {
       version: update.version,
       ...(update.body ? { notes: update.body } : {}),
       install: async () => {
-        await update.downloadAndInstall()
+        await update.downloadAndInstall(undefined, { timeout: 300000 })
         await relaunch()
       },
     }

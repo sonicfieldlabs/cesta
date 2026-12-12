@@ -8,13 +8,13 @@ workflow artifact but never creates a Release.
 
 1. **Version agreement.** `node .github/scripts/release.mjs versions vX.Y.Z` compares the tag with
    every `package.json` (root, `apps/*`, `packages/*`), `apps/desktop/src-tauri/tauri.conf.json`
-   and both `Cargo.toml` files. Any difference fails the run. Today the library packages and
-   `crates/desktop-native` are at 0.1.0 while the apps are at 0.1.1, so the check fails until the
-   next release bumps them all together.
+   and both `Cargo.toml` files. Any difference fails the run. Check the current tree with
+   `node .github/scripts/release.mjs versions`. For an approved release, choose a new unused
+   version, update all sources and lockfiles together and re-run all checks. Never reuse a tag.
 2. **Release notes.** The run fails when `CHANGELOG.md` has no `## X.Y.Z` section. That section is
    the Release body and the `notes` field of `latest.json`, which the in-app update prompt shows.
-3. **CI on the exact commit.** The run fails unless `CI.yml` has a successful run for the tagged
-   commit. That run includes `pnpm check` and the PostgreSQL integration tests. Dispatch CI first.
+3. **CI on the exact commit.** The run fails unless `ci.yml` has a successful run for the tagged
+   commit. Require the full run with `pnpm check`, PostgreSQL, browser and sharing results.
 4. **Signing key present.** The run fails before building if `TAURI_SIGNING_PRIVATE_KEY` is empty.
 5. **Complete artifacts.** The run fails unless there is exactly one `.dmg`, exactly one
    `.app.tar.gz`, its `.sig` signature, and a written `latest.json`. A Release without a signature
@@ -27,25 +27,15 @@ stable lint cannot turn the gates red without a code change.
 ## Updater signing key
 
 The updater verifies each update against the public key in `tauri.conf.json`
-(`plugins.updater.pubkey`). The matching private key and its password are the repository secrets
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Until both exist, the release
-workflow stops before building.
+(`plugins.updater.pubkey`). Use repository secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` for the matching private
+key and password. The workflow explicitly checks for a key. An encrypted key also needs its
+correct password to sign.
 
-If the private key for the public key now in `tauri.conf.json` is not at hand (it was made on the
-previous computer), generate a new pair. No released build (0.1.x) ever offered an update, so a new
-key pair breaks nothing:
-
-1. Generate the pair on a trusted computer, with a password:
-   `pnpm --filter @cesta/desktop tauri signer generate -w ~/.tauri/cesta-updater.key`
-   This writes `cesta-updater.key` (private) and `cesta-updater.key.pub` (public).
-2. Put the contents of `cesta-updater.key.pub` into `plugins.updater.pubkey` in
-   `apps/desktop/src-tauri/tauri.conf.json`, in a commit before the release.
-3. Store the secrets in the repository (Settings → Secrets and variables → Actions), or with the
-   GitHub CLI: `gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/cesta-updater.key` and
-   `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (it prompts for the value).
-4. Keep an offline backup of the private key and its password (for example in a password manager
-   and on an encrypted drive). If the key is lost, installed copies cannot verify any later update
-   and must be reinstalled by hand. Never commit the private key.
+Keep the original signing identity and its recovery copy secure. A key change can make updates
+unverifiable for existing installations. If the key is unavailable, stop distribution and plan
+a trusted recovery or reinstall. Never commit a private key or change the embedded public key
+as a workaround for a failed release check.
 
 ## macOS signing and architectures
 
@@ -61,8 +51,18 @@ key pair breaks nothing:
 
 ## Update prompt in the app
 
-Settings → Operational overview → Desktop updates checks for an update. Cesta also checks once at
-startup, quietly. A found update is announced once and offered in Settings with its version and
-notes, and is installed only when the user chooses "Install and restart". If the update server
-cannot be reached (offline use), the failure is logged to the console and Settings shows a neutral
-note, not an error.
+Settings → Operational overview → Desktop updates shows the version and update source.
+Cesta also checks quietly at startup. A late result cannot replace an active manual check
+or installation. Review the notes, finish saves and make a closed Library backup before
+choosing **Install and restart**. An unreachable service leaves the installed application usable.
+
+## Recovery rehearsal
+
+Use a disposable copy of a [closed Library](../architecture/local-backup-restore.md#desktop)
+and the last qualified installer. Import a fixture, verify the original and sidecars, then
+reopen a separately restored copy. Confirm a failed signature or interrupted download leaves
+the current installation usable. With an authorized signed candidate, install and restart,
+verify the application version and compare Library identity, records, attachments and hashes.
+For rollback quit Cesta, restore the previous trusted package and open a separate copy of
+the matching **pre-upgrade** Library. Preserve the failed copy and newer work for review.
+An unsigned harness or design preview cannot verify the signed update path.

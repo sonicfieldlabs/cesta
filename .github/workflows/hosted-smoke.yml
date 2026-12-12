@@ -28,6 +28,7 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U cesta_owner -d cesta"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
+      CESTA_REQUIRE_POSTGRES_TESTS: '1'
       CESTA_TEST_POSTGRES_URL: postgresql://cesta_owner:cesta_ci_test@127.0.0.1:5432/cesta
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,9 +62,8 @@ jobs:
     timeout-minutes: 20
     needs: check
     env:
-      POSTGRES_PASSWORD: cesta_compose_test
+      CESTA_DISPOSABLE_SMOKE: '1'
       CESTA_BOOTSTRAP_EMAIL: local-test@example.test
-      CESTA_BOOTSTRAP_INVITE_TOKEN: cesta_ci_invite_token_00000000000000000000000000000000
       CESTA_SITE_ADDRESS: http://localhost
       CESTA_PUBLIC_EMBED_ORIGIN: https://embed.example.test
       CESTA_HTTP_PORT: '18080'
@@ -75,6 +75,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Generate private credentials for this run
+        run: |
+          umask 077
+          echo "CESTA_SMOKE_STATE_FILE=$RUNNER_TEMP/cesta-session.json" >> "$GITHUB_ENV"
+          for name in POSTGRES_PASSWORD CESTA_BOOTSTRAP_INVITE_TOKEN; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
       - name: Build and start disposable hosted stack
         run: docker compose up --build -d db api worker web
       - name: Check API, worker and public web
@@ -85,6 +94,7 @@ jobs:
           curl -fsSI http://localhost:18080/ | grep -qi 'microphone=(self)'
           curl -fsSI http://localhost:18080/public/projects/test | grep -qi "frame-ancestors 'self' https://embed.example.test"
           timeout 180 sh -c 'until docker compose ps --format json | jq -e "select(.Service == \"worker\" and .Health == \"healthy\")" > /dev/null; do sleep 3; done'
+          timeout 180 sh -c 'until curl -fsS http://localhost:18080/api/v1/ready; do sleep 2; done'
       - name: Upload and render fixture
         run: node deploy/scripts/hosted-smoke.mjs
       - name: Restart and verify preserved media
@@ -92,6 +102,23 @@ jobs:
           docker compose restart api worker web
           timeout 180 sh -c 'until curl -fsS http://localhost:18080/api/v1/health | jq -e ".service == \"cesta-api\""; do sleep 3; done'
           node deploy/scripts/hosted-smoke.mjs
+      - name: Exercise roles, public files and revocation
+        run: node deploy/scripts/hosted-matrix.mjs
+      - name: Verify a fresh restore and return to the original pair
+        run: |
+          docker compose run --rm --no-deps -e CESTA_BACKUP_ONCE=true backup
+          docker compose exec -T db createdb -U cesta_owner -T template0 cesta_drill
+          docker compose stop web worker api
+          docker compose run --rm --no-deps --entrypoint sh \
+            -v cesta_object_data_drill:/restore \
+            -e PGDATABASE=cesta_drill -e CESTA_RESTORE_CONFIRM=db:5432/cesta_drill \
+            backup -ec 'set -- /backups/cesta-*; test "$#" -eq 1; sh /opt/cesta/restore.sh "$1" /restore; chown -R 1000:1000 /restore'
+          for generation in _drill ''; do
+            CESTA_GENERATION="$generation" docker compose up -d --no-deps --force-recreate api worker web
+            timeout 180 sh -c 'until curl -fsS http://localhost:18080/api/v1/ready; do sleep 2; done'
+            node deploy/scripts/hosted-smoke.mjs
+            docker compose stop web worker api
+          done
       - name: Stack logs
         if: failure()
         run: docker compose logs --no-color --tail=150
@@ -99,4 +126,5 @@ jobs:
         if: always()
         run: |
           docker compose down -v --remove-orphans
-          rm -f /tmp/cesta-hosted-smoke-state.json
+          docker volume rm cesta_object_data_drill || true
+          rm -f "$RUNNER_TEMP/cesta-session.json"

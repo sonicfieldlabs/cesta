@@ -1,3 +1,4 @@
+import { dependsOnItem } from '../../features/composer/scoreReferences.js'
 import { type Item } from '@cesta/domain'
 import { primaryAudioAsset } from '../../utils.js'
 import { useArchive } from '../ArchiveContext.js'
@@ -11,6 +12,7 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
     attachmentResolver,
     localContributor,
     items,
+    workstationState,
     projects,
     activities,
     projectTemplates,
@@ -30,6 +32,16 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
   return (
     <ItemEditor
       item={openItem}
+      archiveItems={items}
+      referencedAssets={
+        new Set(
+          workstationState.scores.flatMap((score) =>
+            score.tracks.flatMap((track) =>
+              track.kind === 'sound' ? track.cues.map((cue) => cue.audioAssetId) : [],
+            ),
+          ),
+        )
+      }
       projects={projects}
       activities={activities}
       users={effectiveUsers}
@@ -50,6 +62,9 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
       }}
       onDirtyChange={setEditorDirty}
       onSave={saveItem}
+      dependentScores={workstationState.scores
+        .filter((score) => dependsOnItem(score, openItem))
+        .map((score) => score.title)}
       onArchive={archiveItem}
       onAttachNativeAudio={
         localLibrary?.mode === 'native' && localLibrary.saveRecording

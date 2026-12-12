@@ -91,7 +91,14 @@ describe('location privacy', () => {
   })
 
   it('exports only public geometry in public mode', () => {
-    const item = { title: 'Mapped item', locations: [location] } as unknown as Item
+    const item = {
+      title: 'Mapped item',
+      status: 'published',
+      visibility: 'public',
+      rights: { publicationAllowed: true, consentStatus: 'granted', sensitivity: 'normal' },
+      locations: [location],
+    } as unknown as Item
+    expect(itemsToFeatureCollection([item], 'public', { templates: [] }).features).toEqual([])
     const collection = itemsToFeatureCollection([item], 'public')
     expect(collection.features[0]?.geometry).toEqual(publicGridCellForPoint(exactPoint, 'blurred'))
     expect(JSON.stringify(collection)).not.toContain('-75.7861')
@@ -152,6 +159,9 @@ describe('location privacy', () => {
   it('filters by viewport, role, geometry type, and geometry scope', () => {
     const item = {
       title: 'Mapped item',
+      status: 'published',
+      visibility: 'public',
+      rights: { publicationAllowed: true, consentStatus: 'granted', sensitivity: 'normal' },
       summary: '',
       tags: [],
       locations: [location],

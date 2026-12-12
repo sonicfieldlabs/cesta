@@ -21,6 +21,8 @@ export type IngestStage =
   | 'failed'
 
 export interface ImportCandidate {
+  sha256?: string
+  libraryId?: string
   path: string
   name: string
   sizeBytes: number
@@ -37,6 +39,7 @@ export interface IngestProgress {
 }
 
 export interface IngestRequest {
+  target?: { libraryId: string; assetId: StableId; sidecar: unknown; expectedRevision?: number }
   sourcePath: string
   workspaceId: StableId
   projectId: StableId
@@ -175,6 +178,10 @@ export interface LocalLibraryController {
    * Library's content-addressed object store. Sent in chunks, not as one copy.
    */
   saveAttachment?(data: Blob, filename: string): Promise<SavedAttachmentResult>
+  /** Read-only inventory of content-addressed originals, including unlinked files. */
+  inventoryObjects?(
+    expectedLibraryId: string,
+  ): Promise<{ storageUri: string; sha256: string; sizeBytes: number }[]>
   /**
    * Stores a file from a complete Project bundle in the content-addressed object store. The
    * Library refuses bytes whose SHA-256 differs from the checksum the bundle recorded.
@@ -199,7 +206,7 @@ export interface LocalLibraryController {
     onProgress: (progress: EditRenderProgress) => void,
   ): Promise<EditRenderResult>
   resolveMediaSources(item: Item, asset: AudioAsset): MediaSources
-  resolveAttachmentUrl?(item: Item, attachment: MediaAttachment): string | undefined
+  resolveAttachmentUrl?(item: Pick<Item, 'id'>, attachment: MediaAttachment): string | undefined
 }
 
 export async function importAudioBatch(

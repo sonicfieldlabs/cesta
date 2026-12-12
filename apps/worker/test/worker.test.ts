@@ -1,3 +1,4 @@
+import appPackage from '../package.json' with { type: 'json' }
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
@@ -83,7 +84,7 @@ describe('worker contracts', () => {
       clock: () => new Date('2026-08-10T14:00:00.000Z'),
     })
     expect(processed?.job.state).toBe('succeeded')
-    expect(processed?.job.toolVersions.uploadVerifier).toBe('cesta-server-0.1.0')
+    expect(processed?.job.toolVersions.uploadVerifier).toBe(`cesta-server-${appPackage.version}`)
     expect(settled).toEqual(processed?.job)
   })
 
@@ -284,7 +285,7 @@ describe('worker contracts', () => {
     expect(preview?.ingestStatus).toBe('ready')
     expect(await objectStore.head(preview!.storageUri)).toBeTruthy()
     const derivatives = current.customFields['cesta:derivatives'] as Record<string, string>
-    expect(derivatives?.waveform_peaks).toContain('waveform-peaks.json')
+    expect(derivatives?.waveform_peaks).toMatch(/^objects\/sha256\/[a-f0-9]{2}\/[a-f0-9]{64}$/u)
     expect(await objectStore.head(derivatives.waveform_peaks!)).toBeTruthy()
   })
 })

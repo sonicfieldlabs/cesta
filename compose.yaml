@@ -31,7 +31,8 @@ services:
     environment:
       PGHOST: db
       PGPORT: 5432
-      PGDATABASE: cesta
+      CESTA_GENERATION: ${CESTA_GENERATION:-}
+      PGDATABASE: cesta${CESTA_GENERATION:-}
       PGUSER: cesta_owner
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CESTA_API_HOST: 0.0.0.0
@@ -41,6 +42,7 @@ services:
       CESTA_BOOTSTRAP_INVITE_TOKEN: ${CESTA_BOOTSTRAP_INVITE_TOKEN:?Set CESTA_BOOTSTRAP_INVITE_TOKEN in .env}
       CESTA_MAX_UPLOAD_BYTES: ${CESTA_MAX_UPLOAD_BYTES:-21474836480}
       CESTA_RUN_MIGRATIONS: 'true'
+      CESTA_REQUIRE_WORKER: 'true'
       # The API is reachable only through Caddy, which sets X-Forwarded-For.
       CESTA_TRUST_PROXY_HOPS: '1'
       CESTA_PUBLIC_APP_ORIGIN: ${CESTA_PUBLIC_APP_ORIGIN:-}
@@ -73,11 +75,13 @@ services:
     environment:
       PGHOST: db
       PGPORT: 5432
-      PGDATABASE: cesta
+      CESTA_GENERATION: ${CESTA_GENERATION:-}
+      PGDATABASE: cesta${CESTA_GENERATION:-}
       PGUSER: cesta_owner
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CESTA_WORKER_ID: single-node-worker
       CESTA_WORKER_POLL_MS: 1000
+      CESTA_WORKER_PROGRESS_FILE: /tmp/cesta-progress
       CESTA_OBJECT_ROOT: /var/lib/cesta/objects
       # Jobs copy a source (up to CESTA_MAX_UPLOAD_BYTES) and write a render next to it, so the
       # working space is disk-backed rather than a size-capped tmpfs.
@@ -93,7 +97,7 @@ services:
           'CMD',
           'node',
           '-e',
-          "require('node:fs').accessSync('/var/lib/cesta/objects', require('node:fs').constants.R_OK | require('node:fs').constants.W_OK); require('node:child_process').execFileSync('ffmpeg', ['-version'], {stdio:'ignore'})",
+          "if(Date.now()-require('node:fs').statSync(process.env.CESTA_WORKER_PROGRESS_FILE).mtimeMs>90000)process.exit(1); require('node:fs').accessSync(process.env.CESTA_OBJECT_ROOT, require('node:fs').constants.R_OK | require('node:fs').constants.W_OK); require('node:child_process').execFileSync('ffmpeg', ['-version'], {stdio:'ignore'})",
         ]
       interval: 30s
       timeout: 10s
@@ -110,6 +114,7 @@ services:
       api:
         condition: service_healthy
     environment:
+      CESTA_CONNECT_ORIGINS: ${CESTA_CONNECT_ORIGINS:-}
       CESTA_SITE_ADDRESS: ${CESTA_SITE_ADDRESS:-http://localhost}
       CESTA_PUBLIC_EMBED_ORIGIN: ${CESTA_PUBLIC_EMBED_ORIGIN:-https://example.invalid}
     ports:
@@ -131,13 +136,16 @@ services:
     environment:
       PGHOST: db
       PGPORT: 5432
-      PGDATABASE: cesta
+      CESTA_GENERATION: ${CESTA_GENERATION:-}
+      PGDATABASE: cesta${CESTA_GENERATION:-}
       PGUSER: cesta_owner
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CESTA_BACKUP_RETENTION_DAYS: ${CESTA_BACKUP_RETENTION_DAYS:-30}
       CESTA_OBJECT_ROOT: /objects
     entrypoint: ['/bin/sh', '/opt/cesta/backup.sh']
     volumes:
+      - ./deploy/scripts/references.sql:/opt/cesta/references.sql:ro
+      - ./deploy/scripts/check-objects.sh:/opt/cesta/check-objects.sh:ro
       - ./deploy/scripts/backup.sh:/opt/cesta/backup.sh:ro
       - ./deploy/scripts/restore.sh:/opt/cesta/restore.sh:ro
       - object_data:/objects:ro
@@ -148,6 +156,7 @@ services:
 volumes:
   postgres_data:
   object_data:
+    name: ${COMPOSE_PROJECT_NAME:-cesta}_object_data${CESTA_GENERATION:-}
   worker_tmp:
   backup_data:
   caddy_data:

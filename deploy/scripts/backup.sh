@@ -2,6 +2,8 @@
 set -eu
 
 umask 077
+export COPYFILE_DISABLE=1
+scripts="$(cd "$(dirname "$0")" && pwd)"
 
 backup_root="${CESTA_BACKUP_ROOT:-/backups}"
 object_root="${CESTA_OBJECT_ROOT:-/objects}"
@@ -47,21 +49,51 @@ create_backup() {
     return 1
   fi
 
+  if [ -n "${CESTA_GENERATION:-}" ]; then
+    id="$(psql -XqAt -v ON_ERROR_STOP=1 -c 'select id from cesta.restore_identity')"
+    test -n "$id" && test "$id" = "$(cat "$object_root/.cesta-restore")" || exit 65
+  fi
   mkdir "$active_partial"
   database_dump="$active_partial/database.dump"
   object_archive="$active_partial/objects.tar.gz"
 
-  pg_dump --format=custom --file="$database_dump"
-  tar -czf "$object_archive" -C "$object_root" .
-
-  latest_migration="$({
-    psql --tuples-only --no-align --command \
-      'select version from cesta.schema_migrations order by version desc limit 1' 2>/dev/null
-  } || printf '%s' 'unknown')"
-  [ -n "$latest_migration" ] || latest_migration='unknown'
+  # The exported snapshot remains valid only while this psql transaction is open.
+  (
+    cd "$active_partial"
+    psql -XqAt -v ON_ERROR_STOP=1 -v refs="$scripts/references.sql" <<'SQL'
+begin isolation level repeatable read read only;
+select pg_export_snapshot() as snapshot \gset
+\setenv CESTA_SNAPSHOT :snapshot
+\! pg_dump --format=custom --snapshot="$CESTA_SNAPSHOT" --file=database.dump && touch dump.ok
+\o migration
+select version from cesta.schema_migrations order by version desc limit 1;
+\o OBJECTS
+\i :refs
+\o
+commit;
+SQL
+    test -f dump.ok
+    rm dump.ok
+  )
+  pg_restore --list "$database_dump" >/dev/null
+  latest_migration="$(cat "$active_partial/migration")"
+  test -n "$latest_migration"
+  index="$active_partial/OBJECTS"
+  sh "$scripts/check-objects.sh" "$index"
+  cut -c67- "$index" > "$active_partial/list"
+  tar -czf "$object_archive" -C "$object_root" -T "$active_partial/list"
+  # A concurrent finalization may have removed a part. Never publish a skewed pair.
+  mkdir "$active_partial/verify"
+  tar --no-same-owner -xzf "$object_archive" -C "$active_partial/verify"
+  if [ -n "$(find "$active_partial/verify" ! -type d ! -type f -print -quit)" ]; then
+    echo 'Backup contains non-regular objects.' >&2
+    exit 65
+  fi
+  sh "$scripts/check-objects.sh" "$index" "$active_partial/verify"
+  rm -rf -- "$active_partial/verify" "$active_partial/list" "$active_partial/migration"
 
   {
-    printf '%s\n' 'format=cesta-backup-v1'
+    printf '%s\n' 'format=cesta-backup-v2'
     printf 'created_at=%s\n' "$created_at"
     printf 'database=%s\n' "${PGDATABASE:-unknown}"
     printf 'latest_migration=%s\n' "$latest_migration"
@@ -69,11 +101,14 @@ create_backup() {
 
   (
     cd "$active_partial"
-    sha256sum database.dump objects.tar.gz MANIFEST > SHA256SUMS
+    sha256sum database.dump objects.tar.gz MANIFEST OBJECTS > SHA256SUMS
   )
 
   mv "$active_partial" "$bundle_final"
   active_partial=''
+  psql -Xq -v ON_ERROR_STOP=1 -v stamp="$created_at" <<'SQL'
+update cesta.operations set backup_at = :'stamp'::timestamptz;
+SQL
   echo "Created Cesta backup bundle: $bundle_final"
 
   find "$backup_root" \

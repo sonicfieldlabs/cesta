@@ -23,6 +23,7 @@ describe('desktop updater', () => {
     updater.check.mockResolvedValue({ version: '0.2.1', body: 'Fixes.', downloadAndInstall })
     const update = await tauriDesktopUpdater.check()
     expect(update).toMatchObject({ version: '0.2.1', notes: 'Fixes.' })
+    expect(updater.check).toHaveBeenCalledWith({ timeout: 15000 })
     expect(downloadAndInstall).not.toHaveBeenCalled()
     expect(processPlugin.relaunch).not.toHaveBeenCalled()
   })

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { playMix, mixScore, ScoreCapacityError } from '../src/features/composer/scoreClock.js'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createStableId,
   type ListeningScore,
@@ -9,13 +10,9 @@ import {
 import { cloneSeedItems } from '@cesta/testing'
 import type { SoundCueRuntime } from '../src/features/workstation/store.js'
 import {
-  SOURCE_DRIFT_TOLERANCE_SECONDS,
   collectScoreReferences,
   listeningReferenceEntries,
   cueIsAudible,
-  isPlaybackInterruption,
-  resolvePlaybackOrigin,
-  shouldSetSourceTime,
   soundCueIsAudible,
   soundCueVolume,
   trackIsAudible,
@@ -66,41 +63,59 @@ function audibleState() {
   }
 }
 
-describe('resolvePlaybackOrigin', () => {
-  it('keeps the same anchor between seeks so timing stays drift-free', () => {
-    const anchor = resolvePlaybackOrigin(undefined, 5_000, 2_000, 0)
-    expect(anchor).toEqual({ origin: 3_000, seekGeneration: 0 })
-    expect(resolvePlaybackOrigin(anchor, 5_016, 2_016, 0)).toBe(anchor)
+describe('audio clock transport', () => {
+  function clock() {
+    const source = {
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      loop: false,
+    }
+    const context = { currentTime: 3, createBufferSource: () => source }
+    const play = (offset: number, loop = false) =>
+      playMix(
+        context as unknown as AudioContext,
+        { duration: 5 } as AudioBuffer,
+        offset,
+        loop,
+        vi.fn(),
+      )
+    return { context, source, play }
+  }
+  it('schedules a seek with a 25 ms lead and ignores frame stalls', () => {
+    const { context, source, play } = clock()
+    const mix = play(500)
+    expect(source.start).toHaveBeenCalledWith(3.025, 0.5)
+    expect(mix.position()).toBe(500)
+    context.currentTime = 6.025
+    expect(mix.position()).toBeCloseTo(3500)
+    context.currentTime = 20
+    expect(mix.position()).toBe(5000)
+    mix.stop()
+    expect(source.stop).toHaveBeenCalledOnce()
+    expect(source.disconnect).toHaveBeenCalledOnce()
   })
-
-  it('re-anchors from the moved playhead when the seek generation changes', () => {
-    const anchor = resolvePlaybackOrigin(undefined, 5_000, 2_000, 0)
-    const reanchored = resolvePlaybackOrigin(anchor, 5_016, 30_000, 1)
-    expect(reanchored).toEqual({ origin: -24_984, seekGeneration: 1 })
-    expect(5_016 - reanchored.origin).toBe(30_000)
+  it('loops in the audio engine and tracks the position over multiple cycles', () => {
+    const { context, source, play } = clock()
+    const mix = play(4000, true)
+    expect(source.loop).toBe(true)
+    context.currentTime = 16.025
+    expect(mix.position()).toBeCloseTo(2000)
   })
-})
-
-describe('shouldSetSourceTime', () => {
-  it('snaps exactly on entry into the cue window regardless of drift', () => {
-    expect(shouldSetSourceTime(false, 1.5, 1.5)).toBe(true)
-    expect(shouldSetSourceTime(false, 0, 0.2)).toBe(true)
+  it('rejects an oversized timeline before allocating an audio graph', async () => {
+    const score = { durationMs: 3600000, tracks: [] } as unknown as ListeningScore
+    await expect(
+      mixScore(score, vi.fn(), vi.fn(), new AbortController().signal),
+    ).rejects.toBeInstanceOf(ScoreCapacityError)
   })
-
-  it('corrects only drift beyond the tolerance while inside the window', () => {
-    expect(SOURCE_DRIFT_TOLERANCE_SECONDS).toBe(0.08)
-    expect(shouldSetSourceTime(true, 1.5, 1.55)).toBe(false)
-    expect(shouldSetSourceTime(true, 1.5, 1.6)).toBe(true)
-    expect(shouldSetSourceTime(true, 1.6, 1.5)).toBe(true)
-  })
-})
-
-describe('isPlaybackInterruption', () => {
-  it('recognizes only AbortError-class play() interruptions', () => {
-    expect(isPlaybackInterruption(new DOMException('interrupted', 'AbortError'))).toBe(true)
-    expect(isPlaybackInterruption(new DOMException('unsupported', 'NotSupportedError'))).toBe(false)
-    expect(isPlaybackInterruption(new Error('network'))).toBe(false)
-    expect(isPlaybackInterruption(undefined)).toBe(false)
+  it('applies stored curve shapes in both directions', () => {
+    const cue = soundCue({
+      fadeIn: { durationMs: 1000, curve: 'qsin' },
+      fadeOut: { durationMs: 1000, curve: 'exp' },
+    })
+    expect(soundCueVolume(cue, cueRuntime(), 500, 0)).toBeCloseTo(Math.SQRT1_2)
+    expect(soundCueVolume(cue, cueRuntime(), cue.durationMs - 500, 0)).toBeCloseTo(0.5 ** 2.2)
   })
 })
 

@@ -1,5 +1,8 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { FocusedAudio } from '../src/playback/FocusedAudio.js'
+import { audioFocusOwner, claimAudioFocus } from '../src/playback/audioFocus.js'
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cloneSeedItems } from '@cesta/testing'
 import type { StableId } from '@cesta/domain'
 import { MiniPlayer } from '../src/playback/MiniPlayer.js'
 import { crossOriginFor, nextPlaybackRate, playbackStore } from '../src/playback/playbackStore.js'
@@ -33,6 +36,78 @@ afterEach(() => {
 })
 
 describe('mini player', () => {
+  it('hands focus to each inline player and refuses playback during capture', () => {
+    playbackStore.playTrack(track)
+    const { container, unmount } = render(
+      <>
+        <FocusedAudio />
+        <FocusedAudio />
+      </>,
+    )
+    const [one, two] = container.querySelectorAll('audio')
+    const pause = vi.spyOn(one!, 'pause')
+    fireEvent.play(one!)
+    expect(audioFocusOwner()).toBe('media')
+    fireEvent.play(two!)
+    expect(pause).toHaveBeenCalled()
+    unmount()
+    expect(audioFocusOwner()).toBeNull()
+    const lock = claimAudioFocus('recorder', vi.fn(), { lock: true })
+    playbackStore.play()
+    expect(audioFocusOwner()).toBe('recorder')
+    expect(playbackStore.getSnapshot().error).toContain('recorder')
+    lock?.release()
+  })
+  it('loads only two cold sources, advances, evicts and cancels late results', async () => {
+    let finish!: (value: Blob) => void
+    const cold = new Promise<Blob>((resolve) => {
+      finish = resolve
+    })
+    const queue = [0, 1, 2].map((i) => ({
+      ...track,
+      itemId: String(i) as StableId,
+      assetId: String(i) as StableId,
+      audioUrl: undefined,
+      resolveSource: vi.fn(async () => (i === 2 ? cold : new Blob(['test']))),
+    }))
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:queue')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    playbackStore.playTrack(queue[0]!, queue)
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2))
+    expect(queue[2]!.resolveSource).not.toHaveBeenCalled()
+    playbackStore.next()
+    await vi.waitFor(() => expect(queue[2]!.resolveSource).toHaveBeenCalledOnce())
+    expect(queue[1]!.resolveSource).toHaveBeenCalledOnce()
+    expect(revoke).toHaveBeenCalledOnce()
+    playbackStore.next()
+    playbackStore.stop()
+    finish(new Blob())
+    await cold
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(revoke).toHaveBeenCalledTimes(2)
+    expect(element().hasAttribute('src')).toBe(false)
+  })
+  it('reports missing media, evicts a removed middle Item and advances to its successor', async () => {
+    const items = cloneSeedItems()
+      .filter((i) => i.audioAssets.length > 0)
+      .slice(0, 3)
+    const queue = items.map((item, i) => ({
+      ...track,
+      itemId: item.id,
+      assetId: item.audioAssets[0]!.id,
+      audioUrl: undefined,
+      resolveSource: vi.fn(async () => (i === 1 ? undefined : 'blob:track' + i)),
+    }))
+    playbackStore.playTrack(queue[0]!, queue)
+    await vi.waitFor(() =>
+      expect(playbackStore.getSnapshot().availability.get(queue[1]!)).toBe('missing'),
+    )
+    playbackStore.reconcile([items[0]!, items[2]!])
+    expect(playbackStore.getSnapshot().queue).toEqual([queue[0], queue[2]])
+    playbackStore.next()
+    await vi.waitFor(() => expect(element().src).toBe('blob:track2'))
+  })
   it('keeps a muted player muted when the volume changes', () => {
     playbackStore.playTrack(track)
     playbackStore.toggleMute()

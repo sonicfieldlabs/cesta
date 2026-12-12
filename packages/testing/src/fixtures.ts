@@ -840,3 +840,18 @@ export const seedItems: Item[] = [
 export function cloneSeedItems(): Item[] {
   return structuredClone(seedItems)
 }
+
+/** Only this seeded original has bundled playback media in browser builds. */
+export function demoMediaSources(item: Item, asset: Item['audioAssets'][number]) {
+  if (
+    item.id !== seedIds.itemWater ||
+    asset.id !== waterAsset.id ||
+    asset.storageUri !== waterAsset.storageUri
+  )
+    return {}
+  return {
+    audioUrl: '/demo/water-channel-demo.ogg',
+    waveformUrl: '/demo/water-channel-waveform.png',
+    spectrogramUrl: '/demo/water-channel-spectrogram.png',
+  }
+}

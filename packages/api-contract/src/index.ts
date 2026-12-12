@@ -1,3 +1,4 @@
+import appPackage from '../package.json' with { type: 'json' }
 import type {
   Activity,
   DownloadPolicy,
@@ -177,6 +178,7 @@ export type PoolLocationInput = NonNullable<CreateItemRequest['locations']>[numb
  * `expectedRevision` is required to update an existing Item and absent to create one.
  */
 export interface UpsertPoolItemRequest {
+  locationMode?: 'preserve' | 'generalized'
   projectId: StableId
   expectedRevision?: number
   title: string
@@ -320,6 +322,15 @@ export const requestSchemas = {
       rights: { $ref: '#/components/schemas/RightsInput' },
     },
   },
+  withdrawPoolItem: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['projectId', 'expectedRevision'],
+    properties: {
+      projectId: { type: 'string', pattern: stableIdPattern },
+      expectedRevision: { type: 'integer', minimum: 1 },
+    },
+  },
   upsertPoolItem: {
     type: 'object',
     additionalProperties: false,
@@ -336,6 +347,7 @@ export const requestSchemas = {
     properties: {
       projectId: { type: 'string', pattern: stableIdPattern },
       expectedRevision: { type: 'integer', minimum: 1 },
+      locationMode: { type: 'string', enum: ['preserve', 'generalized'] },
       title: { type: 'string', minLength: 1, maxLength: 500 },
       summary: { type: 'string', maxLength: 20_000 },
       visibility: {
@@ -1131,7 +1143,7 @@ export const openApiDocument = {
   openapi: '3.1.0',
   info: {
     title: 'Cesta API',
-    version: '0.1.0',
+    version: appPackage.version,
     description:
       'Invite-only hosted API for preserving, reviewing, publishing, exporting, and explicitly authorized research access to Cesta records.',
     license: { name: 'AGPL-3.0-or-later' },
@@ -1154,6 +1166,16 @@ export const openApiDocument = {
     { name: 'pool' },
   ],
   paths: {
+    '/ready': {
+      get: {
+        tags: ['system'],
+        operationId: 'getReadiness',
+        responses: {
+          '200': { description: 'Ready' },
+          '503': { description: 'Dependencies unavailable' },
+        },
+      },
+    },
     '/health': {
       get: {
         tags: ['system'],
@@ -1207,6 +1229,22 @@ export const openApiDocument = {
             description: 'Too many join attempts from this address',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
           },
+          ...errorResponses,
+        },
+      },
+    },
+    '/pool/items/{itemId}/withdrawal': {
+      post: {
+        tags: ['pool', 'items'],
+        operationId: 'withdrawPoolItem',
+        security: bearerSecurity,
+        parameters: [{ $ref: '#/components/parameters/ItemId' }],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: requestSchemas.withdrawPoolItem } },
+        },
+        responses: {
+          '200': { description: 'Withdrawal receipt with Item id, revision and time' },
           ...errorResponses,
         },
       },

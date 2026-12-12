@@ -1,3 +1,5 @@
+import { publicPlaceLabel } from './placeLabel.js'
+import { FocusedAudio } from '../playback/FocusedAudio.js'
 import { Check, Copy, Headphones, MapPin } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { DEFAULT_LICENSE, licenseLabel, type Locale } from '@cesta/domain'
@@ -26,7 +28,11 @@ export function PublicPlayer({
   const [failedUrl, setFailedUrl] = useState<string>()
   const [attempt, setAttempt] = useState(0)
   const [playbackRate, setPlaybackRate] = useState<number>(1)
-  const [copiedCitation, setCopiedCitation] = useState(false)
+  const [allNotes, showAllNotes] = useState(false)
+  const [result, setResult] = useState<{ locale: Locale; state: 'copied' | 'blocked' }>()
+  const credit = result?.locale === locale ? result.state : undefined
+  const setCredit = (state: 'copied' | 'blocked') => setResult({ locale, state })
+  const copiedCitation = credit === 'copied'
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const url = asset ? assetUrl(asset.id) : undefined
   const loadFailed = Boolean(url && failedUrl === url)
@@ -37,19 +43,20 @@ export function PublicPlayer({
     }
   }, [playbackRate, url, attempt])
 
+  const year = (item.publishedAt ?? item.createdAt).slice(0, 4)
+  const license = licenseLabel(item.rights.license ?? DEFAULT_LICENSE, locale)
+  const placePart = location ? ` — ${publicPlaceLabel(location, locale)}` : ''
+  const citation = `“${item.title}”${placePart} (${year}). ${license}. Cesta Archive.`
   async function copyCitation() {
-    const year = (item.publishedAt ?? item.createdAt).slice(0, 4)
-    const license = licenseLabel(item.rights.license ?? DEFAULT_LICENSE, locale)
-    const placePart = location?.label ? ` — ${location.label}` : ''
-    const citation = `“${item.title}”${placePart} (${year}). ${license}. Cesta Archive.`
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(citation)
+      if (!navigator.clipboard?.writeText) {
+        setCredit('blocked')
+        return
       }
-      setCopiedCitation(true)
-      window.setTimeout(() => setCopiedCitation(false), 2000)
+      await navigator.clipboard.writeText(citation)
+      setCredit('copied')
     } catch {
-      // Ignore clipboard permission errors in restricted embeds.
+      setCredit('blocked')
     }
   }
 
@@ -67,7 +74,7 @@ export function PublicPlayer({
       </div>
       {url && !loadFailed ? (
         <>
-          <audio
+          <FocusedAudio
             ref={audioRef}
             key={`${url}:${attempt}`}
             controls
@@ -76,7 +83,7 @@ export function PublicPlayer({
             onError={() => setFailedUrl(url)}
           >
             {translate(locale, 'yourBrowserDoesNotSupportAudio')}
-          </audio>
+          </FocusedAudio>
           <div className="public-player__controls-row">
             <div
               className="public-player__speed"
@@ -94,12 +101,6 @@ export function PublicPlayer({
                 </button>
               ))}
             </div>
-            <button className="text-button" type="button" onClick={() => void copyCitation()}>
-              {copiedCitation ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-              {copiedCitation
-                ? translate(locale, 'citationCopied')
-                : translate(locale, 'copyCitation')}
-            </button>
           </div>
         </>
       ) : (
@@ -121,6 +122,19 @@ export function PublicPlayer({
           {translate(locale, 'retryAudio')}
         </button>
       )}
+      <div aria-live="polite">
+        {' '}
+        <button className="text-button" type="button" onClick={() => void copyCitation()}>
+          {copiedCitation ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {copiedCitation ? translate(locale, 'citationCopied') : translate(locale, 'copyCitation')}
+        </button>
+        {credit === 'blocked' && (
+          <label>
+            {translate(locale, 'publicCreditFallback')}
+            <textarea readOnly value={citation} onFocus={(e) => e.target.select()} />
+          </label>
+        )}
+      </div>
       {item.tags.length > 0 && (
         <div className="public-player__tags">
           {item.tags.map((tag) => (
@@ -132,8 +146,15 @@ export function PublicPlayer({
       )}
       {item.listeningRecords.length > 0 && (
         <div className="public-player__listenings">
-          <h3>{translate(locale, 'listeningNotes')}</h3>
-          {item.listeningRecords.slice(0, 2).map((record) => (
+          <h3>
+            {translate(locale, 'listeningNotes')} ({item.listeningRecords.length})
+          </h3>
+          {!allNotes && item.listeningRecords.length > 2 && (
+            <button type="button" className="text-button" onClick={() => showAllNotes(true)}>
+              {translate(locale, 'publicAllNotes')}
+            </button>
+          )}
+          {item.listeningRecords.slice(0, allNotes ? undefined : 2).map((record) => (
             <blockquote key={record.id}>
               {record.title && <strong>{record.title}: </strong>}
               {record.body}
@@ -144,7 +165,7 @@ export function PublicPlayer({
       <footer>
         {location && (
           <span>
-            <MapPin aria-hidden="true" /> {location.label}
+            <MapPin aria-hidden="true" /> {publicPlaceLabel(location, locale)}
           </span>
         )}
         <span>

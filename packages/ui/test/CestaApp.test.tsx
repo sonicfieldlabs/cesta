@@ -514,11 +514,19 @@ describe('Cesta library prototype', () => {
   it('edits a locally owned human account as a linked additive revision', async () => {
     const user = userEvent.setup()
     const source = cloneSeedItems()
-    const repository = new InMemoryItemRepository(source)
     const item = source[0]!
     const original = item.listeningRecords.find(
       (record) => record.authorIdentityId === item.ownerUserId,
     )!
+    original.title = 'Ejercicio de escucha · Aube'
+    original.listenedAt = {
+      local: '2026-05-08T09:35:39',
+      timeZone: 'Asia/Tokyo',
+      utc: '2026-05-08T00:35:39.000Z',
+      confirmed: true,
+      source: 'user',
+    }
+    const repository = new InMemoryItemRepository(source)
     render(
       <CestaApp
         repository={repository}
@@ -546,6 +554,9 @@ describe('Cesta library prototype', () => {
       original.body,
     )
     expect(saved?.listeningRecords.at(-1)).toMatchObject({
+      title: original.title,
+      listenedAt: original.listenedAt,
+      target: original.target,
       revisesRecordId: original.id,
       authorship: 'human',
       revision: original.revision + 1,
@@ -631,6 +642,24 @@ describe('Cesta library prototype', () => {
     expect(
       within(dialog).getByText('This listening-only Item has no audio timeline to annotate.'),
     ).toBeInTheDocument()
+  })
+
+  it('starts without an Activity and shows the effective Private audience', async () => {
+    const user = userEvent.setup()
+    renderApp()
+    await user.click((await screen.findAllByRole('button', { name: 'New item' }))[0]!)
+    const form = within(screen.getByRole('dialog'))
+    const visibility = form.getByRole('combobox', { name: 'Visibility' })
+    const activity = form.getByRole('combobox', { name: 'Activity' })
+    expect(activity).toHaveValue('')
+    await user.selectOptions(activity, 'Market walk 01')
+    await user.selectOptions(visibility, 'private')
+    expect(visibility).toHaveAccessibleDescription(/keeps your Private choice/)
+    await user.selectOptions(activity, '')
+    expect(visibility).not.toHaveAccessibleDescription(/keeps your Private choice/)
+    expect(visibility).toHaveAccessibleDescription(/Item summary/)
+    await user.selectOptions(visibility, 'project')
+    expect(visibility).not.toHaveAccessibleDescription()
   })
 
   it('opens the independent listening capture flow', async () => {
@@ -862,7 +891,7 @@ describe('Cesta library prototype', () => {
       'A memory of pressure dropping at the threshold.',
     )
     await user.click(screen.getByRole('button', { name: 'Create & add' }))
-    expect(screen.getByRole('button', { name: /^Threshold memory clip/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Threshold memory 00:00 ·/ })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Showcase' }))
     expect(screen.getByText('A memory of pressure dropping at the threshold.')).toBeInTheDocument()
@@ -906,7 +935,7 @@ describe('Cesta library prototype', () => {
     fireEvent.change(channelPan, { target: { value: '0.35' } })
     expect(channelPan).toHaveValue('0.35')
 
-    await user.click(screen.getByRole('button', { name: 'Add volume point to Sound' }))
+    await user.click(screen.getByRole('button', { name: '+ Vol · Add volume point to Sound' }))
     expect(screen.getByRole('button', { name: /Volume automation, 00:00/ })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Sound track' }))
@@ -915,7 +944,7 @@ describe('Cesta library prototype', () => {
     expect(screen.getByText('4 tracks')).toBeInTheDocument()
 
     const waterClip = screen.getByRole('button', {
-      name: /Water channel beside the market clip, 00:00 start/,
+      name: /Water channel beside the market 00:00 ·/,
     })
     await user.click(waterClip)
     const waterGain = screen.getByLabelText('Gain Water channel beside the market')
@@ -926,7 +955,7 @@ describe('Cesta library prototype', () => {
     fireEvent.pointerUp(window, { pointerId: 7, clientX: 130 })
     expect(
       screen.getByRole('button', {
-        name: /Water channel beside the market clip, 00:02 start/,
+        name: /Water channel beside the market 00:02 ·/,
       }),
     ).toBeInTheDocument()
 

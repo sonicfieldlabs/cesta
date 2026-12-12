@@ -37,9 +37,14 @@ export function precacheEntries(bundle: Iterable<PrecacheBundleEntry>): string[]
   return entries.sort()
 }
 
-/** A cache name that changes whenever the precached file names do. */
-export function shellCacheName(entries: readonly string[]): string {
-  return `cesta-shell-${createHash('sha256').update(entries.join('\n')).digest('hex').slice(0, 16)}`
+/** A cache name that changes whenever the precached paths or their contents change. */
+export function shellCacheName(
+  entries: readonly string[],
+  contents: readonly (string | Uint8Array)[] = [],
+): string {
+  const hash = createHash('sha256')
+  for (const content of contents) hash.update(createHash('sha256').update(content).digest())
+  return `cesta-shell-${hash.update(entries.join('\n')).digest('hex').slice(0, 16)}`
 }
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
@@ -113,11 +118,17 @@ export function cestaPwa(): Plugin {
           ...(entry.type === 'chunk' ? { moduleIds: entry.moduleIds } : {}),
         })),
       )
-      entries.push('/manifest.webmanifest')
+      if (!entries.includes('/manifest.webmanifest')) entries.push('/manifest.webmanifest')
+      const contents = entries.map((path) => {
+        if (path === '/manifest.webmanifest') return JSON.stringify(manifest)
+        const entry = bundle[path.slice(1)]
+        if (!entry) throw new Error('Missing shell resource ' + path)
+        return entry.type === 'chunk' ? entry.code : entry.source
+      })
       const source = readFileSync(here('./sw/service-worker.ts'), 'utf8')
       const { code } = await transformWithOxc(source, 'service-worker.ts', { lang: 'ts' })
       const script = [
-        `const CESTA_SHELL_CACHE = ${JSON.stringify(shellCacheName(entries))};`,
+        `const CESTA_SHELL_CACHE = ${JSON.stringify(shellCacheName(entries, contents))};`,
         `const CESTA_PRECACHE = ${JSON.stringify(entries)};`,
         code,
       ].join('\n')

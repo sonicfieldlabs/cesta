@@ -1,10 +1,11 @@
+import { publicPlaceLabel } from './placeLabel.js'
 import { ChevronLeft, ChevronRight, Download, Search, Volume2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Locale, StableId } from '@cesta/domain'
 import type { PublicProjectProjection, PublicItemProjection } from '@cesta/export'
 import { PublicPlayer } from './PublicPlayer.js'
 import { PublicProjectMap } from './PublicProjectMap.js'
-import { translate } from '@cesta/i18n'
+import { getLocalizedText, translate } from '@cesta/i18n'
 
 interface PublicProjectPage {
   project: PublicProjectProjection
@@ -17,10 +18,12 @@ export interface PublicProjectAppProps {
 }
 
 export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicProjectAppProps) {
+  const [attempt, retry] = useState(0)
+  const [allTags, setAllTags] = useState(false)
   const [result, setResult] = useState<{
     endpoint: string
     page?: PublicProjectPage
-    error?: string
+    error?: 'publicMissing' | 'publicLoadFailure'
   }>()
   const [selectedId, setSelectedId] = useState<StableId>()
   const [languageChoice, setLanguageChoice] = useState<{ endpoint: string; locale: Locale }>()
@@ -33,7 +36,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
     const controller = new AbortController()
     void fetch(endpoint, { signal: controller.signal, headers: { accept: 'application/json' } })
       .then(async (response) => {
-        if (!response.ok) throw new Error('This public Cesta project is unavailable.')
+        if (!response.ok) throw response.status
         return response.json() as Promise<{ data: PublicProjectPage }>
       })
       .then(({ data }) => {
@@ -45,15 +48,22 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
         if (!controller.signal.aborted) {
           setResult({
             endpoint,
-            error: caught instanceof Error ? caught.message : 'The public project could not load.',
+            error: [400, 403, 404, 410].some((status) => caught === status)
+              ? 'publicMissing'
+              : 'publicLoadFailure',
           })
         }
       })
     return () => controller.abort()
-  }, [endpoint])
+  }, [endpoint, attempt])
 
   const page = result?.endpoint === endpoint ? result.page : undefined
   const error = result?.endpoint === endpoint ? result.error : undefined
+
+  const locale =
+    (languageChoice?.endpoint === endpoint ? languageChoice.locale : undefined) ??
+    page?.project.defaultLanguage ??
+    (globalThis.navigator?.language?.startsWith('es') ? 'es' : 'en')
 
   const availableTags = useMemo(() => {
     if (!page) return []
@@ -70,13 +80,14 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
         item.title,
         item.summary,
         ...item.tags,
-        ...item.locations.map((loc) => loc.label),
+        ...item.locations.map((loc) => publicPlaceLabel(loc, locale)),
+        ...item.listeningRecords.flatMap((record) => [record.title, record.body]),
       ]
         .join(' ')
         .toLocaleLowerCase()
       return searchable.includes(q)
     })
-  }, [page, searchQuery, selectedTag])
+  }, [page, searchQuery, selectedTag, locale])
 
   const selected = useMemo(
     () => filteredItems.find((item) => item.id === selectedId) ?? filteredItems[0],
@@ -84,15 +95,22 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
   )
   const selectedIndex = selected ? filteredItems.findIndex((item) => item.id === selected.id) : -1
 
-  const locale =
-    (languageChoice?.endpoint === endpoint ? languageChoice.locale : undefined) ??
-    page?.project.defaultLanguage ??
-    'en'
-
   if (error)
     return (
       <main className="public-project public-project--message">
-        <p role="alert">{error}</p>
+        <p role="alert">{translate(locale, error)}</p>
+        {error === 'publicLoadFailure' && (
+          <button
+            className="button"
+            type="button"
+            onClick={() => {
+              setResult(undefined)
+              retry((n) => n + 1)
+            }}
+          >
+            {translate(locale, 'retry')}
+          </button>
+        )}
       </main>
     )
   if (!page)
@@ -102,15 +120,8 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
       </main>
     )
 
-  const title =
-    page.project.title[locale] ??
-    page.project.title.en ??
-    page.project.title.es ??
-    page.project.slug
-  const description =
-    page.project.description?.[locale] ??
-    page.project.description?.en ??
-    page.project.description?.es
+  const title = getLocalizedText(page.project.title, locale) || page.project.slug
+  const description = getLocalizedText(page.project.description ?? {}, locale)
   const downloadBase = endpoint
   const isFiltered = Boolean(searchQuery.trim() || selectedTag)
 
@@ -175,7 +186,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
               </label>
               {availableTags.length > 0 && (
                 <div className="public-project__tags">
-                  {availableTags.slice(0, 12).map((tag) => (
+                  {availableTags.slice(0, allTags ? undefined : 12).map((tag) => (
                     <button
                       key={tag}
                       type="button"
@@ -185,20 +196,30 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
                       #{tag}
                     </button>
                   ))}
+                  {!allTags && availableTags.length > 12 && (
+                    <button type="button" className="text-button" onClick={() => setAllTags(true)}>
+                      {translate(locale, 'publicAllTags')} ({availableTags.length})
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           )}
           <div className="public-project__nav-row">
             <p className="public-project__count">
-              {isFiltered
-                ? translate(locale, 'filteredItemCountOfItemCountPublishedRecordings', {
-                    filteredItemCount: filteredItems.length,
-                    itemCount: page.items.length,
-                  })
-                : translate(locale, 'itemCountPublishedRecordings', {
-                    itemCount: page.items.length,
-                  })}
+              {page.items.length === 1
+                ? translate(
+                    locale,
+                    filteredItems.length ? 'publicSingleItem' : 'publicSingleFiltered',
+                  )
+                : isFiltered
+                  ? translate(locale, 'filteredItemCountOfItemCountPublishedRecordings', {
+                      filteredItemCount: filteredItems.length,
+                      itemCount: page.items.length,
+                    })
+                  : translate(locale, 'itemCountPublishedRecordings', {
+                      itemCount: page.items.length,
+                    })}
             </p>
             {filteredItems.length > 1 && (
               <div className="public-project__nav-buttons">
@@ -232,7 +253,11 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
                 <Volume2 aria-hidden="true" />
                 <span>
                   <strong>{item.title}</strong>
-                  <small>{item.locations[0]?.label ?? translate(locale, 'locationWithheld')}</small>
+                  <small>
+                    {item.locations[0]
+                      ? publicPlaceLabel(item.locations[0], locale)
+                      : translate(locale, 'locationWithheld')}
+                  </small>
                 </span>
               </button>
             ))}

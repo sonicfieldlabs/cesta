@@ -94,17 +94,23 @@ function sampleReader(layout: WavLayout): (view: DataView, at: number) => number
 }
 
 /** Decodes a PCM or float WAV; null when the source is not one (use the browser decoder then). */
-export async function readPcmWav(source: Blob): Promise<PcmWav | null> {
+export async function readPcmWav(
+  source: Blob,
+  options: { maxBytes?: number; targetRate?: number | null; signal?: AbortSignal } = {},
+): Promise<PcmWav | null> {
   const layout = await readWavLayout(source)
-  if (!layout) return null
+  if (!layout || (options.targetRate && options.targetRate !== layout.sampleRate)) return null
   const bytesPerSample = layout.bitsPerSample / 8
   const frameBytes = bytesPerSample * layout.channelCount
   const frames = Math.floor(layout.dataBytes / frameBytes)
+  if (frames * layout.channelCount * 4 > (options.maxBytes ?? Infinity))
+    throw new RangeError('PCM capacity exceeded.')
   const channels = Array.from({ length: layout.channelCount }, () => new Float32Array(frames))
   const read = sampleReader(layout)
   const sliceBytes = SLICE_BYTES - (SLICE_BYTES % frameBytes)
   let frame = 0
   for (let start = 0; frame < frames; start += sliceBytes) {
+    options.signal?.throwIfAborted()
     const end = Math.min(start + sliceBytes, frames * frameBytes)
     const view = new DataView(
       await source.slice(layout.dataOffset + start, layout.dataOffset + end).arrayBuffer(),

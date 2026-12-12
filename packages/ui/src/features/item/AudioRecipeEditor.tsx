@@ -1,3 +1,4 @@
+import { FocusedAudio } from '../../playback/FocusedAudio.js'
 import {
   GitCompare,
   Pause,
@@ -18,6 +19,7 @@ import {
   type AudioAsset,
   type EditOperation,
   type EditRecipe,
+  type FadeCurve,
   type Item,
   type Locale,
   type ParametricEqOperation,
@@ -26,7 +28,8 @@ import {
 import { translate } from '@cesta/i18n'
 import { createStereoSpectrumAnalyser, type StereoSpectrumAnalyser } from './audioAnalysis.js'
 import { createDefaultEq, createEqAudioChain, isEqActive, type EqAudioChain } from './audioEq.js'
-import { renderEditRecipeInBrowser } from './browserRender.js'
+import { fadeGain } from './browserRenderCore.js'
+import { canDecode, browserRenderSampleRate, renderEditRecipeInBrowser } from './browserRender.js'
 import { EqModal } from './EqModal.js'
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 
@@ -34,6 +37,7 @@ import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus
 const HISTORY_COALESCE_MS = 750
 
 interface AudioRecipeEditorProps {
+  onDirtyChange?: (dirty: boolean) => void
   item: Item
   original: AudioAsset
   userId: StableId
@@ -54,6 +58,8 @@ interface RecipeDraft {
   name: string
   startMs: number
   endMs: number
+  fadeInCurve: FadeCurve
+  fadeOutCurve: FadeCurve
   fadeInMs: number
   fadeOutMs: number
   eq: ParametricEqOperation
@@ -73,6 +79,8 @@ function initialDraft(original: AudioAsset, locale: Locale = 'en'): RecipeDraft 
     name: translate(locale, 'listeningExcerpt'),
     startMs: 0,
     endMs: duration,
+    fadeInCurve: 'qsin',
+    fadeOutCurve: 'qsin',
     fadeInMs: 0,
     fadeOutMs: 0,
     eq: createDefaultEq(),
@@ -103,9 +111,11 @@ function draftFromRecipe(
         draft.endMs = operation.endMs
         break
       case 'fade_in':
+        draft.fadeInCurve = operation.curve
         draft.fadeInMs = operation.durationMs
         break
       case 'fade_out':
+        draft.fadeOutCurve = operation.curve
         draft.fadeOutMs = operation.durationMs
         break
       case 'eq':
@@ -141,10 +151,10 @@ function operationsFromDraft(draft: RecipeDraft, original: AudioAsset): EditOper
     operations.push({ type: 'trim', startMs: draft.startMs, endMs: draft.endMs })
   }
   if (draft.fadeInMs > 0) {
-    operations.push({ type: 'fade_in', durationMs: draft.fadeInMs, curve: 'qsin' })
+    operations.push({ type: 'fade_in', durationMs: draft.fadeInMs, curve: draft.fadeInCurve })
   }
   if (draft.fadeOutMs > 0) {
-    operations.push({ type: 'fade_out', durationMs: draft.fadeOutMs, curve: 'qsin' })
+    operations.push({ type: 'fade_out', durationMs: draft.fadeOutMs, curve: draft.fadeOutCurve })
   }
   if (isEqActive(draft.eq)) {
     operations.push(structuredClone(draft.eq))
@@ -214,6 +224,7 @@ function formatTime(milliseconds: number): string {
 }
 
 export function AudioRecipeEditor({
+  onDirtyChange,
   item,
   original,
   userId,
@@ -224,6 +235,9 @@ export function AudioRecipeEditor({
 }: AudioRecipeEditorProps) {
   const recipes = item.editRecipes ?? []
   const [draft, setDraft] = useState(() => initialDraft(original, locale))
+  const [baseline, setBaseline] = useState(() => JSON.stringify(draft))
+  const dirty = baseline !== JSON.stringify(draft)
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
   const [selectedRecipeId, setSelectedRecipeId] = useState<StableId>()
   const [compareRecipeId, setCompareRecipeId] = useState<StableId>()
   const [bypassed, setBypassed] = useState(false)
@@ -270,6 +284,12 @@ export function AudioRecipeEditor({
   const regionDuration = Math.max(1, draft.endMs - draft.startMs)
   const fadeInPct = Math.min(50, (draft.fadeInMs / regionDuration) * 100)
   const fadeOutPct = Math.min(50, (draft.fadeOutMs / regionDuration) * 100)
+  const [canCancel, setCanCancel] = useState(false)
+  const renderAbort = useRef<AbortController | null>(null)
+  const canRenderHere =
+    onRender ||
+    !selectedRecipe ||
+    canDecode(original, browserRenderSampleRate(selectedRecipe, original) ?? 48000)
   const eqActive = isEqActive(draft.eq)
 
   function stopLiveAudition() {
@@ -314,6 +334,7 @@ export function AudioRecipeEditor({
 
   useEffect(
     () => () => {
+      renderAbort.current?.abort()
       stopLiveAudition()
       void liveCtxRef.current?.close().catch(() => undefined)
       liveCtxRef.current = null
@@ -329,11 +350,17 @@ export function AudioRecipeEditor({
     const sourceUrl = originalAudioUrl ?? audioUrl
     if (!sourceUrl || typeof AudioContext === 'undefined') return
     setError('')
+    if (!canDecode(original)) {
+      setError(translate(locale, 'audioBudgetExceeded'))
+      return
+    }
+    stopLiveAudition()
     const claim = claimAudioFocus('editor-audition', () => stopLiveAudition())
     if (!claim) {
       setError(translate(locale, 'auditionBlockedByRecorder'))
       return
     }
+    focusRef.current = claim
     try {
       const ctx = liveCtxRef.current ?? new AudioContext()
       liveCtxRef.current = ctx
@@ -345,12 +372,16 @@ export function AudioRecipeEditor({
       } else {
         const response = await fetch(sourceUrl)
         if (!response.ok) throw new Error(`Unable to fetch source audio (${response.status}).`)
-        buffer = await ctx.decodeAudioData(await response.arrayBuffer())
+        const data = await response.arrayBuffer()
+        if (!canDecode(original, ctx.sampleRate, data.byteLength))
+          throw new Error(translate(locale, 'audioBudgetExceeded'))
+        if (focusRef.current !== claim) return
+        buffer = await ctx.decodeAudioData(data)
+        if (focusRef.current !== claim) return
         decodedCacheRef.current = { url: sourceUrl, buffer }
       }
 
-      stopLiveAudition()
-      focusRef.current = claim
+      if (focusRef.current !== claim) return
       const source = ctx.createBufferSource()
       source.buffer = buffer
       const eqChain = createEqAudioChain(ctx, draft.eq, bypassed)
@@ -361,7 +392,8 @@ export function AudioRecipeEditor({
 
       source.connect(eqChain.input)
       eqChain.output.connect(gainNode)
-      gainNode.connect(ctx.destination)
+      const envelope = ctx.createGain()
+      gainNode.connect(envelope).connect(ctx.destination)
 
       const stereoAnalyser = createStereoSpectrumAnalyser(ctx, gainNode, 2048)
       liveSourceRef.current = source
@@ -376,6 +408,18 @@ export function AudioRecipeEditor({
         Math.min(buffer.duration - startSec, (draft.endMs - draft.startMs) / 1000),
       )
       const startedAt = ctx.currentTime
+      if (!bypassed && (draft.fadeInMs || draft.fadeOutMs)) {
+        const values = new Float32Array(Math.ceil(durSec * 500) + 1)
+        for (let i = 0; i < values.length; i++) {
+          const time = (i * durSec * 1000) / (values.length - 1)
+          const fadeIn = draft.fadeInMs ? fadeGain(time / draft.fadeInMs, draft.fadeInCurve) : 1
+          const fadeOut = draft.fadeOutMs
+            ? fadeGain((durSec * 1000 - time) / draft.fadeOutMs, draft.fadeOutCurve)
+            : 1
+          values[i] = fadeIn * fadeOut
+        }
+        envelope.gain.setValueCurveAtTime(values, startedAt, durSec)
+      }
       source.onended = () => {
         if (liveSourceRef.current === source) stopLiveAudition()
       }
@@ -390,6 +434,7 @@ export function AudioRecipeEditor({
       }
       liveRafRef.current = window.requestAnimationFrame(tick)
     } catch (caught) {
+      if (focusRef.current !== claim) return
       setError(caught instanceof Error ? caught.message : translate(locale, 'audioPlaybackFailed'))
       stopLiveAudition()
     }
@@ -432,13 +477,16 @@ export function AudioRecipeEditor({
   }
 
   function selectVersion(value: string) {
+    if (dirty && !window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))) return
     if (!value) {
       setSelectedRecipeId(undefined)
+      setBaseline(JSON.stringify(initialDraft(original, locale)))
       setDraft(initialDraft(original, locale))
     } else {
       const recipe = recipes.find((candidate) => candidate.id === value)
       if (!recipe) return
       setSelectedRecipeId(recipe.id)
+      setBaseline(JSON.stringify(draftFromRecipe(recipe, original, locale)))
       setDraft(draftFromRecipe(recipe, original, locale))
     }
     lastHistoryEntry.current = null
@@ -467,6 +515,7 @@ export function AudioRecipeEditor({
         ? createEditRecipeVersion(item, selectedRecipe.id, input)
         : createEditRecipe(item, { sourceAssetId: original.id, ...input })
       await onSave(addEditRecipe(item, recipe), item.revision)
+      setBaseline(JSON.stringify(draft))
       setSelectedRecipeId(recipe.id)
       past.current = []
       future.current = []
@@ -488,13 +537,19 @@ export function AudioRecipeEditor({
       if (onRender) {
         await onRender(item, selectedRecipe.id, setRenderProgress)
       } else if (originalAudioUrl) {
+        const controller = new AbortController()
+        renderAbort.current = controller
+        setCanCancel(true)
         const { asset } = await renderEditRecipeInBrowser(
           item,
           original,
           selectedRecipe,
           originalAudioUrl,
           setRenderProgress,
+          controller.signal,
         )
+        setCanCancel(false)
+        renderAbort.current = null
         // Attach to the Item as it is now: a save made while rendering must not be overwritten.
         const current = latestItem.current
         try {
@@ -510,10 +565,20 @@ export function AudioRecipeEditor({
       }
       setBypassed(false)
     } catch (caught) {
+      if (renderAbort.current?.signal.aborted) {
+        setRenderProgress(undefined)
+        return
+      }
       setError(
-        caught instanceof Error ? caught.message : translate(locale, 'unableToRenderDerivative'),
+        caught instanceof RangeError
+          ? translate(locale, 'audioBudgetExceeded')
+          : caught instanceof Error
+            ? caught.message
+            : translate(locale, 'unableToRenderDerivative'),
       )
     } finally {
+      renderAbort.current = null
+      setCanCancel(false)
       setRendering(false)
     }
   }
@@ -642,7 +707,7 @@ export function AudioRecipeEditor({
         )}
         {auditioning && <span ref={auditionClockRef} className="audio-editor__audition-time" />}
       </div>
-      <audio
+      <FocusedAudio
         key={audioUrl}
         className="audio-editor__player"
         controls
@@ -650,7 +715,7 @@ export function AudioRecipeEditor({
         src={audioUrl}
       >
         {translate(locale, 'audioPlaybackUnsupported')}
-      </audio>
+      </FocusedAudio>
 
       <div className="audio-editor__region-controls">
         <label>
@@ -696,6 +761,19 @@ export function AudioRecipeEditor({
             />
           </label>
           <label className="field">
+            <span>
+              {translate(locale, 'fadeIn')} · {translate(locale, 'fadeShape')}
+            </span>
+            <select
+              value={draft.fadeInCurve}
+              onChange={(event) => updateDraft({ fadeInCurve: event.target.value as FadeCurve })}
+            >
+              <option value="linear">linear</option>
+              <option value="qsin">qsin</option>
+              <option value="exp">exp</option>
+            </select>
+          </label>
+          <label className="field">
             <span>{translate(locale, 'fadeOutMs')}</span>
             <input
               type="number"
@@ -705,6 +783,19 @@ export function AudioRecipeEditor({
               value={draft.fadeOutMs}
               onChange={(event) => updateDraft({ fadeOutMs: Number(event.target.value) })}
             />
+          </label>
+          <label className="field">
+            <span>
+              {translate(locale, 'fadeOut')} · {translate(locale, 'fadeShape')}
+            </span>
+            <select
+              value={draft.fadeOutCurve}
+              onChange={(event) => updateDraft({ fadeOutCurve: event.target.value as FadeCurve })}
+            >
+              <option value="linear">linear</option>
+              <option value="qsin">qsin</option>
+              <option value="exp">exp</option>
+            </select>
           </label>
           <label className="field">
             <span>{translate(locale, 'gainDb')}</span>
@@ -763,7 +854,9 @@ export function AudioRecipeEditor({
             >
               <option value="none">{translate(locale, 'none')}</option>
               <option value="peak">{translate(locale, 'peakNormalization')}</option>
-              <option value="loudness">{translate(locale, 'loudnessNormalizationTwoPass')}</option>
+              <option value="loudness">
+                {translate(locale, onRender ? 'loudnessNormalizationTwoPass' : 'localLoudness')}
+              </option>
             </select>
           </label>
           {draft.normalization === 'peak' && (
@@ -793,7 +886,7 @@ export function AudioRecipeEditor({
                 />
               </label>
               <label className="field">
-                <span>{translate(locale, 'truePeakDbtp')}</span>
+                <span>{translate(locale, onRender ? 'truePeakDbtp' : 'samplePeakLimit')}</span>
                 <input
                   type="number"
                   min={-9}
@@ -827,10 +920,18 @@ export function AudioRecipeEditor({
             }
           >
             <option value="wav">WAV</option>
-            <option value="flac">FLAC</option>
-            <option value="mp3">MP3</option>
-            <option value="m4a">M4A</option>
-            <option value="ogg">Ogg</option>
+            <option disabled={!onRender} value="flac">
+              FLAC
+            </option>
+            <option disabled={!onRender} value="mp3">
+              MP3
+            </option>
+            <option disabled={!onRender} value="m4a">
+              M4A
+            </option>
+            <option disabled={!onRender} value="ogg">
+              Ogg
+            </option>
           </select>
         </label>
         <button
@@ -848,12 +949,29 @@ export function AudioRecipeEditor({
           className="button button--primary"
           type="button"
           onClick={renderVersion}
-          disabled={!selectedRecipe || (!onRender && !originalAudioUrl) || rendering}
+          disabled={
+            dirty ||
+            !selectedRecipe ||
+            (!onRender &&
+              (!originalAudioUrl || selectedRecipe.output.container !== 'wav' || !canRenderHere)) ||
+            rendering
+          }
         >
           <Play aria-hidden="true" />
           {translate(locale, rendering ? 'rendering' : 'renderDerivative')}
         </button>
       </div>
+      {rendering && !onRender && (
+        <button
+          type="button"
+          className="button button--quiet"
+          disabled={!canCancel}
+          onClick={() => renderAbort.current?.abort()}
+        >
+          {translate(locale, 'cancel')}
+        </button>
+      )}
+      {!canRenderHere && <small role="alert">{translate(locale, 'audioBudgetExceeded')}</small>}
       {!onRender && originalAudioUrl && (
         <p className="boundary-note">{translate(locale, 'browserRenderNote')}</p>
       )}

@@ -25,6 +25,7 @@ pub fn run() {
             commands::get_import_candidate,
             commands::list_import_candidates,
             commands::list_item_sidecars,
+            commands::inventory_objects,
             commands::read_local_state,
             commands::save_local_state,
             commands::commit_project_bundle,

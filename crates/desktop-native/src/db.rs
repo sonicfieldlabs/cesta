@@ -500,12 +500,65 @@ fn insert_derivatives_in_tx(
     Ok(())
 }
 
+// Check both before processing and again under the SQLite writer lease.
+pub(crate) fn check_ingest_target(
+    connection: &Connection,
+    target: &crate::IngestTarget,
+) -> Result<()> {
+    let item = SidecarFields::from_value(&target.sidecar)?;
+    let current = connection
+        .query_row(
+            "SELECT revision,sidecar_json FROM items WHERE id=?1 AND deleted_at IS NULL",
+            [&item.id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let actual = current.as_ref().map(|row| row.0);
+    if actual != target.expected_revision || item.revision <= actual.unwrap_or(0) {
+        return Err(CestaNativeError::RevisionConflict {
+            id: item.id,
+            expected: target.expected_revision.unwrap_or(0),
+            actual: actual.unwrap_or(0),
+        });
+    }
+    if let Some((_, json)) = current {
+        let previous: Value = serde_json::from_str(&json)?;
+        assert_preserved_history(&previous, &target.sidecar)?;
+        for key in ["workspace_id", "project_id", "owner_user_id"] {
+            if previous[key] != target.sidecar[key] {
+                return Err(CestaNativeError::InvalidSidecar(
+                    "Ingest cannot move an Item".into(),
+                ));
+            }
+        }
+    } else if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM items WHERE id=?1)",
+        [&item.id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(CestaNativeError::InvalidSidecar(
+            "Item already archived".into(),
+        ));
+    }
+    if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM audio_assets WHERE id=?1)",
+        [&target.asset_id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(CestaNativeError::InvalidSidecar(
+            "Ingest Asset already exists".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Atomically persists the ingested Item sidecar, its derived artifacts, and
 /// the job completion state in a single `SQLite` transaction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_ingest(
     library: &CestaLibrary,
     sidecar: &Value,
+    target: Option<&crate::IngestTarget>,
     item_id: &str,
     asset_id: &str,
     job_id: &str,
@@ -518,6 +571,9 @@ pub(crate) fn finalize_ingest(
     let item = SidecarFields::from_value(sidecar)?;
     let mut connection = library.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(target) = target {
+        check_ingest_target(&transaction, target)?;
+    }
     let sidecar_path = library.item_sidecar_path(&item.id);
     let previous_bytes = if sidecar_path.exists() {
         Some(

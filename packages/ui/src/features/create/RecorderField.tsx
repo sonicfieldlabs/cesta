@@ -1,7 +1,11 @@
+import { FocusedAudio } from '../../playback/FocusedAudio.js'
 import { Mic, RotateCcw, Square } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Locale } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
+import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
+import { recorderMessage } from '../recorder/recorderMessage.js'
+import { TAKE_BYTES } from '../recorder/wavEncoder.js'
 import { localeTag } from '../../utils.js'
 
 export interface RecordedTake {
@@ -14,6 +18,7 @@ export interface RecordedTake {
 interface RecorderFieldProps {
   locale: Locale
   take?: RecordedTake
+  onBusyChange?: (busy: boolean) => void
   onCapture: (take: RecordedTake) => void
   onDiscard: () => void
 }
@@ -54,7 +59,13 @@ function takeFilename(startedAt: Date, extension: string): string {
   return `cesta-recording-${stamp}.${extension}`
 }
 
-export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFieldProps) {
+export function RecorderField({
+  locale,
+  take,
+  onCapture,
+  onDiscard,
+  onBusyChange,
+}: RecorderFieldProps) {
   const [recording, setRecording] = useState(false)
   const [requesting, setRequesting] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
@@ -71,6 +82,11 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
   const mountedRef = useRef(false)
   const requestIdRef = useRef(0)
 
+  const focus = useRef<AudioFocusClaim | null>(null)
+  useEffect(() => {
+    onBusyChange?.(requesting || recording)
+    return () => onBusyChange?.(false)
+  }, [requesting, recording, onBusyChange])
   const supported = recorderSupported()
 
   const previewUrl = useMemo(() => (take ? URL.createObjectURL(take.file) : undefined), [take])
@@ -98,6 +114,8 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
     recorderRef.current = undefined
     streamRef.current?.getTracks().forEach((track) => track.stop())
     streamRef.current = undefined
+    focus.current?.release()
+    focus.current = null
     if (tickRef.current !== undefined) window.clearInterval(tickRef.current)
     tickRef.current = undefined
     if (meterFrameRef.current !== undefined) cancelAnimationFrame(meterFrameRef.current)
@@ -146,10 +164,10 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-    } catch {
+    } catch (error) {
       if (mountedRef.current && requestId === requestIdRef.current) {
         setRequesting(false)
-        setError(translate(locale, 'microphoneDenied'))
+        setError(recorderMessage(locale, error))
       }
       return
     }
@@ -160,6 +178,23 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
     setRequesting(false)
     try {
       streamRef.current = stream
+      focus.current = claimAudioFocus('recorder', () => undefined, { lock: true })
+      if (!focus.current) {
+        teardown()
+        setError(translate(locale, 'recorderOccupied'))
+        return
+      }
+      let bytes = 0
+      stream.getAudioTracks?.()[0]?.addEventListener?.(
+        'ended',
+        () => {
+          if (streamRef.current === stream) {
+            setError(translate(locale, 'recorderDisconnect'))
+            stop()
+          }
+        },
+        { once: true },
+      )
       chunksRef.current = []
       const startedAt = new Date()
       startedAtRef.current = startedAt
@@ -167,6 +202,11 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
       recorderRef.current = recorder
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) chunksRef.current.push(event.data)
+        bytes += event.data.size
+        if (bytes >= TAKE_BYTES && recorder.state === 'recording') {
+          setError(translate(locale, 'recorderLimit'))
+          stop()
+        }
       }
       recorder.onstop = () => {
         const durationMs = Date.now() - startedAt.getTime()
@@ -225,8 +265,21 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
               })}
             </span>
           </div>
-          {previewUrl && <audio controls src={previewUrl} preload="metadata" />}
-          <button className="text-button recorder-discard" type="button" onClick={onDiscard}>
+          {previewUrl && <FocusedAudio controls src={previewUrl} preload="metadata" />}
+          <button
+            className="text-button recorder-discard"
+            type="button"
+            onClick={() => {
+              if (
+                window.confirm(
+                  translate(locale, 'recorderUnsavedDiscard', {
+                    time: formatElapsed(take.durationMs),
+                  }),
+                )
+              )
+                onDiscard()
+            }}
+          >
             <RotateCcw aria-hidden="true" />
             {translate(locale, 'discardRecording')}
           </button>
@@ -237,6 +290,7 @@ export function RecorderField({ locale, take, onCapture, onDiscard }: RecorderFi
 
   return (
     <div className="recorder-field">
+      <small>{translate(locale, 'recorderCompressedRisk')}</small>
       {recording ? (
         <div className="recorder-live">
           <span className="recorder-dot" aria-hidden="true" />

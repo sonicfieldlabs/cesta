@@ -13,6 +13,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const server = buildServer({
     workflow: runtime.workflow,
+    ready: runtime.ready,
+    recordChecksumFailure: () => {
+      void runtime.pool
+        .query('update cesta.operations set checksum_failures = checksum_failures + 1')
+        .catch(() => console.error('[cesta-api] could not record checksum failure'))
+    },
     logger: true,
     ...(process.env.CESTA_PUBLIC_APP_ORIGIN
       ? { poolAppOrigin: process.env.CESTA_PUBLIC_APP_ORIGIN }

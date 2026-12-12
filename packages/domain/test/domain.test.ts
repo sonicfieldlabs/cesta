@@ -767,6 +767,11 @@ describe('Milestone 6 project readiness', () => {
     expect(inherited.every((item) => item.activityId === walk.id)).toBe(true)
     expect(inherited[0]?.customFields['cesta:municipality']).toBe('Jericó')
     expect(inherited[0]?.provenance['/visibility']?.source).toBe('inherited')
+    expect(inherited[1]?.visibility).toBe('private')
+    expect(inherited[1]?.rights).toMatchObject({
+      publicationAllowed: false,
+      consentStatus: 'pending',
+    })
     expect(exception.tags).toEqual(expect.arrayContaining(['river', 'walk', 'interview']))
     expect(exception.visibility).toBe('restricted')
     expect(exception.provenance['/visibility']?.source).toBe('user')
@@ -802,7 +807,14 @@ describe('Milestone 6 project readiness', () => {
     )
     const named = updateItem(
       inherited,
-      { rights: { ...inherited.rights, rightsHolder: 'River collective' } },
+      {
+        rights: {
+          ...inherited.rights,
+          consentStatus: 'granted',
+          publicationAllowed: true,
+          rightsHolder: 'River collective',
+        },
+      },
       inherited.revision,
       new Date(),
       createStableId(),

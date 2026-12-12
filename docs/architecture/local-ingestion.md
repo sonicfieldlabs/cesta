@@ -13,6 +13,7 @@ Cesta Library/
 ├── library.json
 ├── objects/sha256/aa/bb/<complete-sha256>.<ext>
 ├── sidecars/items/<uuid>.json
+├── sidecars/local-archive.json     # archive mirror after save
 ├── derivatives/<asset-uuid>/
 │   ├── preview.m4a
 │   ├── peaks.json
@@ -28,7 +29,8 @@ Cesta Library/
 
 `library.json` supplies a stable library ID and format version. Sidecars are canonical portable
 aggregates. SQLite stores the same Item and ingestion subset in normalized rows for revision
-checks, local queries, job state, and recovery.
+checks, local queries, job state and recovery. SQLite also stores the revisioned local
+archive document. Preserve the [entire closed folder](local-backup-restore.md#desktop).
 
 ## Ingestion sequence
 

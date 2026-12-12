@@ -1,6 +1,10 @@
+import { mergeItems } from './mergeItems.js'
 import { createBrowserAudioReference, releaseBrowserAudio } from '@cesta/client'
 import {
   addCaptureEvent,
+  createItemDraft,
+  captureDefaults,
+  applyActivityInheritance,
   addListeningRecord,
   attachAudioAsset,
   createStableId,
@@ -18,6 +22,7 @@ import { primaryAudioAsset } from '../utils.js'
 import type { FieldTakeSavePayload } from '../features/recorder/FieldRecorderView.js'
 import { takeEquipment } from '../features/recorder/takeCapture.js'
 import { buildBirdnetListeningRecord } from '../features/bioacoustics/birdnetLogic.js'
+import { bilingualText } from '../features/study/studyTypes.js'
 import { buildExerciseListeningRecord } from '../features/study/exerciseRecord.js'
 import type { ExerciseResponsePayload } from '../features/study/studyTypes.js'
 import type { ArchiveCore } from './useArchiveCore.js'
@@ -38,6 +43,8 @@ export function useCaptureActions(
     items,
     setItems,
     projects,
+    activities,
+    projectTemplates,
     locale,
     setSelectedId,
     notify,
@@ -49,32 +56,39 @@ export function useCaptureActions(
     const now = new Date()
     const timestamp = now.toISOString()
     const project = projects.find((candidate) => candidate.id === projectId)
-    const created = await repository.createDraft({
+    const activity = activities.find((a) => a.id === activityId && a.projectId === projectId)
+    const defaults = captureDefaults(
+      project,
+      activity,
+      projectTemplates.find((t) => t.projectId === projectId),
+    )
+    const created = createItemDraft({
       workspaceId: workspace.id,
       projectId,
       ...(activityId ? { activityId } : {}),
       ownerUserId: localContributor.id,
       createdByUserId: localContributor.id,
+      createdByActorId: localContributor.actorId,
       title,
-      summary: notes,
-      visibility: project?.defaultVisibility ?? 'private',
+      visibility: defaults.visibility,
       language: locale,
       rights: {
         license: DEFAULT_LICENSE,
         consentStatus: 'pending',
         sensitivity: 'normal',
         publicationAllowed: false,
-        // Machine processing is a rights decision the person takes in the editor;
-        // a recording never grants it by itself.
-        machineProcessingAllowed: false,
-        publicLocationPolicy: project?.defaultLocationPrivacy ?? 'area_only',
+        // Only the explicit per-take permission can enable machine processing.
+        machineProcessingAllowed: payload.machineProcessingAllowed === true,
+        publicLocationPolicy: defaults.publicLocationPolicy,
       },
     })
 
     let browserAssetId: StableId | undefined
     let saved: Item
     try {
-      let next = created
+      let next = activity
+        ? applyActivityInheritance(created, activity, created.revision, now)
+        : created
       if (coordinates) {
         const locations = captureLocations(
           {
@@ -162,17 +176,12 @@ export function useCaptureActions(
       // weighting) and the SPL offset in force.
       const equipment = takeEquipment(take)
       if (localLibrary?.mode === 'native' && localLibrary.saveRecording) {
-        // The native library persists the audio itself; the metadata lands in one save after it.
-        if (next !== created) next = await repository.save(next, created.revision)
-        const withAudio = await attachNativeAudioToItem(next, take.file, {
-          startedAt: situatedNow(take.startedAt),
-          equipment,
-        })
-        const withRecords = appendRecords(withAudio)
-        saved =
-          withRecords === withAudio
-            ? withAudio
-            : await repository.save(withRecords, withAudio.revision)
+        saved = await attachNativeAudioToItem(
+          next,
+          take.file,
+          { startedAt: situatedNow(take.startedAt), equipment },
+          appendRecords,
+        )
       } else {
         // Rejects when the bytes could not be stored durably: nothing is saved then.
         const reference = await createBrowserAudioReference(take.file, created.id)
@@ -205,16 +214,15 @@ export function useCaptureActions(
         )
         next = appendRecords(next)
         // One write: either the whole Item lands or none of it does.
-        saved = await repository.save(next, created.revision)
+        saved = await repository.importSidecar(serializeItemSidecar(next))
       }
     } catch (caught) {
       // Leave no half-built Item or orphaned bytes behind; the take stays in the recorder.
       if (browserAssetId) releaseBrowserAudio(created.id, browserAssetId)
-      await repository.remove(created.id).catch(() => undefined)
       throw caught
     }
 
-    setItems(await repository.list())
+    setItems((current) => mergeItems(current, [saved]))
     setSelectedId(saved.id)
     setOpenItemId(saved.id)
     notify(translate(locale, 'audioPreservedItemCreated'))
@@ -228,20 +236,28 @@ export function useCaptureActions(
       target = items.find((candidate) => candidate.id === payload.targetItemId)
     }
 
+    const isNew = !target
+    if (payload.targetItemId && !target) throw new Error(translate(locale, 'exerciseTargetMissing'))
     if (!target) {
       const project = projects.find((candidate) => candidate.id === payload.projectId)
+      const defaults = captureDefaults(
+        project,
+        undefined,
+        projectTemplates.find((t) => t.projectId === payload.projectId),
+      )
       const exerciseTags = [
         'listening-exercise',
         ...payload.exercise.tags.filter((tag) => tag !== 'listening-exercise'),
       ]
-      target = await repository.createDraft({
+      target = createItemDraft({
         workspaceId: workspace.id,
         projectId: payload.projectId,
         ownerUserId: localContributor.id,
         createdByUserId: localContributor.id,
+        createdByActorId: localContributor.actorId,
         title: payload.title,
-        summary: `${payload.exercise.author} (${payload.exercise.year}) — ${payload.exercise.title[locale]}`,
-        visibility: project?.defaultVisibility ?? 'private',
+        summary: `${payload.exercise.author} (${payload.exercise.year}) — ${bilingualText(payload.exercise.title, locale)}`,
+        visibility: defaults.visibility,
         language: locale,
         rights: {
           license: DEFAULT_LICENSE,
@@ -249,12 +265,15 @@ export function useCaptureActions(
           sensitivity: 'normal',
           publicationAllowed: false,
           machineProcessingAllowed: false,
-          publicLocationPolicy: project?.defaultLocationPrivacy ?? 'area_only',
+          publicLocationPolicy: defaults.publicLocationPolicy,
         },
       })
-      target = await repository.save(
-        updateItem(target, { tags: exerciseTags }, target.revision, now, localContributor.actorId),
+      target = updateItem(
+        target,
+        { tags: exerciseTags },
         target.revision,
+        now,
+        localContributor.actorId,
       )
     }
 
@@ -266,8 +285,11 @@ export function useCaptureActions(
       now,
     })
 
-    const saved = await repository.save(addListeningRecord(target, record, now), target.revision)
-    setItems(await repository.list())
+    const complete = addListeningRecord(target, record, now)
+    const saved = isNew
+      ? await repository.importSidecar(serializeItemSidecar(complete))
+      : await repository.save(complete, target.revision)
+    setItems((current) => mergeItems(current, [saved]))
     setSelectedId(saved.id)
     setOpenItemId(saved.id)
     notify(translate(locale, 'exerciseListeningResponseSavedToLibrary'))
@@ -282,7 +304,7 @@ export function useCaptureActions(
       expectedRevision === null
         ? await repository.importSidecar(serializeItemSidecar(item))
         : await repository.save(item, expectedRevision)
-    setItems(await repository.list())
+    setItems((current) => mergeItems(current, [saved]))
     return saved
   }
 

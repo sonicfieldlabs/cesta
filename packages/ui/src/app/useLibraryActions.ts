@@ -1,21 +1,23 @@
-import { createBrowserAudioReference } from '@cesta/client'
+import { mergeItems } from './mergeItems.js'
+import { serializeItemSidecar } from '@cesta/export'
+import { releaseBrowserAudio, createBrowserAudioReference } from '@cesta/client'
 import {
   applyActivityInheritance,
+  captureDefaults,
   addCaptureEvent,
   addListeningRecord,
   attachAudioAsset,
   createStableId,
   DEFAULT_LICENSE,
-  updateCaptureEvent,
+  createItemDraft,
+  type Item,
   updateItem,
   type CaptureEvent,
   type ListeningRecord,
-  type UserProfile,
 } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import type { NewItemFormValue } from '../features/create/CreateItemDialog.js'
 import { captureLocations } from '../features/create/location.js'
-import { primaryAudioAsset } from '../utils.js'
 import { safeSituatedDate } from '../cestaAppHelpers.js'
 import type { ArchiveCore } from './useArchiveCore.js'
 import type { LocalArchivePersistence } from './useLocalArchivePersistence.js'
@@ -40,7 +42,10 @@ export function useLibraryActions(
     localContributor,
     setItems,
     activities,
+    projects,
+    projectTemplates,
     setProcessingJobs,
+    attachNativeAudioToItem,
     locale,
     setSelectedId,
     setActiveLibraryPath,
@@ -54,6 +59,14 @@ export function useLibraryActions(
   async function switchLibraryFolder(): Promise<void> {
     if (!localLibrary) return
     try {
+      if (!context.confirmLeavingWork({ section: context.section }, true)) return
+      await context.localStateWriteRef.current
+      if (
+        context.localStateConflict ||
+        JSON.stringify(context.localStateValueRef.current) !==
+          context.localStatePersistedRef.current
+      )
+        throw new Error(translate(locale, 'backupBlocked'))
       const status = await localLibrary.chooseLibraryFolder()
       if (!status) return
       setActiveLibraryPath(status.path)
@@ -75,26 +88,29 @@ export function useLibraryActions(
     setSelectedId(nextItems[0]?.id)
   }
 
+  function locationDefault(value: NewItemFormValue) {
+    return value.visibility === 'private'
+      ? ('hidden' as const)
+      : captureDefaults(
+          projects.find((p) => p.id === value.projectId),
+          activities.find((a) => a.id === value.activityId),
+          projectTemplates.find((t) => t.projectId === value.projectId),
+        ).publicLocationPolicy
+  }
   async function createItem(value: NewItemFormValue, intent: 'draft' | 'create') {
     const owner = localContributor
     if (!owner) throw new Error('The prototype needs at least one local profile.')
-    // On the native runtime, audio (recorded or attached) goes through the
-    // real ingest pipeline so the original is durably preserved.
-    if (value.file && localLibrary?.mode === 'native' && localLibrary.saveRecording) {
-      await createItemWithNativeAudio(value, owner, intent)
-      return
-    }
     const now = new Date().toISOString()
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
     const enteredDate = safeSituatedDate(value.date, timeZone)
-    const draft = await repository.createDraft({
+    const draft = createItemDraft({
       workspaceId: workspace.id,
       projectId: value.projectId,
       ...(value.activityId ? { activityId: value.activityId } : {}),
       ownerUserId: owner.id,
       createdByUserId: owner.id,
+      createdByActorId: owner.actorId,
       title: value.title,
-      summary: value.note,
       visibility: value.visibility,
       language: locale,
       rights: {
@@ -104,216 +120,104 @@ export function useLibraryActions(
         sensitivity: 'normal',
         publicationAllowed: false,
         machineProcessingAllowed: false,
-        publicLocationPolicy: value.visibility === 'private' ? 'hidden' : 'blurred',
+        publicLocationPolicy: locationDefault(value),
       },
     })
 
+    if (value.visibilityChosen)
+      draft.provenance['/visibility'] = {
+        source: 'user',
+        actorId: owner.actorId,
+        updatedAt: now,
+        acceptedByUser: true,
+      }
     let next = draft
-    if (value.place || value.coordinates) {
+    if (value.place || value.coordinates || value.picker) {
       const locations = captureLocations(value, now, locale)
       next = updateItem(next, { locations }, next.revision, new Date(now), owner.actorId)
     }
 
-    if (value.file) {
-      const reference = await createBrowserAudioReference(value.file, draft.id)
-      next = attachAudioAsset(next, reference)
-      const captureLocation = next.locations.find((candidate) => candidate.role === 'capture')
-      const event: CaptureEvent = {
-        id: createStableId(),
-        itemId: draft.id,
-        assetId: reference.id,
-        ...(enteredDate ? { startedAt: enteredDate } : {}),
-        ...(captureLocation ? { locationId: captureLocation.id } : {}),
-        recordistIdentityIds: [owner.actorId],
-        equipment: {},
-        customFields: {},
-        createdAt: now,
-        updatedAt: now,
-        revision: 1,
+    function finish(item: Item): Item {
+      let next = item
+      if ((value.mode === 'listening' || value.mode === 'both') && value.note) {
+        const location = next.locations.find((loc) => loc.role === 'listening')
+        const asset = next.audioAssets[0]
+        const record: ListeningRecord = {
+          id: createStableId(),
+          itemId: draft.id,
+          target: asset ? { type: 'asset', assetId: asset.id } : { type: 'item' },
+          authorIdentityId: localContributor.actorId,
+          actorKind: 'human',
+          authorship: 'human',
+          body: value.note,
+          language: locale,
+          ...(enteredDate ? { listenedAt: enteredDate } : {}),
+          ...(location ? { locationId: location.id } : {}),
+          visibility: value.visibility,
+          statements: [],
+          annotations: [],
+          customFields: {},
+          createdAt: now,
+          updatedAt: now,
+          revision: 1,
+        }
+        next = addListeningRecord(next, record)
       }
-      next = addCaptureEvent(next, event)
+      const activity = activities.find((a) => a.id === value.activityId)
+      return activity
+        ? applyActivityInheritance(next, activity, next.revision, new Date(now))
+        : next
     }
 
-    if ((value.mode === 'listening' || value.mode === 'both') && value.note) {
-      const location = next.locations.find((candidate) => candidate.role === 'listening')
-      const asset = next.audioAssets[0]
-      const record: ListeningRecord = {
-        id: createStableId(),
-        itemId: draft.id,
-        target: asset ? { type: 'asset', assetId: asset.id } : { type: 'item' },
-        authorIdentityId: owner.actorId,
-        actorKind: 'human',
-        authorship: 'human',
-        body: value.note,
-        language: locale,
-        ...(enteredDate ? { listenedAt: enteredDate } : {}),
-        ...(location ? { locationId: location.id } : {}),
-        visibility: value.visibility,
-        statements: [],
-        annotations: [],
-        customFields: {},
-        createdAt: now,
-        updatedAt: now,
-        revision: 1,
+    let saved: Item
+    if (value.file && localLibrary?.mode === 'native') {
+      saved = await attachNativeAudioToItem(
+        next,
+        value.file,
+        { equipment: {}, ...(enteredDate ? { startedAt: enteredDate } : {}) },
+        finish,
+      )
+    } else {
+      let stagedId: string | undefined
+      try {
+        if (value.file) {
+          const reference = await createBrowserAudioReference(value.file, draft.id)
+          stagedId = reference.id
+          next = attachAudioAsset(next, reference)
+          const captureLocation = next.locations.find((candidate) => candidate.role === 'capture')
+          const event: CaptureEvent = {
+            id: createStableId(),
+            itemId: draft.id,
+            assetId: reference.id,
+            ...(enteredDate ? { startedAt: enteredDate } : {}),
+            ...(captureLocation ? { locationId: captureLocation.id } : {}),
+            recordistIdentityIds: [owner.actorId],
+            equipment: {},
+            customFields: {},
+            createdAt: now,
+            updatedAt: now,
+            revision: 1,
+          }
+          next = addCaptureEvent(next, event)
+        }
+
+        saved = await repository.importSidecar(serializeItemSidecar(finish(next)))
+      } catch (error) {
+        if (stagedId) releaseBrowserAudio(draft.id, stagedId)
+        throw error
       }
-      next = addListeningRecord(next, record)
     }
-
-    const chosenActivity = value.activityId
-      ? activities.find((candidate) => candidate.id === value.activityId)
-      : undefined
-    if (chosenActivity) {
-      next = applyActivityInheritance(next, chosenActivity, next.revision, new Date(now))
-    }
-
-    const saved =
-      next.revision === draft.revision ? draft : await repository.save(next, draft.revision)
-    setItems(await repository.list())
+    setItems((current) => mergeItems(current, [saved]))
     setSelectedId(saved.id)
     setOpenItemId(saved.id)
     setSection('library')
     notify(translate(locale, intent === 'draft' ? 'draftSavedLocally' : 'itemCreatedLocally'))
   }
 
-  async function createItemWithNativeAudio(
-    value: NewItemFormValue,
-    owner: UserProfile,
-    intent: 'draft' | 'create',
-  ) {
-    if (!localLibrary?.saveRecording || !value.file) return
-    const candidate = await localLibrary.saveRecording(value.file, value.file.name)
-    const result = await localLibrary.importAudio(
-      {
-        sourcePath: candidate.path,
-        workspaceId: workspace.id,
-        projectId: value.projectId,
-        ...(value.activityId ? { activityId: value.activityId } : {}),
-        ownerUserId: owner.id,
-        createdByUserId: owner.id,
-        recordistActorId: owner.actorId,
-        title: value.title,
-        language: locale,
-        visibility: value.visibility,
-        rights: {
-          rightsHolder: owner.displayName,
-          license: DEFAULT_LICENSE,
-          consentStatus: value.rightsAcknowledged ? 'pending' : 'unknown',
-          sensitivity: 'normal',
-          publicationAllowed: false,
-          machineProcessingAllowed: false,
-          publicLocationPolicy: value.visibility === 'private' ? 'hidden' : 'blurred',
-        },
-      },
-      () => undefined,
-    )
-    const nextItems = repository.reload
-      ? await repository.reload()
-      : (await repository.importSidecar(result.itemSidecar), await repository.list())
-    const imported = nextItems.find((item) => item.id === result.itemId)
-    if (!imported) throw new Error('The preserved Item could not be reloaded.')
-
-    const now = new Date().toISOString()
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-    const enteredDate = safeSituatedDate(value.date, timeZone)
-
-    let next = imported
-    if (value.note || value.place || value.coordinates) {
-      const locations = captureLocations(value, now, locale)
-      next = updateItem(
-        next,
-        {
-          ...(value.note ? { summary: value.note } : {}),
-          ...(locations.length ? { locations: [...next.locations, ...locations] } : {}),
-        },
-        next.revision,
-        new Date(now),
-        owner.actorId,
-      )
-    }
-
-    const asset = primaryAudioAsset(next)
-    const captureLocation = next.locations.find(
-      (candidateLocation) => candidateLocation.role === 'capture',
-    )
-    if (asset && next.captureEvents.length === 0) {
-      next = addCaptureEvent(next, {
-        id: createStableId(),
-        itemId: next.id,
-        assetId: asset.id,
-        ...(enteredDate ? { startedAt: enteredDate } : {}),
-        ...(captureLocation ? { locationId: captureLocation.id } : {}),
-        recordistIdentityIds: [owner.actorId],
-        equipment: {},
-        customFields: {},
-        createdAt: now,
-        updatedAt: now,
-        revision: 1,
-      })
-    } else if (next.captureEvents[0] && (captureLocation || enteredDate)) {
-      next = updateCaptureEvent(
-        next,
-        next.captureEvents[0].id,
-        {
-          ...(captureLocation ? { locationId: captureLocation.id } : {}),
-          ...(enteredDate ? { startedAt: enteredDate } : {}),
-        },
-        next.revision,
-        owner.actorId,
-        new Date(now),
-      )
-    }
-
-    if ((value.mode === 'listening' || value.mode === 'both') && value.note) {
-      const location = next.locations.find(
-        (candidateLocation) => candidateLocation.role === 'listening',
-      )
-      next = addListeningRecord(next, {
-        id: createStableId(),
-        itemId: next.id,
-        target: asset ? { type: 'asset', assetId: asset.id } : { type: 'item' },
-        authorIdentityId: owner.actorId,
-        actorKind: 'human',
-        authorship: 'human',
-        body: value.note,
-        language: locale,
-        ...(enteredDate ? { listenedAt: enteredDate } : {}),
-        ...(location ? { locationId: location.id } : {}),
-        visibility: value.visibility,
-        statements: [],
-        annotations: [],
-        customFields: {},
-        createdAt: now,
-        updatedAt: now,
-        revision: 1,
-      })
-    }
-
-    const chosenActivity = value.activityId
-      ? activities.find((candidateActivity) => candidateActivity.id === value.activityId)
-      : undefined
-    if (chosenActivity) {
-      next = applyActivityInheritance(next, chosenActivity, next.revision, new Date(now))
-    }
-
-    if (next !== imported) await repository.save(next, imported.revision)
-    setItems(await repository.list())
-    setProcessingJobs((await localLibrary.listProcessingJobs().catch(() => [])) ?? [])
-    setSelectedId(result.itemId)
-    setOpenItemId(result.itemId)
-    setSection('library')
-    notify(
-      translate(
-        locale,
-        intent === 'draft' ? 'draftSavedAudioPreserved' : 'audioPreservedItemCreated',
-      ),
-    )
-  }
-
   return {
     switchLibraryFolder,
     refreshAfterLibraryChange,
     createItem,
-    createItemWithNativeAudio,
   }
 }
 

@@ -590,10 +590,8 @@
   }
 
   .map-header-actions .button {
-    width: 41px;
-    min-height: 41px;
-    padding: 0;
-    font-size: 0;
+    padding: 8px;
+    font-size: 13px;
   }
 
   .map-filterbar {
@@ -732,7 +730,7 @@
   }
 
   .map-scope-control button {
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .map-draw-toolbar {

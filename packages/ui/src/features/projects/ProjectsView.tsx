@@ -36,6 +36,7 @@ export function ProjectsView({
   onCreate,
   onSave,
   onExport,
+  onManifest,
   onImport,
   completeExportAvailable = false,
 }: {
@@ -45,6 +46,7 @@ export function ProjectsView({
   locale: Locale
   onCreate: (value: NewProjectValue) => void
   onSave: (project: Project, template: ProjectTemplate) => void
+  onManifest?: (projectId: Project['id']) => Promise<void>
   onExport: (projectId: Project['id'], contentMode: 'metadata_only' | 'complete') => Promise<void>
   /** Shown when the active archive can supply the bytes for a complete bundle. */
   completeExportAvailable?: boolean
@@ -206,7 +208,8 @@ export function ProjectsView({
 
       <div className="project-list">
         {projects.map((project) => {
-          const count = items.filter((item) => item.projectId === project.id).length
+          const members = items.filter((item) => item.projectId === project.id)
+          const count = members.length
           const template = templates.find((candidate) => candidate.projectId === project.id)
           const submissionFields =
             template?.fields.filter((field) => field.requirement === 'submission').length ?? 0
@@ -215,6 +218,29 @@ export function ProjectsView({
               <Folder aria-hidden="true" />
               <div>
                 <h2>{getLocalizedText(project.title, locale)}</h2>
+                <p>
+                  {translate(locale, 'localPrivateCopy')} {translate(locale, 'bundleContents')}{' '}
+                  {translate(locale, 'backupReview')}
+                </p>
+                <p>
+                  {translate(locale, 'projectMediaCounts', {
+                    items: count,
+                    audio: members.reduce((n, item) => n + item.audioAssets.length, 0),
+                    attachments: members.reduce(
+                      (n, item) => n + (item.attachments?.length ?? 0),
+                      0,
+                    ),
+                  })}
+                </p>
+                {onManifest && (
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => void onManifest(project.id)}
+                  >
+                    {translate(locale, 'fileManifest')}
+                  </button>
+                )}
                 <p>
                   {getLocalizedText(project.description ?? {}, locale) ||
                     translate(locale, 'noDescriptionYet')}
@@ -230,7 +256,10 @@ export function ProjectsView({
                   <button
                     className="text-button"
                     type="button"
-                    onClick={() => void onExport(project.id, 'metadata_only')}
+                    onClick={() => {
+                      if (window.confirm(translate(locale, 'confirmMetadata')))
+                        void onExport(project.id, 'metadata_only')
+                    }}
                   >
                     <Download aria-hidden="true" /> {translate(locale, 'exportMetadataBundle')}
                   </button>
@@ -238,7 +267,10 @@ export function ProjectsView({
                     <button
                       className="text-button"
                       type="button"
-                      onClick={() => void onExport(project.id, 'complete')}
+                      onClick={() => {
+                        if (window.confirm(translate(locale, 'confirmComplete')))
+                          void onExport(project.id, 'complete')
+                      }}
                     >
                       <Download aria-hidden="true" /> {translate(locale, 'exportCompleteBundle')}
                     </button>
@@ -298,6 +330,7 @@ function ProjectTemplateEditor({
   const [description, setDescription] = useState(structuredClone(project.description ?? {}))
   const [templateName, setTemplateName] = useState(structuredClone(template.name))
   const [fields, setFields] = useState(structuredClone(template.fields))
+  const [defaultVisibility, setDefaultVisibility] = useState(project.defaultVisibility)
   const [defaultLocationPrivacy, setDefaultLocationPrivacy] = useState(
     template.defaultLocationPrivacy,
   )
@@ -401,6 +434,7 @@ function ProjectTemplateEditor({
                 setDescription(structuredClone(project.description ?? {}))
                 setTemplateName(structuredClone(template.name))
                 setFields(structuredClone(template.fields))
+                setDefaultVisibility(project.defaultVisibility)
                 setDefaultLocationPrivacy(template.defaultLocationPrivacy)
                 setPublicationRequiresConsent(template.publicationRequiresConsent)
                 setPublicationRequiresRightsHolder(template.publicationRequiresRightsHolder)
@@ -651,6 +685,26 @@ function ProjectTemplateEditor({
           <section>
             <h3>{translate(locale, 'privacyAndPublication')}</h3>
             <label className="field">
+              {translate(locale, 'projectAudience')}
+              <select
+                value={defaultVisibility}
+                onChange={(e) =>
+                  setDefaultVisibility(e.target.value as Project['defaultVisibility'])
+                }
+              >
+                {(['private', 'project'] as const).map((v) => (
+                  <option key={v} value={v}>
+                    {translate(locale, v)}
+                  </option>
+                ))}
+                {!['private', 'project'].includes(defaultVisibility) && (
+                  <option value={defaultVisibility} disabled>
+                    {translate(locale, defaultVisibility)}
+                  </option>
+                )}
+              </select>
+            </label>
+            <label className="field">
               <span>{translate(locale, 'defaultLocationPrivacy')}</span>
               <select
                 aria-label={translate(locale, 'defaultLocationPrivacy')}
@@ -696,7 +750,7 @@ function ProjectTemplateEditor({
             disabled={!valid || remoteRevision}
             onClick={() =>
               onSave(
-                { ...project, title, description },
+                { ...project, title, description, defaultVisibility },
                 {
                   ...template,
                   name: templateName,

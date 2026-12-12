@@ -1,6 +1,7 @@
 import { CESTA_SCHEMA_VERSION } from '@cesta/domain'
 import { archiveStats } from '../../cestaAppHelpers.js'
 import { useArchive } from '../ArchiveContext.js'
+import { RecoveryPanel } from '../../features/settings/RecoveryPanel.js'
 import { SettingsView } from '../lazyViews.js'
 
 export function SettingsRoute() {
@@ -8,6 +9,7 @@ export function SettingsRoute() {
     repository,
     workspace,
     localLibrary,
+    archiveScope,
     runtimeProfile,
     appVersion,
     desktopUpdater,
@@ -33,6 +35,12 @@ export function SettingsRoute() {
   return (
     <SettingsView
       locale={locale}
+      libraryKey={[
+        archiveScope ?? activeLibraryPath ?? workspace.id,
+        localContributor.id,
+        localContributor.actorId,
+      ].join('|')}
+      recoveryPanel={<RecoveryPanel />}
       nativeStorage={localLibrary?.mode === 'native'}
       activeLibraryPath={activeLibraryPath}
       onSwitchLibraryFolder={localLibrary?.mode === 'native' ? switchLibraryFolder : undefined}

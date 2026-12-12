@@ -10,7 +10,15 @@ import {
   type PoolSyncTransport,
 } from '@cesta/client'
 import { createItemDraft, createStableId, type Item } from '@cesta/domain'
-import { loadPoolConnection, savePoolConnection } from '../src/features/pool/poolStore.js'
+import {
+  loadPoolConnection,
+  loadOrCreateDeviceKey,
+  forgetPoolDevice,
+  savePoolConnection,
+  loadPoolLedger,
+  savePoolLedger,
+  savePoolReceipt,
+} from '../src/features/pool/poolStore.js'
 import { encodeQrMatrix, renderQrSvgPath } from '../src/features/pool/qrSvg.js'
 import { SharedPoolSection } from '../src/features/pool/SharedPoolSection.js'
 
@@ -49,25 +57,27 @@ afterEach(() => {
 
 describe('Phase 6 — LAN Shared Pool Transport, URI Codec & Offline QR Encoder', () => {
   it('normalizes pool URLs, workshop codes, and round-trips QR join URIs', () => {
-    expect(normalizeServerUrl('https://192.168.1.42:8443/')).toBe('https://192.168.1.42:8443')
+    expect(normalizeServerUrl('https://pool.example.test:8443/')).toBe(
+      'https://pool.example.test:8443',
+    )
     expect(() => normalizeServerUrl('ftp://invalid.local')).toThrow()
     expect(normalizeWorkshopCode(' cesta-7k4m9p ')).toBe('CESTA-7K4M9P')
 
     const joinUri = encodeWorkshopJoinUri({
       appOrigin: 'https://cesta.local:8443',
-      serverUrl: 'https://192.168.1.42:8443/',
+      serverUrl: 'https://pool.example.test:8443/',
       code: 'cesta-7k4m9p',
     })
     const parsed = parseWorkshopJoinUri(joinUri)
     expect(parsed).toEqual({
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       code: 'CESTA-7K4M9P',
     })
   })
 
   it('generates a deterministic ISO QR matrix and SVG path offline', () => {
     const uri =
-      'https://cesta.local:8443/?cestaPool=https%3A%2F%2F192.168.1.42%3A8443&cestaCode=CESTA-7K4M9P'
+      'https://cesta.local:8443/?cestaPool=https%3A%2F%2Fpool.example.test%3A8443&cestaCode=CESTA-7K4M9P'
     const matrix = encodeQrMatrix(uri)
     expect(matrix.version).toBeGreaterThanOrEqual(4)
     expect(matrix.size).toBe(21 + (matrix.version - 1) * 4)
@@ -99,10 +109,10 @@ function transportStub(overrides: Partial<PoolSyncTransport> = {}): PoolSyncTran
       mode: 'shared-pool',
       transport: 'http-lan',
       secureContextRecommended: true,
-      appOrigin: 'https://192.168.1.42:8443',
+      appOrigin: 'https://pool.example.test:8443',
     }),
     joinWithCode: vi.fn().mockResolvedValue({
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'session-contributor',
       expiresAt: '2026-12-07T22:00:00.000Z',
@@ -111,7 +121,7 @@ function transportStub(overrides: Partial<PoolSyncTransport> = {}): PoolSyncTran
       userId: USER_ID,
     }),
     signInWithInvitation: vi.fn().mockResolvedValue({
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'session-coordinator',
       expiresAt: '2026-12-07T22:00:00.000Z',
@@ -141,6 +151,16 @@ const syncContext = { workspaceId: WORKSPACE_ID, ownerUserId: USER_ID, actorId: 
 const projects = [{ id: LOCAL_PROJECT, title: { en: 'Workshop', es: 'Taller' } }]
 
 describe('Shared Pool section', () => {
+  it('isolates device keys by Library and destination and forgets only this Library', () => {
+    const key = loadOrCreateDeviceKey('one', 'https://a.test')
+    const other = loadOrCreateDeviceKey('two', 'https://a.test')
+    expect(key).toBeTruthy()
+    expect(key).not.toBe(loadOrCreateDeviceKey('one', 'https://b.test'))
+    expect(forgetPoolDevice('one')).toBe(true)
+    expect(loadOrCreateDeviceKey('one', 'https://a.test')).not.toBe(key)
+    expect(loadOrCreateDeviceKey('two', 'https://a.test')).toBe(other)
+  })
+
   it('joins as a contributor with this device key, hides code issuing, and syncs by id', async () => {
     const remote = remoteOf('Harbor gulls')
     const transport = transportStub({ listRemoteItems: vi.fn().mockResolvedValue([remote]) })
@@ -159,10 +179,11 @@ describe('Shared Pool section', () => {
     )
 
     expect(screen.getByText(/Local-only \(offline default\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/Private edits stay local/)).toBeInTheDocument()
     expect(transport.checkHealth).not.toHaveBeenCalled()
 
     fireEvent.change(screen.getByLabelText(/Pool server URL/i), {
-      target: { value: 'https://192.168.1.42:8443' },
+      target: { value: 'https://pool.example.test:8443' },
     })
     fireEvent.change(screen.getByLabelText(/Workshop join code/i), {
       target: { value: 'CESTA-7K4M9P' },
@@ -172,7 +193,9 @@ describe('Shared Pool section', () => {
 
     const joinArgs = vi.mocked(transport.joinWithCode).mock.calls[0]![0]
     expect(joinArgs.deviceKey).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    expect(window.localStorage.getItem('cesta.pool.device.v1')).toBe(joinArgs.deviceKey)
+    expect(loadOrCreateDeviceKey(undefined, 'https://pool.example.test:8443')).toBe(
+      joinArgs.deviceKey,
+    )
     expect(loadPoolConnection()).toMatchObject({ userId: USER_ID, role: 'contributor' })
     expect(screen.queryByRole('button', { name: /Generate join code/i })).toBeNull()
 
@@ -186,7 +209,7 @@ describe('Shared Pool section', () => {
     expect(pulled.projectId).toBe(LOCAL_PROJECT)
     expect(pulled.customFields).not.toHaveProperty('cesta:poolSourceId')
     expect(expectedRevision).toBeNull()
-    expect(await screen.findByText(/Sync complete: 0 pushed, 1 pulled/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Sync complete\. Sent 0 · Received 1/i)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Disconnect & stay local/i }))
     expect(await screen.findByText(/Local-only \(offline default\)/i)).toBeInTheDocument()
@@ -244,7 +267,7 @@ describe('Shared Pool section', () => {
     savePoolConnection({
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'session-coordinator',
       displayName: 'Coordinator',
@@ -265,7 +288,7 @@ describe('Shared Pool section', () => {
     savePoolConnection({
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'expired-token',
       displayName: 'Ana',
@@ -276,7 +299,7 @@ describe('Shared Pool section', () => {
     render(<SharedPoolSection locale="en" transport={transportStub()} now={() => NOW} />)
     expect(screen.getAllByText(/pool session has expired/i).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: /Join again/i })).toBeInTheDocument()
-    expect(screen.getByLabelText(/Pool server URL/i)).toHaveValue('https://192.168.1.42:8443')
+    expect(screen.getByLabelText(/Pool server URL/i)).toHaveValue('https://pool.example.test:8443')
     expect(window.localStorage.getItem('cesta.pool.connection.v1')).not.toContain('expired-token')
   })
 
@@ -284,7 +307,7 @@ describe('Shared Pool section', () => {
     const expired = {
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'expired-token',
       displayName: 'Coordinator',
@@ -295,7 +318,7 @@ describe('Shared Pool section', () => {
     }
     savePoolConnection(expired)
     const renewSession = vi.fn().mockResolvedValue({
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'session-renewed',
       expiresAt: '2026-12-07T22:00:00.000Z',
@@ -337,7 +360,7 @@ describe('Shared Pool section', () => {
     savePoolConnection({
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'expired-token',
       displayName: 'Ana',
@@ -355,13 +378,63 @@ describe('Shared Pool section', () => {
     expect(screen.queryByRole('button', { name: /Sign in again on this device/i })).toBeNull()
   })
 
+  it('isolates sync history by Library, local Project, host, remote Project and user', () => {
+    const cfg = {
+      id: 'x',
+      label: 'Synthetic',
+      serverUrl: 'https://example.test',
+      projectId: PROJECT_ID,
+      libraryKey: 'A',
+      localProjectId: LOCAL_PROJECT,
+      userId: USER_ID,
+      role: 'contributor',
+      displayName: 'Test',
+      sessionToken: 'test',
+      connectedAt: NOW.toISOString(),
+      shareExactLocations: true,
+    }
+    savePoolConnection(cfg)
+    expect(loadPoolConnection(NOW, 'B')).toBeNull()
+    expect(loadPoolConnection(NOW, 'A')?.shareExactLocations).toBe(true)
+    const entry = {
+      form: 'full' as const,
+      base: {
+        title: 'x',
+        summary: 's',
+        language: 'en',
+        tags: 't',
+        locations: 'l',
+        rights: 'r',
+        visibility: 'v',
+      },
+      syncedAt: NOW.toISOString(),
+    }
+    savePoolLedger(cfg, { example: entry })
+    for (const change of [
+      { libraryKey: 'B' },
+      { userId: createStableId() },
+      { serverUrl: 'https://other.test' },
+      { projectId: createStableId() },
+      { localProjectId: createStableId() },
+    ])
+      expect(loadPoolLedger({ ...cfg, ...change })).toEqual({})
+    expect(loadPoolLedger(cfg)).toEqual({ example: entry })
+    const id = createStableId()
+    expect(savePoolReceipt(cfg, id, { ...entry, remoteRevision: 2 })).toBe(true)
+    expect(loadPoolLedger(cfg)[id]?.remoteRevision).toBe(2)
+    expect(loadPoolLedger({ ...cfg, libraryKey: 'B' })).toEqual({})
+    expect(savePoolLedger(cfg, loadPoolLedger(cfg))).toBe(true)
+    expect(Object.keys(localStorage).some((name) => name.endsWith(id))).toBe(false)
+    expect(loadPoolLedger(cfg)[id]?.remoteRevision).toBe(2)
+  })
   it('treats a rejected session during sync as expired', async () => {
     savePoolConnection({
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'revoked-token',
+      localProjectId: LOCAL_PROJECT,
       displayName: 'Ana',
       role: 'contributor',
       userId: USER_ID,
@@ -394,7 +467,7 @@ describe('Shared Pool section', () => {
     savePoolConnection({
       id: 'pool-1',
       label: 'LAN',
-      serverUrl: 'https://192.168.1.42:8443',
+      serverUrl: 'https://pool.example.test:8443',
       projectId: PROJECT_ID,
       sessionToken: 'session-contributor',
       displayName: 'Ana',

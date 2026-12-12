@@ -74,8 +74,25 @@ impl CestaLibrary {
         let source = validate_source(&request.source_path)?;
         validate_request(request)?;
         let job_id = new_stable_id();
-        let item_id = new_stable_id();
-        let asset_id = new_stable_id();
+        let (item_id, asset_id) = if let Some(target) = &request.target {
+            let id = target.sidecar["id"].as_str().unwrap_or_default();
+            if target.library_id != self.manifest().library_id
+                || [id, &target.asset_id]
+                    .iter()
+                    .any(|id| !id.starts_with("urn:uuid:") || uuid::Uuid::parse_str(id).is_err())
+                || target.sidecar["project_id"] != request.project_id
+                || target.sidecar["workspace_id"] != request.workspace_id
+                || target.sidecar["owner_user_id"] != request.owner_user_id
+            {
+                return Err(CestaNativeError::InvalidSidecar(
+                    "Ingest target does not match the Library or Item".into(),
+                ));
+            }
+            db::check_ingest_target(&self.connection()?, target)?;
+            (id.to_owned(), target.asset_id.clone())
+        } else {
+            (new_stable_id(), new_stable_id())
+        };
         let created_at = now_iso();
         let resources = vec![item_id.clone(), asset_id.clone()];
         db::insert_ingest_job(
@@ -398,11 +415,16 @@ fn run_ingest(
         &artifacts,
         warnings,
     )?;
+    let sidecar = match &request.target {
+        Some(target) => finish_target(target, &sidecar)?,
+        None => sidecar,
+    };
     *stage = IngestStage::Ready;
     let completed_at = now_iso();
     let (sidecar, job) = db::finalize_ingest(
         library,
         &sidecar,
+        request.target.as_ref(),
         item_id,
         asset_id,
         job_id,
@@ -462,6 +484,52 @@ fn emit_progress(
         warnings: warnings.to_vec(),
     });
     Ok(())
+}
+
+// The UI supplies one complete revision, including the capture, markers and listening
+// targets. Only the native inspection can supply the immutable original and its paths.
+fn finish_target(target: &crate::IngestTarget, generated: &Value) -> Result<Value> {
+    let mut next = target.sidecar.clone();
+    let invalid = || {
+        CestaNativeError::InvalidSidecar("Missing or mismatched staged original and capture".into())
+    };
+    let assets = next["audio_assets"].as_array_mut().ok_or_else(invalid)?;
+    let index = assets
+        .iter()
+        .position(|a| a["id"] == target.asset_id)
+        .ok_or_else(invalid)?;
+    let staged = &assets[index];
+    let original = &generated["audio_assets"][0];
+    if staged["sha256"] != original["sha256"]
+        || staged["file_size_bytes"] != original["file_size_bytes"]
+        || staged["item_id"] != generated["id"]
+        || staged["role"] != "original"
+    {
+        return Err(invalid());
+    }
+    let mut inspected = original.clone();
+    inspected["original_filename"] = staged["original_filename"].clone();
+    assets[index] = inspected;
+    let capture = next["capture_events"]
+        .as_array_mut()
+        .and_then(|events| {
+            events
+                .iter_mut()
+                .find(|c| c["asset_id"] == target.asset_id && c["item_id"] == generated["id"])
+        })
+        .ok_or_else(invalid)?;
+    if capture.get("started_at").is_none()
+        && let Some(start) = generated["capture_events"][0].get("started_at")
+    {
+        capture["started_at"] = start.clone();
+    }
+    if next["custom_fields"].get("cesta:derivatives").is_none() {
+        next["custom_fields"]["cesta:derivatives"] =
+            generated["custom_fields"]["cesta:derivatives"].clone();
+    }
+    next["provenance"][format!("/audio_assets/{index}/sha256")] =
+        generated["provenance"]["/audio_assets/0/sha256"].clone();
+    Ok(next)
 }
 
 fn validate_request(request: &IngestRequest) -> Result<()> {
@@ -726,7 +794,7 @@ fn build_sidecar(
             "/title": {
                 "source": if title_from_filename { "detected" } else { "user" },
                 "source_field": if title_from_filename { "filesystem:filename" } else { "import_form:title" },
-                "actor_id": if title_from_filename { Value::Null } else { Value::String(request.created_by_user_id.clone()) },
+                "actor_id": if title_from_filename { Value::Null } else { Value::String(request.recordist_actor_id.clone().unwrap_or_else(||request.created_by_user_id.clone())) },
                 "extractor": if title_from_filename { Value::String("cesta filename mapping".into()) } else { Value::Null },
                 "accepted_by_user": !title_from_filename,
                 "updated_at": created_at

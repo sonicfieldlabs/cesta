@@ -50,10 +50,12 @@ interface WorkstationCueBase<Kind extends WorkstationTrackKind> {
 }
 
 export interface TextTrackCue extends WorkstationCueBase<'text'> {
+  sourceRevision?: number
   noteId: WorkstationNote['id']
 }
 
 export interface ListeningTrackCue extends WorkstationCueBase<'listening'> {
+  sourceRevision?: number
   listeningRecordId: ListeningRecord['id']
 }
 
@@ -63,6 +65,7 @@ export interface SoundCueFade {
 }
 
 export interface SoundTrackCue extends WorkstationCueBase<'sound'> {
+  sourceSha256?: string
   audioAssetId: AudioAsset['id']
   sourceStartMs: number
   sourceEndMs: number
@@ -373,6 +376,18 @@ export function collectListeningScoreIssues(score: ListeningScore): string[] {
       }
       collectTimedEntityIssues(cue, 'Cue', score.durationMs, issues)
 
+      if (
+        cue.kind !== 'sound' &&
+        cue.sourceRevision !== undefined &&
+        (!Number.isSafeInteger(cue.sourceRevision) || cue.sourceRevision < 1)
+      )
+        issues.push('Invalid cue revision.')
+      if (
+        cue.kind === 'sound' &&
+        cue.sourceSha256 !== undefined &&
+        !/^[a-f0-9]{64}$/iu.test(cue.sourceSha256)
+      )
+        issues.push('Invalid cue source digest.')
       switch (cue.kind) {
         case 'text':
           if (!cue.noteId) issues.push(`Text cue ${cue.id} requires a Workstation Note.`)

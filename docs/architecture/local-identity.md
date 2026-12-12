@@ -1,6 +1,6 @@
 # Local use and optional attribution
 
-Cesta's desktop and future mobile applications are account-free. Opening an archive does not
+Cesta's browser and installed desktop applications are account-free. Opening an archive does not
 require registration, email, a password, a session, or a server. The previous local administrator
 login, profile connections, account roles, and artificial per-account storage quota have been
 removed from the shared application UI.
@@ -14,7 +14,8 @@ format for backward compatibility and provenance; they are not local access-cont
 
 A fresh installation creates separate local contributor IDs rather than renaming a seed author.
 The current attribution record lives in the revisioned local archive document: IndexedDB in the
-browser, or `sidecars/local-archive.json` inside the selected native Library. The former
+browser and desktop preview, or SQLite inside the selected native Library. Migration 8 imports
+the earlier `sidecars/local-archive.json` once. Later opens can repair this mirror from SQLite. The former
 `cesta.ui.attribution.v0.1` browser key is a migration source only. An existing legacy
 `cesta.ui.identity.v0.1` record can contribute its selected (or first) profile's archival IDs,
 display name, and locale without requiring a session. Email, passwords, usernames, connections,
@@ -25,9 +26,9 @@ begin with separate local state and attribution.
 
 The web app requires IndexedDB for durable editing and reports an unavailable archive if it cannot
 open the store. The native app requires a selected Library before editing. Notes and Scores are
-stored alongside Projects and attribution in that Library's atomic local archive document; they
-are not separate SQLite rows. Local tabs invalidate each other's views and guard stale edits, but
-there is no cross-device synchronization or shared user identity.
+stored alongside Projects and attribution in that Library's atomic local archive document; the envelope
+is stored as one revisioned value. Local tabs invalidate stale views. Optional Shared Pool sync
+uses a separate hosted identity and does not transfer workstation state.
 
 ## Existing archives and history
 
@@ -48,8 +49,7 @@ This is not yet a native mobile build or app-store release. Local preservation, 
 microphone permissions, suspension/resume, storage capacity, and backup/restore must be qualified
 on each target operating system.
 
-Existing API/server/worker packages retain their authentication boundaries for compatibility.
-They are not used to enter the local app, and removing their authentication in place would expose
-private data. Hosted login, invitation, account-provider, D1, and Supabase integration are no
-longer requirements of the local desktop/mobile roadmap. Later work should isolate or retire
-those optional packages without weakening their security or breaking archive formats.
+Shared Pool sign-in is optional. Invitation and workshop sessions belong to the hosted
+workflow. The client stores session details, device keys and sync receipts in the browser or
+WebView. They are excluded from workstation backups. See the [workshop guide](../lan-workshop-hosting.md)
+for disconnection, revocation and shared-device cleanup.

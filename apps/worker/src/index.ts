@@ -1,3 +1,6 @@
+import appPackage from '../package.json' with { type: 'json' }
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Pool } from 'pg'
@@ -5,6 +8,7 @@ import type { JobType, ProcessingJob } from '@cesta/audio-contracts'
 import type { Item, StableId } from '@cesta/domain'
 import { serializeItemSidecar } from '@cesta/export'
 import {
+  requireRestoredPair,
   createItemProjection,
   LocalFilesystemObjectStore,
   PostgresHostedStore,
@@ -53,6 +57,7 @@ export interface HostedWorkerDependencies {
   queue: WorkerQueue
   source: HostedWorkerSource
   workerId: string
+  reportProgress?: () => Promise<void>
   editRenderer?: HostedEditRenderer
   mediaPipeline?: HostedMediaPipeline
   clock?: () => Date
@@ -156,11 +161,18 @@ async function executeSupportedJob(
         markVerifiedReady(current, assetId),
       )
     }
-    return { toolVersions: { uploadVerifier: 'cesta-server-0.1.0' } }
+    return { toolVersions: { uploadVerifier: `cesta-server-${appPackage.version}` } }
   }
 
   const item = await source.getWorkerItem(payloadItemId(job))
   if (!item) throw new Error('The Item aggregate is unavailable to the worker.')
+  if (
+    (job.type === 'render_edit_recipe' || job.type === 'generate_preview') &&
+    job.outputArtifactIds.length &&
+    job.outputArtifactIds.every((id) => item.audioAssets.some((asset) => asset.id === id))
+  ) {
+    return { toolVersions: job.toolVersions, outputArtifactIds: job.outputArtifactIds }
+  }
   if (job.type === 'render_edit_recipe') {
     if (!editRenderer) throw new Error('The hosted Edit Recipe renderer is not configured.')
     const recipeId = payloadRecord(job).recipeId
@@ -229,7 +241,8 @@ export async function processNextHostedJob(
           claimed.job.attemptCount,
           clock().toISOString(),
         )
-          .then((owned) => {
+          .then(async (owned) => {
+            if (owned) await dependencies.reportProgress?.()
             if (!owned) {
               leaseLost = true
               jobController.abort()
@@ -302,6 +315,7 @@ export async function runHostedWorker(
         await dependencies.queue.requeueStaleJobs(new Date(nowMs - staleLeaseMs).toISOString())
       }
       claimedSomething = (await processNextHostedJob(dependencies, signal)) !== null
+      if (!signal.aborted) await dependencies.reportProgress?.()
     } catch (error) {
       // Transient claim/settle failures (dropped connections and the like)
       // must not kill the worker process; back off and poll again.
@@ -326,12 +340,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     max: Number(process.env.CESTA_WORKER_DATABASE_POOL_SIZE ?? 2),
     ...(process.env.CESTA_DATABASE_SSL === 'true' ? { ssl: { rejectUnauthorized: true } } : {}),
   })
+  pool.on('error', () => console.error('[cesta-worker] lost idle database connection'))
   const store = new PostgresHostedStore(pool)
   const objectRoot = process.env.CESTA_OBJECT_ROOT
   if (!objectRoot) throw new Error('CESTA_OBJECT_ROOT is required for the hosted worker.')
+  if (process.env.CESTA_GENERATION) await requireRestoredPair(pool, objectRoot)
   const objectStore = new LocalFilesystemObjectStore(objectRoot)
   const swept = await sweepStaleJobDirectories()
   if (swept > 0) console.info(`[cesta-worker] removed ${swept} stale job directories`)
+  let lastProgress = 0
+  async function reportProgress() {
+    if (Date.now() - lastProgress < 10000) return
+    await writeFile(join(objectRoot!, '.cesta-worker'), '')
+    if (process.env.CESTA_WORKER_PROGRESS_FILE)
+      await writeFile(process.env.CESTA_WORKER_PROGRESS_FILE, '')
+    lastProgress = Date.now()
+  }
   const renderer = new FfmpegEditRenderer(objectStore)
   const mediaPipeline = new FfmpegHostedMediaPipeline(objectStore)
   const controller = new AbortController()
@@ -341,6 +365,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await runHostedWorker(
       {
         queue: store,
+        reportProgress,
         source: store,
         editRenderer: renderer,
         mediaPipeline,

@@ -57,7 +57,10 @@ Listening Record and Annotation tables are added by
 R-Tree indexes are added by `crates/desktop-native/migrations/0003_spatial_index.sql`. Retained
 requests and retry lineage are added by `crates/desktop-native/migrations/0004_batch_jobs.sql`.
 Versioned recipes and edited-derivative lineage are added by
-`crates/desktop-native/migrations/0005_audio_editing.sql`.
+`crates/desktop-native/migrations/0005_audio_editing.sql`. Migrations 6 and 7 cover per-Item
+Asset identity and listening authorship. Migration 8 makes SQLite authoritative for the
+revisioned archive document, including attribution, Projects, Notes and scores. The JSON mirror
+is recoverable. See [closed-folder restore](local-backup-restore.md#desktop).
 
 A native viewport query starts at the scope-specific R-Tree, joins only matching Location and Item
 rows, and applies role, geometry-type, and text filters in SQLite. The UI then rechecks the returned
@@ -78,7 +81,10 @@ Migration `0008_shared_pool.sql` stores workshop codes and participant device ke
 attachments to their content-addressed objects with the same sensitive-item policy as originals,
 plus a public read limited to attachments in a published Item's public projection.
 `0011_session_renewal_keys.sql` stores hashed per-device keys that renew an invited member's
-session through `cesta.renew_session`.
+session through `cesta.renew_session`. Migration 0012 binds publication to current review.
+Migration 0013 stores aggregate backup and checksum metrics in `cesta.operations`. Migration 0014
+permits the worker to update technical audio columns and extraction metadata. On staged restore,
+`cesta.restore_identity` binds the database to the object volume.
 
 Hosted migration `0006_audio_editing.sql` adds the normalized recipe table, audio source/recipe
 foreign keys, API policies, and a deliberately narrow worker write path. The worker may append one
@@ -105,8 +111,8 @@ revision. Activities retain their aggregate plus project, municipality, author, 
 Coordinators manage templates; staff manage Activities and retry failed jobs. Batch metadata saves
 run in one PostgreSQL transaction so a revision conflict prevents a partially applied hosted edit.
 
-Runtime connections use the database owner only as the login identity, immediately applying
-`SET LOCAL ROLE cesta_api` or `cesta_worker` inside a transaction. Project membership, public
+Application transactions apply `SET LOCAL ROLE cesta_api` or `cesta_worker`. Startup migrations,
+readiness checks, aggregate operational counters and backups use the configured service login. Project membership, public
 visibility, owner/staff sensitive access, exact geometry, original object references, jobs, and
 audit history are then constrained by RLS. Security-definer invitation/session functions expose
 only bounded operations and are not executable by `PUBLIC`.

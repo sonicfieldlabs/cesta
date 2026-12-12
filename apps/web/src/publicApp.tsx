@@ -1,17 +1,25 @@
 import { StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
-import { isStableId } from '@cesta/domain'
+import { translate } from '@cesta/i18n'
+import { parsePublicId } from './publicId.js'
 import { PublicProjectApp } from '@cesta/ui/public'
 
 export function renderPublicApp(root: Root, pathname: string) {
-  const id = /^\/public\/projects\/([^/]+)\/?$/u.exec(pathname)?.[1]
+  const id = parsePublicId(pathname)
+  if (id) {
+    const url = new URL(window.location.href)
+    url.pathname = '/public/projects/' + encodeURIComponent(id)
+    if (url.pathname !== pathname) history.replaceState(history.state, '', url)
+  }
   root.render(
     <StrictMode>
-      {id && isStableId(id) ? (
+      {id ? (
         <PublicProjectApp projectId={id} />
       ) : (
         <main className="public-project public-project--message">
-          <p role="alert">This public Cesta project is unavailable.</p>
+          <p role="alert">
+            {translate(navigator.language.startsWith('es') ? 'es' : 'en', 'publicMissing')}
+          </p>
         </main>
       )}
     </StrictMode>,

@@ -14,7 +14,7 @@
     Referrer-Policy no-referrer
   }
 
-  @publicEmbed path /public/projects/*
+  @publicEmbed path /public/projects /public/projects/*
 
   handle /api/* {
     header X-Frame-Options DENY
@@ -34,7 +34,7 @@
   handle {
     header X-Frame-Options DENY
     header Permissions-Policy "camera=(), microphone=(self), geolocation=(self)"
-    header Content-Security-Policy "default-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com; img-src 'self' data: blob: https://tiles.openfreemap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    header Content-Security-Policy "default-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com {$CESTA_CONNECT_ORIGINS:}; img-src 'self' data: blob: https://tiles.openfreemap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     root * /srv
     try_files {path} /index.html
     file_server

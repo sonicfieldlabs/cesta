@@ -2,7 +2,7 @@ import { useArchive } from '../ArchiveContext.js'
 import { HomeView } from '../lazyViews.js'
 
 export function HomeRoute() {
-  const { items, projects, locale, workstationState, setOpenItemId, navigate } = useArchive()
+  const { items, projects, locale, workstationState, openFromView, navigate } = useArchive()
   return (
     <HomeView
       items={items}
@@ -11,7 +11,7 @@ export function HomeRoute() {
       compositionsCount={workstationState.scores.length}
       locale={locale}
       onNavigate={navigate}
-      onOpenItem={setOpenItemId}
+      onOpenItem={openFromView}
     />
   )
 }

@@ -1,4 +1,5 @@
-import type { Item } from '@cesta/domain'
+import { blockedConnection } from '../../connectionPolicy.js'
+import { parseLocale, type Item } from '@cesta/domain'
 
 export interface PlaceSearchResult {
   id: string
@@ -232,8 +233,13 @@ export async function searchPlacesOnline({
   const trimmed = query.trim()
   if (!trimmed) return []
 
+  const coordinate = parseCoordinateQuery(trimmed)
+  if (coordinate) return [coordinate]
+
   const valid = validatePlaceSearchEndpoint(endpoint)
   if (!valid) throw new Error('The place search address is not a valid https URL.')
+  const blocked = blockedConnection(valid, parseLocale(language))
+  if (blocked) throw new Error(blocked)
   const url = new URL(valid)
   url.searchParams.set('format', 'jsonv2')
   url.searchParams.set('addressdetails', '1')
@@ -242,6 +248,8 @@ export async function searchPlacesOnline({
 
   const response = await fetchImpl(url.toString(), {
     method: 'GET',
+    redirect: 'error',
+    credentials: 'omit',
     headers: {
       accept: 'application/json',
       'accept-language': language,

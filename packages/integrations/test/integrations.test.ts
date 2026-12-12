@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import appPackage from '../package.json' with { type: 'json' }
+import { describe, expect, it, vi } from 'vitest'
 import {
   addListeningRecord,
   assertExternalProcessingAllowed,
@@ -12,6 +13,7 @@ import {
 import { cloneSeedItems, seedIds, seedWorkspace } from '@cesta/testing'
 import {
   CestaMcpPrototype,
+  validatePluginManifest,
   CestaPluginRegistry,
   exportListeningRecordToAkousma,
   importListeningRecordFromAkousma,
@@ -98,6 +100,31 @@ describe('Acousmata adapter', () => {
       now: new Date(now.getTime() + 10_000),
     })
 
+    const unmapped = importListeningRecordFromAkousma({
+      item: destination,
+      akousma: {
+        ...exported,
+        audio: { ...exported.audio!, content_hash: 'sha256:' + 'f'.repeat(64) },
+        location: { lat: 1, lon: 2, label: 'private source marker' },
+      },
+      authorIdentityId: responsibleUserId,
+      agentIdentity: identity,
+    })
+    expect(unmapped.record.target.type).toBe('item')
+    expect(unmapped.location?.privacy).toBe('hidden')
+    const again = exportListeningRecordToAkousma({
+      item: unmapped.item,
+      recordId: unmapped.record.id,
+    })
+    expect(JSON.stringify(again)).not.toContain('private source marker')
+    expect(again.audio?.uri).toBeUndefined()
+    expect(() =>
+      importListeningRecordFromAkousma({
+        item: destination,
+        akousma: { ...exported, schema_version: '99.0.0' },
+        authorIdentityId: responsibleUserId,
+      }),
+    ).toThrow(/Unsupported/)
     expect(imported.record.actorKind).toBe('agent')
     expect(imported.record.authorship).toBe('machine')
     expect(imported.record.agentProvenance).toMatchObject({
@@ -295,7 +322,64 @@ describe('research extension prototypes', () => {
     }
     expect(() => registry.register(manifest)).toThrow(/network_access/)
     registry.register({ ...manifest, permissions: ['read_metadata', 'network_access'] })
+    for (const patch of [
+      { permissions: ['sudo'] },
+      { execution: 'shell' },
+      { kinds: ['remote_admin'] },
+      { name: 3 },
+      { apiVersion: 'next' },
+      { extra: true },
+      { entrypoint: 'file:plugin' },
+    ]) {
+      expect(() =>
+        validatePluginManifest({ ...manifest, permissions: ['network_access'], ...patch }),
+      ).toThrow()
+    }
     expect(registry.list()[0]).toMatchObject({ enabled: false })
+  })
+
+  it('rejects malformed arguments and unsupported grants and cancels host work', async () => {
+    const call = vi.fn(async () => new Promise<Record<string, unknown>>(() => {}))
+    const server = new CestaMcpPrototype({
+      capabilities: async () => ['get_item', 'not_granted' as never],
+      call,
+    })
+    const req = { jsonrpc: '2.0' as const, id: 1, method: 'tools/call' as const }
+    expect(
+      await server.handle({ ...req, method: 'server/discover', params: {} }, null),
+    ).toMatchObject({
+      result: { serverInfo: { name: 'cesta-research', version: appPackage.version } },
+    })
+    for (const args of [
+      {},
+      { itemId: 123 },
+      { itemId: 'bad id' },
+      { itemId: seedIds.itemWater, extra: true },
+    ]) {
+      expect(
+        await server.handle({ ...req, params: { name: 'cesta.get_item', arguments: args } }, null),
+      ).toMatchObject({ error: { code: -32602 } })
+    }
+    expect(
+      await server.handle({ ...req, params: { name: 'cesta.not_granted' } }, null),
+    ).toMatchObject({ error: { code: -32602 } })
+    expect(
+      await server.handle(
+        { ...req, method: 'server/discover', params: { protocolVersion: 'next' } },
+        null,
+      ),
+    ).toMatchObject({ error: { code: -32602 } })
+    expect(call).not.toHaveBeenCalled()
+    const abort = new AbortController()
+    const pending = server.handle(
+      { ...req, params: { name: 'cesta.get_item', arguments: { itemId: seedIds.itemWater } } },
+      null,
+      abort.signal,
+    )
+    await Promise.resolve()
+    abort.abort()
+    expect(await pending).toMatchObject({ error: { code: -32800 } })
+    expect(call).toHaveBeenCalledOnce()
   })
 
   it('exposes only host-authorized MCP tools and returns structured results', async () => {

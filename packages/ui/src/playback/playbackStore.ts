@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { StableId } from '@cesta/domain'
+import type { Item, StableId } from '@cesta/domain'
 import { claimAudioFocus, type AudioFocusClaim } from './audioFocus.js'
 
 /** Shown when the recorder holds the microphone and playback would be captured into the take. */
@@ -10,7 +10,8 @@ export interface QueueTrack {
   assetId: StableId
   title: string
   subtitle?: string
-  audioUrl: string
+  audioUrl?: string
+  resolveSource?: () => Promise<Blob | string | undefined>
   durationMs?: number
   hasLocation?: boolean
 }
@@ -18,6 +19,7 @@ export interface QueueTrack {
 export interface PlaybackSnapshot {
   currentTrack: QueueTrack | null
   queue: readonly QueueTrack[]
+  availability: ReadonlyMap<QueueTrack, 'pending' | 'missing'>
   queueIndex: number
   isPlaying: boolean
   isLoading: boolean
@@ -89,10 +91,16 @@ class GlobalPlaybackStore {
   private audioCtx: AudioContext | null = null
   private gainNode: GainNode | null = null
   private focus: AudioFocusClaim | null = null
+  private generation = 0
+  private sources = new Map<
+    QueueTrack,
+    { pending: Promise<string | undefined>; ownedUrl?: string }
+  >()
   private listeners = new Set<() => void>()
   private snapshot: PlaybackSnapshot = {
     currentTrack: null,
     queue: [],
+    availability: new Map(),
     queueIndex: -1,
     isPlaying: false,
     isLoading: false,
@@ -146,12 +154,15 @@ class GlobalPlaybackStore {
       })
     })
     element.addEventListener('ended', () => {
+      this.releaseFocus()
       this.emit({ isPlaying: false })
       if (this.snapshot.continuous && this.snapshot.queueIndex + 1 < this.snapshot.queue.length) {
         this.next()
       }
     })
     element.addEventListener('error', () => {
+      if (!element.hasAttribute('src')) return
+      this.releaseFocus()
       this.emit({
         isPlaying: false,
         isLoading: false,
@@ -287,11 +298,21 @@ class GlobalPlaybackStore {
     )
     const resolvedQueue = index >= 0 ? nextQueue : [track, ...nextQueue]
     const resolvedIndex = index >= 0 ? index : 0
+    resolvedQueue[resolvedIndex] = track
+    const generation = ++this.generation
+    this.audio?.pause()
+    this.audio?.removeAttribute('src')
+    this.releaseFocus()
+    this.evict(resolvedQueue.slice(resolvedIndex, resolvedIndex + 2))
 
     const element = this.ensureAudio()
     this.emit({
+      isPlaying: false,
       currentTrack: track,
       queue: resolvedQueue,
+      availability: new Map(
+        [...this.snapshot.availability].filter(([row]) => resolvedQueue.includes(row)),
+      ),
       queueIndex: resolvedIndex,
       currentTime: 0,
       duration: track.durationMs ? track.durationMs / 1000 : 0,
@@ -303,35 +324,129 @@ class GlobalPlaybackStore {
     if (!element) return
     if (!this.claimFocus()) return
     this.ensureDeclickRamp(element)
-    // Set before the source: the CORS mode is fixed when loading starts.
-    element.crossOrigin = crossOriginFor(track.audioUrl)
-    element.src = track.audioUrl
-    element.playbackRate = this.snapshot.playbackRate
-    this.applyLevel()
-    this.rampIn()
-    void element.play().catch(() => {
-      this.emit({ isPlaying: false, isLoading: false })
+    const start = (url: string | undefined) => {
+      if (this.generation !== generation) return
+      if (!url) {
+        this.fail(generation)
+        return
+      }
+      element.crossOrigin = crossOriginFor(url)
+      element.src = url
+      element.playbackRate = this.snapshot.playbackRate
+      this.applyLevel()
+      this.run(element, generation)
+    }
+    if (track.audioUrl) start(track.audioUrl)
+    else
+      void this.resolve(track)
+        .then(start)
+        .catch(() => this.fail(generation))
+    const next = resolvedQueue[resolvedIndex + 1]
+    if (next) void this.resolve(next)
+  }
+
+  private mark(track: QueueTrack, status?: 'pending' | 'missing') {
+    if (!this.snapshot.queue.includes(track)) return
+    const availability = new Map(this.snapshot.availability)
+    if (status) availability.set(track, status)
+    else availability.delete(track)
+    this.emit({ availability })
+  }
+
+  private resolve(track: QueueTrack): Promise<string | undefined> {
+    const cached = this.sources.get(track)
+    if (cached) return cached.pending
+    this.mark(track, 'pending')
+    const slot: { pending: Promise<string | undefined>; ownedUrl?: string } = {
+      pending: Promise.resolve()
+        .then(() => track.audioUrl ?? track.resolveSource?.())
+        .then((value) => {
+          if (this.sources.get(track) !== slot) return
+          this.mark(track, value ? undefined : 'missing')
+          if (!value) {
+            this.sources.delete(track)
+            return
+          }
+          if (typeof value === 'string') return value
+          slot.ownedUrl = URL.createObjectURL(value)
+          return slot.ownedUrl
+        })
+        .catch(() => {
+          if (this.sources.get(track) === slot) {
+            this.sources.delete(track)
+            this.mark(track, 'missing')
+          }
+          return undefined
+        }),
+    }
+    this.sources.set(track, slot)
+    return slot.pending
+  }
+
+  private evict(keep: readonly QueueTrack[]) {
+    for (const [track, slot] of this.sources) {
+      if (keep.includes(track)) continue
+      this.sources.delete(track)
+      if (slot.ownedUrl) URL.revokeObjectURL(slot.ownedUrl)
+      if (this.snapshot.availability.get(track) === 'pending') this.mark(track)
+    }
+  }
+
+  reconcile(items: readonly Item[]) {
+    const { currentTrack, queue } = this.snapshot
+    if (!currentTrack) return
+    const available = new Map(items.map((item) => [item.id, item.audioAssets]))
+    const retained = queue.filter((t) => available.get(t.itemId)?.some((a) => a.id === t.assetId))
+    if (retained.length === queue.length) return
+    const index = retained.indexOf(currentTrack)
+    if (index < 0) {
+      const next = queue.slice(this.snapshot.queueIndex + 1).find((row) => retained.includes(row))
+      if (next && (this.snapshot.isPlaying || this.snapshot.isLoading) && this.snapshot.continuous)
+        this.playTrack(next, retained)
+      else this.stop()
+      return
+    }
+    this.evict(retained.slice(index, index + 2))
+    const next = retained[index + 1]
+    if (next) void this.resolve(next)
+    this.emit({
+      queue: retained,
+      queueIndex: index,
+      availability: new Map(
+        [...this.snapshot.availability].filter(([row]) => retained.includes(row)),
+      ),
     })
   }
 
+  private fail(generation: number) {
+    if (generation !== this.generation) return
+    this.releaseFocus()
+    this.emit({ isPlaying: false, isLoading: false, error: 'Unavailable' })
+  }
+  private run(element: HTMLAudioElement, generation: number) {
+    this.rampIn()
+    void element.play().catch(() => this.fail(generation))
+  }
   play(): void {
     const element = this.ensureAudio()
-    if (!element || !this.snapshot.currentTrack) return
+    const { currentTrack, queue } = this.snapshot
+    if (!element || !currentTrack) return
+    if (!element.hasAttribute('src') || this.snapshot.error) {
+      this.playTrack(currentTrack, [...queue])
+      return
+    }
     if (!this.claimFocus()) return
-    this.rampIn()
-    void element.play().catch(() => {
-      this.emit({ isPlaying: false })
-    })
+    this.run(element, ++this.generation)
   }
-
   pause(): void {
+    ++this.generation
     this.audio?.pause()
     this.releaseFocus()
-    this.emit({ isPlaying: false })
+    this.emit({ isPlaying: false, isLoading: false })
   }
 
   togglePlayPause(): void {
-    if (this.snapshot.isPlaying) this.pause()
+    if (this.snapshot.isPlaying || this.snapshot.isLoading) this.pause()
     else this.play()
   }
 
@@ -382,7 +497,9 @@ class GlobalPlaybackStore {
   }
 
   stop(): void {
+    ++this.generation
     this.releaseFocus()
+    this.evict([])
     if (this.audio) {
       this.audio.pause()
       this.audio.removeAttribute('src')
@@ -393,6 +510,7 @@ class GlobalPlaybackStore {
     this.emit({
       currentTrack: null,
       queue: [],
+      availability: new Map(),
       queueIndex: -1,
       isPlaying: false,
       isLoading: false,

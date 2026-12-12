@@ -155,7 +155,9 @@ export function AppShell({
         <button
           type="button"
           onClick={() => onNavigate('profile')}
-          aria-label={translate(locale, 'openAttribution')}
+          aria-label={
+            profileInitials(contributorName) + ' · ' + translate(locale, 'openAttribution')
+          }
         >
           <span className="profile-avatar" aria-hidden="true">
             {profileInitials(contributorName)}

@@ -40,7 +40,7 @@ Scope: Milestones 0–9 local and hosted distributions and the data contracts th
 - Visibility, consent, rights, actor kind, provenance, and revision are explicit.
 - Listening records retain stable author attribution; annotations retain record and Asset foreign
   keys plus validated non-negative time ranges.
-- Sidecar export remains a complete private archive operation. Map GeoJSON export is explicitly
+- A sidecar carries private metadata and media references. Preserve the actual files separately. Map GeoJSON export is explicitly
   scope-selectable; its public projection contains only effective public geometry and omits hidden
   locations without serializing the exact geometry.
 - Hosted invitation and session tokens are high-entropy opaque values. PostgreSQL stores only their
@@ -65,7 +65,7 @@ Scope: Milestones 0–9 local and hosted distributions and the data contracts th
   rather than being marked successful without an artifact.
 - Edit recipes are versioned and attached to one source Asset. Native and hosted renderers verify
   the source checksum before and after FFmpeg, create a new content-addressed derivative, and record
-  both source and recipe IDs. Restricted worker persistence cannot update or delete originals.
+  both source and recipe IDs. Worker updates to technical metadata do not replace original bytes or source hashes.
 - Hosted publication is an explicit coordinator/administrator transition from reviewed status and
   is blocked by absent publication permission, unresolved consent, or confidential sensitivity.
 - Project Templates separate draft capture from submission/publication readiness. Configured
@@ -97,14 +97,20 @@ Scope: Milestones 0–9 local and hosted distributions and the data contracts th
   conflicts before its target commit begins.
 - Static public exports are constructed only from published/public Items with affirmative
   publication permission. Their Asset role allowlist is exactly `web_preview` and `excerpt`;
-  original, preservation, edited, channel-preview, attachment, and external-reference roles cannot
-  enter the public projection.
+  original, preservation, edited, channel-preview and external-reference roles cannot
+  enter the public projection. Public Item attachments have a separate access check.
 - Non-exact public locations use municipality, administrative area, or a generic label rather than
   retaining a potentially exact free-text location label. Hidden locations produce no geometry.
 - Public Project/Item/Asset PostgreSQL policies repeat the published/public and safe-derivative
   constraints. The public Asset route resolves an object only through that constrained query and
   does not accept an object key from the caller.
-- Browser-session audio references are labeled as non-durable and are never uploaded.
+- Browser audio and attachments use IndexedDB. Clearing the profile can remove them. Shared Pool
+  sync transfers selected metadata, excluding audio and attachment bytes. A separate authorized
+  API upload or a private export can transfer files. Review older shared Items individually.
+- Exact location sharing defaults off. Place searches can send typed text to the displayed service
+  on request. Tile fetches can disclose an area. Public geometry may be precise when allowed.
+- Hosted public access requires the reviewed Item and template revisions. An explicit withdrawal
+  affects subsequent server access and cannot recover prior downloads.
 - Tests reject empty non-draft Items, stale revisions, and annotations outside known Asset
   duration; browser, sidecar, and SQLite round trips verify record and time-range attachment.
 - Domain, geospatial, repository, UI, and native integration tests verify that public hiding,

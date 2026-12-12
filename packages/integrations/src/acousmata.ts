@@ -196,6 +196,9 @@ function sourceConsent(item: Item): AkousmaRecord['provenance']['consent_status'
 }
 
 function listeningPayload(record: ListeningRecord): CestaListeningPayload {
+  // The retained import envelope may itself contain exact coordinates and local paths.
+  const fields = structuredClone(record.customFields)
+  delete fields['cesta:akousmaSource']
   return {
     record_id: record.id,
     item_id: record.itemId,
@@ -215,7 +218,7 @@ function listeningPayload(record: ListeningRecord): CestaListeningPayload {
     ...(record.method ? { method: record.method } : {}),
     ...(record.context ? { context: record.context } : {}),
     ...(record.listenedAt ? { listened_at: structuredClone(record.listenedAt) } : {}),
-    custom_fields: structuredClone(record.customFields),
+    custom_fields: fields,
     revision: record.revision,
   }
 }
@@ -271,7 +274,6 @@ export function exportListeningRecordToAkousma(input: {
           audio: {
             asset_id: asset.id,
             type: asset.mimeType,
-            uri: asset.storageUri,
             content_hash: `sha256:${asset.sha256}`,
             ...(asset.durationMs !== undefined
               ? { duration_seconds: asset.durationMs / 1_000 }
@@ -373,9 +375,15 @@ export function exportListeningRecordToAkousma(input: {
           location: {
             lon: point[0],
             lat: point[1],
-            ...(location?.accuracyM !== undefined ? { accuracy_m: location.accuracyM } : {}),
-            ...(location?.altitudeM !== undefined ? { altitude_m: location.altitudeM } : {}),
-            ...(location?.label ? { label: location.label } : {}),
+            ...(input.locationScope === 'exact' && location?.accuracyM !== undefined
+              ? { accuracy_m: location.accuracyM }
+              : {}),
+            ...(input.locationScope === 'exact' && location?.altitudeM !== undefined
+              ? { altitude_m: location.altitudeM }
+              : {}),
+            ...(input.locationScope === 'exact' && location?.label
+              ? { label: location.label }
+              : {}),
             source: location?.source === 'manual' ? 'manual' : 'inferred',
           },
         }
@@ -539,13 +547,18 @@ export function importListeningRecordFromAkousma(input: {
   now?: Date
 }): ImportedAkousma {
   const source = structuredClone(input.akousma)
-  if (!string(source.akousma_id) || !string(source.schema_version)) {
+  if (!source || !string(source.akousma_id) || !string(source.schema_version)) {
     throw new Error('Acousmata import requires an akousma ID and schema version.')
   }
   if (!object(source.provenance) || !object(source.lineage)) {
     throw new Error('Acousmata import requires provenance and lineage blocks.')
   }
   const envelope = object(source.listening?.['cesta.listening'])
+  if (
+    source.schema_version !== AKOUSMA_SCHEMA_VERSION ||
+    (envelope?.contract !== undefined && envelope.contract !== CESTA_AKOUSMA_CONTRACT)
+  )
+    throw new Error('Unsupported Akousma schema or listening contract.')
   const payload = object(envelope?.payload)
   const auditumClassification = classificationFromAuditum(source)
   const actorKind =
@@ -563,7 +576,7 @@ export function importListeningRecordFromAkousma(input: {
   const sourceAssetId = string(source.audio?.asset_id)
   const matchedAsset = input.item.audioAssets.find(
     (asset) =>
-      asset.id === sourceAssetId ||
+      (!source.audio?.content_hash && asset.id === sourceAssetId) ||
       `sha256:${asset.sha256}` === source.audio?.content_hash ||
       asset.sha256 === source.audio?.content_hash,
   )

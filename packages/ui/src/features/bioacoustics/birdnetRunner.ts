@@ -1,5 +1,5 @@
 import type { Locale } from '@cesta/domain'
-import { BIRDNET_MANIFEST } from './birdnetManifest.js'
+import { birdnetAnalysisAvailable, BIRDNET_MANIFEST } from './birdnetManifest.js'
 import {
   allowedSpecies,
   BIRDNET_RATE,
@@ -23,6 +23,8 @@ import { birdnetModelHandler, loadTensorflow, selectBirdnetBackend, type Tf } fr
 import { translate } from '@cesta/i18n'
 
 export interface BirdnetRunRequest {
+  machineProcessingAllowed: boolean
+  signal?: AbortSignal
   pcmSamples: Float32Array | Int16Array
   sampleRate: number
   channels: number
@@ -75,7 +77,7 @@ export type BirdnetPredictBatch = (windows: Float32Array, count: number) => Prom
 export interface BirdnetPcmAnalysis {
   request: Pick<
     BirdnetRunRequest,
-    'pcmSamples' | 'sampleRate' | 'channels' | 'minConfidence' | 'locale' | 'onProgress'
+    'pcmSamples' | 'sampleRate' | 'channels' | 'minConfidence' | 'locale' | 'onProgress' | 'signal'
   >
   predict: BirdnetPredictBatch
   labelsEn: readonly BirdnetLabel[]
@@ -108,10 +110,12 @@ export async function analyzePcmWithBirdnet(
   const predictions: BirdnetWindowPrediction[] = []
   const batchSize = input.batchSize ?? 4
   for (let start = 0; start < allWindows.length; start += batchSize) {
+    request.signal?.throwIfAborted()
     const slice = allWindows.slice(start, start + batchSize)
     const flat = new Float32Array(slice.length * BIRDNET_WINDOW)
     slice.forEach((win, i) => flat.set(win, i * BIRDNET_WINDOW))
     const rows = await predict(flat, slice.length)
+    request.signal?.throwIfAborted()
     for (const row of rows) {
       const top: Array<[number, number]> = []
       for (let idx = 0; idx < row.length; idx += 1) {
@@ -189,6 +193,9 @@ export async function birdnetAreaScores(
 export async function runBirdnetAnalysis(
   request: BirdnetRunRequest,
 ): Promise<BirdnetAnalysisResult> {
+  if (!request.machineProcessingAllowed || !birdnetAnalysisAvailable())
+    throw new Error(translate(request.locale, 'thisItemSRightsRecordDoes'))
+  request.signal?.throwIfAborted()
   if (customRunner) {
     return customRunner(request)
   }
@@ -204,31 +211,35 @@ export async function runBirdnetAnalysis(
   request.onProgress?.('model', 15)
 
   const model = await tf.loadLayersModel(birdnetModelHandler(readCachedBirdnetBytes))
-  request.onProgress?.('model', 80)
-
-  const week = request.recordedAt ? birdnetWeek(request.recordedAt) : birdnetWeek()
-  let geoscores: number[] | null = null
-  if (request.useGeoFilter && request.coordinates) {
-    try {
-      const area = await tf.loadGraphModel(
-        birdnetModelHandler(readCachedBirdnetBytes, 'area-model/'),
-      )
-      geoscores = await birdnetAreaScores(tf, area, request.coordinates, week)
-      area.dispose()
-    } catch {
-      geoscores = null
-    }
-  }
-  request.onProgress?.('model', 90)
-
-  const [enText, esText] = await Promise.all([
-    readCachedBirdnetText('labels/en_us.txt'),
-    readCachedBirdnetText('labels/es.txt'),
-  ])
-  const labelsEn = enText ? parseLabels(enText) : []
-  const labelsEs = esText ? parseLabels(esText) : labelsEn
-
   try {
+    request.signal?.throwIfAborted()
+    request.onProgress?.('model', 80)
+
+    const week = request.recordedAt ? birdnetWeek(request.recordedAt) : birdnetWeek()
+    let geoscores: number[] | null = null
+    if (request.useGeoFilter && request.coordinates) {
+      try {
+        const area = await tf.loadGraphModel(
+          birdnetModelHandler(readCachedBirdnetBytes, 'area-model/'),
+        )
+        try {
+          geoscores = await birdnetAreaScores(tf, area, request.coordinates, week)
+        } finally {
+          area.dispose()
+        }
+      } catch {
+        geoscores = null
+      }
+    }
+    request.onProgress?.('model', 90)
+
+    const [enText, esText] = await Promise.all([
+      readCachedBirdnetText('labels/en_us.txt'),
+      readCachedBirdnetText('labels/es.txt'),
+    ])
+    const labelsEn = enText ? parseLabels(enText) : []
+    const labelsEs = esText ? parseLabels(esText) : labelsEn
+
     return await analyzePcmWithBirdnet({
       request,
       predict: birdnetPredictor(tf, model),

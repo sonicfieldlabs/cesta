@@ -50,7 +50,11 @@ worker.addEventListener('fetch', (event) => {
     // (the map and BirdNET runtimes) are kept the first time they load.
     event.respondWith(
       caches.open(CESTA_SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(request)
+        // Module preloads can send Origin where install requests did not.
+        // These fingerprinted same-origin static files have one representation.
+        const cached = await cache.match(request, {
+          ignoreVary: CESTA_PRECACHE.includes(url.pathname),
+        })
         if (cached) return cached
         const response = await fetch(request)
         if (response.ok) await cache.put(request, response.clone())

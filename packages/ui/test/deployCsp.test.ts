@@ -1,8 +1,9 @@
+import { blockedConnection } from '../src/connectionPolicy.js'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BIRDNET_MANIFEST } from '../src/features/bioacoustics/birdnetManifest.js'
-import { DEFAULT_NOMINATIM_ENDPOINT } from '../src/features/map/placeSearch.js'
+import { DEFAULT_NOMINATIM_ENDPOINT, searchPlacesOnline } from '../src/features/map/placeSearch.js'
 
 // The app's main CSP (the last `handle {` block) must allow every host the browser calls.
 function appConnectSources(caddyfile: string): string[] {
@@ -14,6 +15,33 @@ function appConnectSources(caddyfile: string): string[] {
 }
 
 describe('deployed Content-Security-Policy', () => {
+  it('keeps recognized coordinates local even on explicit online search', async () => {
+    const results = await searchPlacesOnline({
+      query: '6.2442, -75.5812',
+      fetchImpl: () => {
+        throw new Error('unexpected network request')
+      },
+    })
+    expect(results).toMatchObject([
+      { source: 'coordinates', latitude: 6.2442, longitude: -75.5812 },
+    ])
+  })
+  it('identifies blocked destinations without revealing query strings or paths', () => {
+    const policy = document.createElement('meta')
+    policy.name = 'cesta-connect'
+    policy.content = 'https://mirror.example https://pool.example:8443'
+    document.head.append(policy)
+    try {
+      expect(blockedConnection(location.origin, 'en')).toBeNull()
+      expect(blockedConnection('https://pool.example:8443/hello', 'en')).toBeNull()
+      const warning = blockedConnection('https://pool.example/private?q=secret', 'en')
+      expect(warning).toContain('https://pool.example')
+      expect(warning).not.toContain('private')
+      expect(warning).not.toContain('secret')
+    } finally {
+      policy.remove()
+    }
+  })
   it.each(['Caddyfile', 'Caddyfile.lan'])('%s allows the geocoder and model hosts', (file) => {
     const sources = appConnectSources(file)
     expect(sources).toContain(new URL(DEFAULT_NOMINATIM_ENDPOINT).origin)

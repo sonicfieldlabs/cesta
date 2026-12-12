@@ -3,7 +3,7 @@ import type { ProcessingJob } from '@cesta/audio-contracts'
 import { createStableId, type AuditEvent, type Item } from '@cesta/domain'
 import { seedItems, seedProjects, seedWorkspace } from '@cesta/testing'
 import { createItemProjection } from '../src/projection.js'
-import { InMemoryHostedStore, MAX_JOB_ATTEMPTS } from '../src/store.js'
+import { assertWorkerSaveScope, InMemoryHostedStore, MAX_JOB_ATTEMPTS } from '../src/store.js'
 import type { HostedJob, Principal, ProjectMembership } from '../src/types.js'
 
 const principal: Principal = {
@@ -52,6 +52,29 @@ function readiedItem(item: Item): Item {
 }
 
 describe('in-memory worker save scope', () => {
+  it('restricts technical fields and waveform references to the matching media lease', async () => {
+    const { item } = await storeWithProcessingItem()
+    const target = item.audioAssets[0]!
+    const next = structuredClone(item)
+    next.revision++
+    next.audioAssets[0]!.durationMs = 42
+    const lease = { type: 'extract_metadata' as const, payload: { assetId: target.id } }
+    expect(assertWorkerSaveScope(item, next, lease).kind).toBe('metadata')
+    expect(() =>
+      assertWorkerSaveScope(item, next, { ...lease, payload: { assetId: createStableId() } }),
+    ).toThrow()
+    next.audioAssets[0]!.sha256 = 'b'.repeat(64)
+    expect(() => assertWorkerSaveScope(item, next, lease)).toThrow()
+    next.audioAssets = item.audioAssets
+    next.customFields['cesta:derivatives'] = {
+      waveform_peaks: 'objects/sha256/aa/' + 'a'.repeat(64),
+    }
+    const peaks = { ...lease, type: 'generate_waveform_peaks' as const }
+    expect(assertWorkerSaveScope(item, next, peaks).kind).toBe('peaks')
+    expect(() => assertWorkerSaveScope(item, { ...next, title: 'Out of scope' }, peaks)).toThrow()
+    expect(() => assertWorkerSaveScope(item, next, lease)).toThrow()
+  })
+
   it('permits flipping exactly one verified upload from processing to ready', async () => {
     const { store, item } = await storeWithProcessingItem()
     const next = readiedItem(item)

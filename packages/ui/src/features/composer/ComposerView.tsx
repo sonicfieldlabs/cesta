@@ -16,7 +16,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { downloadBytes } from '../../cestaAppHelpers.js'
+import { sourceReport } from './scoreReferences.js'
+import { isBrowserMediaUri, readBrowserMediaBlob } from '@cesta/client'
+import {
+  followPlayhead,
+  mixScore,
+  playMix,
+  ScoreCapacityError,
+  ScoreSourceError,
+} from './scoreClock.js'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaSources } from '@cesta/client'
 import {
   createStableId,
@@ -63,20 +73,14 @@ import {
   automationValueFromVerticalRatio,
   automationValueLabel,
   automationValueToVerticalPercent,
-  evaluateSoundTrackMix,
   sortAutomationPoints,
 } from './automation.js'
 import {
   collectScoreReferences,
   isCueActive,
-  isPlaybackInterruption,
   listeningReferenceEntries,
-  resolvePlaybackOrigin,
-  shouldSetSourceTime,
   soundCueIsAudible,
-  soundCueVolume,
   trackIsAudible,
-  type PlaybackOrigin,
 } from './playback.js'
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 import { useStableCallback } from '../../components/useStableCallback.js'
@@ -103,6 +107,7 @@ export interface ComposerNoteInput {
 }
 
 export interface ComposerViewProps {
+  onPackage?: (score: ListeningScore, runtime?: ListeningScoreRuntime) => Promise<Uint8Array>
   items: Item[]
   projects: Project[]
   locale: Locale
@@ -138,13 +143,6 @@ interface ListeningEntry {
   record: ListeningRecord
 }
 
-interface CueAudioGraph {
-  element: HTMLAudioElement
-  source: MediaElementAudioSourceNode
-  gain: GainNode
-  panner: StereoPannerNode
-}
-
 type AudioContextWindow = Window &
   typeof globalThis & {
     webkitAudioContext?: typeof AudioContext
@@ -165,6 +163,7 @@ export function ComposerView({
   onCreateNote,
   createdByUserId,
   exportAttribution,
+  onPackage,
 }: ComposerViewProps) {
   const standalone =
     controlledNotes === undefined ||
@@ -201,6 +200,12 @@ export function ComposerView({
   const [selection, setSelection] = useState<Selection>()
   const [selectedSoundTrackId, setSelectedSoundTrackId] = useState<StableId | ''>('')
   const [snapSeconds, setSnapSeconds] = useState(0.5)
+  const [archiveOpen, setArchiveOpen] = useState(
+    () => !globalThis.matchMedia?.('(max-width: 860px)').matches,
+  )
+  const [indexOpen, setIndexOpen] = useState(
+    () => !globalThis.matchMedia?.('(max-width: 860px)').matches,
+  )
   const [zoom, setZoom] = useState(1)
   const [visualMode, setVisualMode] = useState<'waveform' | 'spectrogram'>('waveform')
   const [dragStatus, setDragStatus] = useState('')
@@ -208,16 +213,16 @@ export function ComposerView({
   const [noteBody, setNoteBody] = useState('')
   const [noteError, setNoteError] = useState('')
   const [mediaErrors, setMediaErrors] = useState<Record<string, string>>({})
-  const audioRefs = useRef<Record<string, HTMLAudioElement | null>>({})
   const audioContextRef = useRef<AudioContext | null>(null)
-  const audioGraphsRef = useRef<Record<string, CueAudioGraph | undefined>>({})
+  const transport = useRef<ReturnType<typeof playMix> | null>(null)
+  const mixCache = useRef<
+    | { score: ListeningScore; runtime?: ListeningScoreRuntime; items: Item[]; buffer: AudioBuffer }
+    | undefined
+  >(undefined)
+  const [loop, setLoop] = useState(false)
+  const [preparing, setPreparing] = useState(false)
+  const [seekGeneration, seekAgain] = useState(0)
   const playheadRef = useRef(playheadMs)
-  // Bumped whenever the playhead is moved outside the frame loop so the loop
-  // re-anchors its timing origin instead of silently reverting the seek.
-  const seekGenerationRef = useRef(0)
-  // Whether each cue's element was inside its cue window on the last played
-  // frame; entering the window snaps the source position exactly.
-  const insideCueWindowRef = useRef<Record<string, boolean>>({})
   const dawPlayheadRef = useRef<HTMLSpanElement>(null)
   const dragCleanupRef = useRef<() => void>(() => undefined)
   const keyboardHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined)
@@ -304,56 +309,6 @@ export function ComposerView({
       ? 'sound-active'
       : 'natural-silence'
 
-  function ensureAudioGraph(cueId: StableId, audio: HTMLAudioElement): CueAudioGraph | undefined {
-    const existing = audioGraphsRef.current[cueId]
-    if (existing?.element === audio) return existing
-    if (existing) {
-      existing.source.disconnect()
-      existing.gain.disconnect()
-      existing.panner.disconnect()
-      delete audioGraphsRef.current[cueId]
-    }
-    const context = audioContextRef.current
-    if (!context) return undefined
-    try {
-      const source = context.createMediaElementSource(audio)
-      const gain = context.createGain()
-      const panner = context.createStereoPanner()
-      source.connect(gain).connect(panner).connect(context.destination)
-      const graph = { element: audio, source, gain, panner }
-      audioGraphsRef.current[cueId] = graph
-      return graph
-    } catch {
-      return undefined
-    }
-  }
-
-  function prepareAudioEngine(): void {
-    if (typeof window === 'undefined') return
-    const AudioContextConstructor =
-      window.AudioContext ?? (window as AudioContextWindow).webkitAudioContext
-    if (!AudioContextConstructor) return
-    audioContextRef.current ??= new AudioContextConstructor()
-    for (const [cueId, audio] of Object.entries(audioRefs.current)) {
-      if (audio) ensureAudioGraph(cueId as StableId, audio)
-    }
-    void audioContextRef.current.resume().catch(() => undefined)
-  }
-
-  function registerCueAudio(cueId: StableId, audio: HTMLAudioElement | null): void {
-    audioRefs.current[cueId] = audio
-    if (audio) {
-      ensureAudioGraph(cueId, audio)
-      return
-    }
-    const graph = audioGraphsRef.current[cueId]
-    if (!graph) return
-    graph.source.disconnect()
-    graph.gain.disconnect()
-    graph.panner.disconnect()
-    delete audioGraphsRef.current[cueId]
-  }
-
   useEffect(() => {
     playheadRef.current = playheadMs
     if (dawPlayheadRef.current) {
@@ -364,12 +319,7 @@ export function ComposerView({
   useEffect(() => {
     return () => {
       dragCleanupRef.current()
-      for (const graph of Object.values(audioGraphsRef.current)) {
-        graph?.source.disconnect()
-        graph?.gain.disconnect()
-        graph?.panner.disconnect()
-      }
-      audioGraphsRef.current = {}
+      mixCache.current = undefined
       void audioContextRef.current?.close().catch(() => undefined)
       audioContextRef.current = null
     }
@@ -399,117 +349,122 @@ export function ComposerView({
     return () => window.clearTimeout(timeout)
   }, [controlledNotes, controlledScoreRuntime, controlledScores, localState])
 
-  useEffect(() => {
-    // Animation frames stop in hidden tabs while HTMLAudioElements keep
-    // playing, and the frame loop is the only enforcer of cue windows, fades,
-    // and coded-silence suppression. Pausing the transport preserves the
-    // playhead instead of letting audio run away from the score.
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'hidden') return
-      setPlaying(false)
+  function pauseTransport() {
+    const current = transport.current
+    if (current) {
+      playheadRef.current = current.position()
       setPlayheadMs(playheadRef.current)
+      current.stop()
+      transport.current = null
     }
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }, [])
+    setPlaying(false)
+  }
 
   useEffect(() => {
-    if (!playing || !active) return
-    const score = active
-    const audioNodes = audioRefs.current
-    let anchor: PlaybackOrigin | undefined
-    let frame = 0
-    let lastRenderedAt = 0
-
-    const tick = (now: number) => {
-      anchor = resolvePlaybackOrigin(anchor, now, playheadRef.current, seekGenerationRef.current)
-      const nextMs = now - anchor.origin
-      if (nextMs >= score.durationMs) {
+    const context = audioContextRef.current
+    if (!playing || !active || !context) return
+    const cancel = new AbortController()
+    const { signal } = cancel
+    let stopFollowing: (() => void) | undefined
+    const suspend = () => {
+      if (document.visibilityState === 'hidden' || context.state !== 'running') pauseTransport()
+    }
+    document.addEventListener('visibilitychange', suspend)
+    context.addEventListener('statechange', suspend)
+    async function run(score: ListeningScore, ctx: AudioContext) {
+      setPreparing(true)
+      setMediaErrors({})
+      await ctx.resume()
+      signal.throwIfAborted()
+      const cached = mixCache.current
+      let buffer: AudioBuffer
+      if (
+        cached &&
+        cached.score === score &&
+        cached.runtime === activeRuntime &&
+        cached.items === items
+      )
+        buffer = cached.buffer
+      else {
+        mixCache.current = undefined
+        buffer = await mixScore(
+          score,
+          (id) => {
+            const entry = audioById.get(id)
+            if (!entry) return
+            const { item, asset } = entry
+            return {
+              asset,
+              read: async () => {
+                if (isBrowserMediaUri(asset.storageUri, id)) {
+                  const blob = await readBrowserMediaBlob(id)
+                  if (blob) return blob.arrayBuffer()
+                }
+                const url = resolveMediaSources?.(item, asset)?.audioUrl
+                if (!url) throw new Error()
+                const response = await fetch(url, { signal })
+                if (!response.ok) throw new Error()
+                return response.arrayBuffer()
+              },
+            }
+          },
+          (id) => runtimeForCue(id, activeRuntime),
+          signal,
+        )
+        signal.throwIfAborted()
+        mixCache.current = { score, runtime: activeRuntime, items, buffer }
+      }
+      if (ctx.state !== 'running' || document.visibilityState === 'hidden') throw new Error()
+      setPreparing(false)
+      const current = playMix(ctx, buffer, playheadRef.current, loop, () => {
+        if (signal.aborted) return
         playheadRef.current = score.durationMs
-        if (dawPlayheadRef.current) {
-          dawPlayheadRef.current.style.transform = `translate3d(${(score.durationMs / 1_000) * pixelsPerSecond}px, 0, 0)`
-        }
         setPlayheadMs(score.durationMs)
         setPlaying(false)
-        for (const audio of Object.values(audioNodes)) audio?.pause()
-        return
-      }
-
-      playheadRef.current = nextMs
-      if (dawPlayheadRef.current) {
-        dawPlayheadRef.current.style.transform = `translate3d(${(nextMs / 1_000) * pixelsPerSecond}px, 0, 0)`
-      }
-      // Audio gain stays animation-frame accurate; React only renders the clock and semantic
-      // showcase state at 30 fps instead of rebuilding the entire workstation at 60+ fps.
-      if (now - lastRenderedAt >= 1000 / 30) {
-        lastRenderedAt = now
-        setPlayheadMs(nextMs)
-      }
-      const currentSoundTracks = tracksFor(score, 'sound')
-      const codedSilenceActive = score.codedSilences.some((silence) => isCueActive(silence, nextMs))
-      for (const track of currentSoundTracks) {
-        const trackAudible = trackIsAudible(track, trackSoloActive)
-        const mix = evaluateSoundTrackMix(track, nextMs)
-        for (const cue of track.cues) {
-          const audio = audioNodes[cue.id]
-          if (!audio) continue
-          const graph = ensureAudioGraph(cue.id, audio)
-          const localMs = nextMs - cue.startMs
-          if (!isCueActive(cue, nextMs)) {
-            insideCueWindowRef.current[cue.id] = false
-            if (!audio.paused) audio.pause()
-            continue
-          }
-
-          const sourceTime = (cue.sourceStartMs + localMs) / 1_000
-          try {
-            const wasInsideWindow = insideCueWindowRef.current[cue.id] === true
-            if (shouldSetSourceTime(wasInsideWindow, audio.currentTime, sourceTime)) {
-              audio.currentTime = sourceTime
-            }
-            insideCueWindowRef.current[cue.id] = true
-          } catch {
-            // Metadata can still be loading; the next animation frame will retry.
-          }
-          const runtime = runtimeForCue(cue.id, activeRuntime)
-          const audible = soundCueIsAudible(cue, runtime, {
-            playheadMs: nextMs,
-            trackAudible,
-            codedSilenceActive,
-            assetResolved: audioById.has(cue.audioAssetId),
-          })
-          const gain = audible ? soundCueVolume(cue, runtime, localMs, mix.gainDb) : 0
-          if (graph) {
-            audio.volume = 1
-            graph.gain.gain.value = gain
-            graph.panner.pan.value = mix.pan
-          } else {
-            audio.volume = Math.min(1, gain)
-          }
-          if (audio.paused) {
-            void audio.play().catch((error: unknown) => {
-              if (isPlaybackInterruption(error)) return
-              setMediaErrors((current) =>
-                current[cue.id]
-                  ? current
-                  : {
-                      ...current,
-                      [cue.id]: translate(locale, 'thisSourceCouldNotBePlayed'),
-                    },
-              )
-            })
-          }
-        }
-      }
-      frame = window.requestAnimationFrame(tick)
+      })
+      transport.current = current
+      stopFollowing = followPlayhead(current.position, (ms) => {
+        if (signal.aborted || transport.current !== current) return
+        playheadRef.current = ms
+        setPlayheadMs(ms)
+      })
     }
-
-    frame = window.requestAnimationFrame(tick)
+    void run(active, context).catch((error: unknown) => {
+      if (signal.aborted) return
+      const cue = error instanceof ScoreSourceError ? error.cueId : ''
+      setMediaErrors({
+        [cue]:
+          translate(
+            locale,
+            error instanceof ScoreCapacityError
+              ? 'audioBudgetExceeded'
+              : 'thisSourceCouldNotBePlayed',
+          ) +
+          ' ' +
+          cue,
+      })
+      setPlaying(false)
+    })
     return () => {
-      window.cancelAnimationFrame(frame)
-      for (const audio of Object.values(audioNodes)) audio?.pause()
+      cancel.abort()
+      setPreparing(false)
+      document.removeEventListener('visibilitychange', suspend)
+      context.removeEventListener('statechange', suspend)
+      stopFollowing?.()
+      transport.current?.stop()
+      transport.current = null
     }
-  }, [active, activeRuntime, audioById, locale, pixelsPerSecond, playing, trackSoloActive])
+  }, [
+    playing,
+    active,
+    activeRuntime,
+    items,
+    audioById,
+    locale,
+    seekGeneration,
+    loop,
+    resolveMediaSources,
+  ])
 
   function commitScores(update: (current: ListeningScore[]) => ListeningScore[]) {
     const next = update(scores).map((score) => ensureSemanticTracks(score, locale))
@@ -632,6 +587,7 @@ export function ComposerView({
         order: track.cues.length,
         startMs,
         durationMs: duration,
+        sourceSha256: entry.asset.sha256,
         audioAssetId: entry.asset.id,
         sourceStartMs: 0,
         sourceEndMs: duration,
@@ -653,6 +609,7 @@ export function ComposerView({
         order: track.cues.length,
         startMs,
         durationMs: DEFAULT_LISTENING_DURATION_MS,
+        sourceRevision: listeningById.get(referenceId)?.record.revision,
         listeningRecordId: referenceId,
       }
     } else {
@@ -664,6 +621,7 @@ export function ComposerView({
         order: track.cues.length,
         startMs,
         durationMs: DEFAULT_TEXT_DURATION_MS,
+        sourceRevision: noteById.get(referenceId)?.revision,
         noteId: referenceId,
       }
     }
@@ -717,6 +675,7 @@ export function ComposerView({
       order: track.cues.length,
       startMs,
       durationMs: DEFAULT_TEXT_DURATION_MS,
+      sourceRevision: note.revision,
       noteId: note.id,
     }
     updateActive((score) => ({
@@ -1095,28 +1054,11 @@ export function ComposerView({
   function seekTo(nextMs: number) {
     const bounded = Math.min(durationMs, Math.max(0, nextMs))
     playheadRef.current = bounded
-    // The frame loop must re-anchor its origin and re-snap every source to
-    // the moved playhead instead of continuing from the pre-seek timing.
-    seekGenerationRef.current += 1
-    insideCueWindowRef.current = {}
+    if (playing) seekAgain((value) => value + 1)
     if (dawPlayheadRef.current) {
       dawPlayheadRef.current.style.transform = `translate3d(${(bounded / 1_000) * pixelsPerSecond}px, 0, 0)`
     }
     setPlayheadMs(bounded)
-    if (!active) return
-    for (const cue of tracksFor(active, 'sound').flatMap((track) => track.cues)) {
-      const audio = audioRefs.current[cue.id]
-      if (!audio) continue
-      const localMs = bounded - cue.startMs
-      audio.pause()
-      if (localMs >= 0 && localMs < cue.durationMs) {
-        try {
-          audio.currentTime = (cue.sourceStartMs + localMs) / 1_000
-        } catch {
-          // The source can be sought as soon as its metadata becomes available.
-        }
-      }
-    }
   }
 
   function seek(event: React.MouseEvent<HTMLButtonElement>) {
@@ -1133,27 +1075,81 @@ export function ComposerView({
 
   function togglePlayback() {
     if (!active) return
-    if (!playing) {
-      // The mini player or an audition stops; the open recorder refuses the transport.
-      const claim = claimAudioFocus('composer', () => setPlaying(false))
-      if (!claim) return
+    if (playing) {
+      pauseTransport()
+      return
+    }
+    const claim = claimAudioFocus('composer', pauseTransport)
+    if (!claim) {
+      setMediaErrors({ transport: translate(locale, 'queueBlocked') })
+      return
+    }
+    try {
+      const AudioCtx = window.AudioContext ?? (window as AudioContextWindow).webkitAudioContext
+      if (!AudioCtx || typeof OfflineAudioContext === 'undefined') throw new Error()
+      audioContextRef.current ??= new AudioCtx()
       focusRef.current = claim
+      if (playheadRef.current >= active.durationMs) seekTo(0)
+      setPlaying(true)
+    } catch {
+      claim.release()
+      setMediaErrors({ transport: translate(locale, 'audioPlaybackUnsupported') })
     }
-    if (playheadRef.current >= active.durationMs) seekTo(0)
-    if (!playing) {
-      prepareAudioEngine()
-      // A transport start counts as entering every cue window, so each source
-      // snaps exactly to its cue position on the first played frame.
-      insideCueWindowRef.current = {}
-    }
-    setPlaying((current) => !current)
   }
 
+  const issues = useMemo(
+    () => (active ? sourceReport(active, items, notes) : []),
+    [active, items, notes],
+  )
+  const [packing, setPacking] = useState(false)
+  const [packageError, setPackageError] = useState('')
+  async function packageActive() {
+    if (!active || !onPackage || !window.confirm(translate(locale, 'scorePackageConfirm'))) return
+    setPacking(true)
+    setPackageError('')
+    try {
+      const bytes = await onPackage(active, activeRuntime)
+      downloadBytes(
+        bytes,
+        'private-' + (slugify(active.title) || 'score') + '.cesta-score.zip',
+        'application/zip',
+      )
+    } catch (error) {
+      setPackageError(error instanceof Error ? error.message : translate(locale, 'verifyFailed'))
+    } finally {
+      setPacking(false)
+    }
+  }
+  function refreshSources() {
+    updateActive((score) => ({
+      ...score,
+      tracks: score.tracks.map(
+        (track) =>
+          ({
+            ...track,
+            cues: track.cues.map((cue) => {
+              if (!issues.some((issue) => issue.cue === cue.id && issue.status === 'changed'))
+                return cue
+              if (cue.kind === 'sound')
+                return { ...cue, sourceSha256: audioById.get(cue.audioAssetId)?.asset.sha256 }
+              return {
+                ...cue,
+                sourceRevision:
+                  cue.kind === 'text'
+                    ? noteById.get(cue.noteId)?.revision
+                    : listeningById.get(cue.listeningRecordId)?.record.revision,
+              }
+            }),
+          }) as WorkstationTrack,
+      ),
+    }))
+  }
   function exportScore() {
     if (!active) return
     const payload = {
       format: 'cesta-listening-score@1.0',
       exportedAt: new Date().toISOString(),
+      unresolvedReferences: issues,
       preservationPolicy: 'reference_only_originals_unchanged',
       playbackPolicy: 'continuous_timeline_no_gap_skipping',
       ...(exportAttribution
@@ -1263,26 +1259,18 @@ export function ComposerView({
       setSelection({ type: 'automation', trackId, laneId, pointId: point.id })
     },
   )
-  const attachCueAudio = useStableCallback(registerCueAudio)
-  const clearCueMediaError = useStableCallback((cueId: StableId) =>
-    setMediaErrors((current) => {
-      if (!current[cueId]) return current
-      const next = { ...current }
-      delete next[cueId]
-      return next
-    }),
-  )
-  const reportCueMediaError = useStableCallback((cueId: StableId) =>
-    setMediaErrors((current) => ({
-      ...current,
-      [cueId]: translate(locale, 'aSoundSourceIsUnavailable'),
-    })),
-  )
-
   if (!active) return null
 
   return (
-    <section className="composer-page workstation-composer">
+    <section className="composer-page workstation-composer" data-index={indexOpen}>
+      <button
+        className="button button--quiet compact-scores"
+        type="button"
+        aria-expanded={indexOpen}
+        onClick={() => setIndexOpen(!indexOpen)}
+      >
+        {translate(locale, 'scores')}
+      </button>
       <aside className="composer-index" aria-label={translate(locale, 'listeningScores')}>
         <div className="composer-index-heading">
           <span>{translate(locale, 'scores')}</span>
@@ -1348,8 +1336,18 @@ export function ComposerView({
           <div className="heading-actions">
             <button className="button button--quiet" type="button" onClick={exportScore}>
               <Download aria-hidden="true" />
-              {translate(locale, 'exportScore')}
+              {translate(locale, 'scoreReferences')}
             </button>
+            {onPackage && (
+              <button
+                type="button"
+                className="button button--quiet"
+                disabled={packing || issues.length > 0}
+                onClick={() => void packageActive()}
+              >
+                {translate(locale, 'scorePortable')}
+              </button>
+            )}
             <button
               className="icon-button composer-delete"
               type="button"
@@ -1361,6 +1359,28 @@ export function ComposerView({
           </div>
         </header>
 
+        {issues.length > 0 && (
+          <div role="alert">
+            {translate(locale, 'scoreReviewReferences')}
+            <ul>
+              {issues.map((issue) => (
+                <li key={issue.cue}>
+                  {translate(locale, issue.status === 'missing' ? 'scoreMissing' : 'scoreChanged')}{' '}
+                  · {issue.track} · {issue.cue} · {issue.source}
+                </li>
+              ))}
+            </ul>
+            {issues.some((i) => i.status === 'changed') && (
+              <button type="button" className="button button--quiet" onClick={refreshSources}>
+                {translate(locale, 'scoreRefresh')}
+              </button>
+            )}
+          </div>
+        )}
+        {packageError && <p role="alert">{packageError}</p>}
+        {Object.values(mediaErrors).length > 0 && (
+          <p role="alert">{Object.values(mediaErrors).join(' ')}</p>
+        )}
         <div className="composer-toolbar daw-transport">
           <button
             className="daw-transport-button"
@@ -1381,6 +1401,15 @@ export function ComposerView({
             {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
             <span>{playing ? translate(locale, 'composerPause') : translate(locale, 'play')}</span>
           </button>
+          <button
+            type="button"
+            className="button button--quiet"
+            aria-pressed={loop}
+            onClick={() => setLoop(!loop)}
+          >
+            {translate(locale, 'scoreLoop')}
+          </button>
+          {preparing && <span role="status">{translate(locale, 'queuePending')}</span>}
           <span className="composer-time">
             {formatDuration(playheadMs)} / {formatDuration(durationMs)}
           </span>
@@ -1392,7 +1421,7 @@ export function ComposerView({
               value={snapSeconds}
               onChange={(event) => setSnapSeconds(Number(event.target.value))}
             >
-              <option value="0">Off</option>
+              <option value="0">{translate(locale, 'snapDisabled')}</option>
               <option value="0.1">0.1 s</option>
               <option value="0.25">0.25 s</option>
               <option value="0.5">0.5 s</option>
@@ -1456,7 +1485,15 @@ export function ComposerView({
         </div>
 
         {mode === 'edit' ? (
-          <div className="workstation-editor-layout">
+          <div className="workstation-editor-layout" data-archive={archiveOpen}>
+            <button
+              type="button"
+              className="button button--quiet compact-archive"
+              aria-expanded={archiveOpen}
+              onClick={() => setArchiveOpen(!archiveOpen)}
+            >
+              {translate(locale, 'composerArchive')}
+            </button>
             <aside
               className="composer-archive-rail"
               aria-label={translate(locale, 'composerArchive')}
@@ -1582,13 +1619,116 @@ export function ComposerView({
                           kind="text"
                           referenceId={note.id}
                           onAdd={addCueFromArchive}
-                          ariaLabel={`${translate(locale, 'add')} ${note.title ?? 'note'} ${translate(locale, 'toTextTrack')}`}
+                          ariaLabel={`${translate(locale, 'add')} ${note.title ?? translate(locale, 'untitledNote')} ${translate(locale, 'toTextTrack')}`}
                         />
                       ))}
               </div>
             </aside>
 
             <div className="workstation-score-editor">
+              <div className="cue-quick">
+                <label>
+                  {translate(locale, 'cuePicker')}
+                  <select
+                    value={selectedCue?.id ?? ''}
+                    onChange={(event) => {
+                      const cue = allCues.find((c) => c.id === event.target.value)
+                      setSelection(cue ? { type: 'cue', id: cue.id } : undefined)
+                      if (cue) seekTo(cue.startMs)
+                    }}
+                  >
+                    <option value="">—</option>
+                    {allCues.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {formatDuration(c.startMs)} ·{' '}
+                        {cueLabel(c, noteById, listeningById, audioById, locale)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedCue && (
+                  <>
+                    <label>
+                      {translate(locale, 'cueTrack')}
+                      <select
+                        value={selectedCue.trackId}
+                        onChange={(event) => {
+                          const id = event.target.value
+                          updateActive((score) => ({
+                            ...score,
+                            tracks: score.tracks.map((track) => {
+                              if (track.kind !== selectedCue.kind) return track
+                              const cues: WorkstationCue[] = track.cues.filter(
+                                (c) => c.id !== selectedCue.id,
+                              )
+                              if (track.id === id) cues.push({ ...selectedCue, trackId: track.id })
+                              return {
+                                ...track,
+                                cues: cues.map((c, order) => ({ ...c, order })),
+                              } as WorkstationTrack
+                            }),
+                          }))
+                        }}
+                      >
+                        {active.tracks
+                          .filter((t) => t.kind === selectedCue.kind)
+                          .map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    {([-1, 1] as const).map((d) => (
+                      <button
+                        type="button"
+                        key={d}
+                        onClick={() =>
+                          updateCueTiming(selectedCue, { startMs: selectedCue.startMs + d * 500 })
+                        }
+                      >
+                        {translate(locale, 'nudgeCue')} {d > 0 ? '+' : '−'}0.5 s
+                      </button>
+                    ))}
+                    {([-1, 1] as const).map((d) => (
+                      <button
+                        type="button"
+                        key={d}
+                        onClick={() =>
+                          updateCueTiming(selectedCue, {
+                            durationMs: Math.max(
+                              selectedCue.kind === 'sound' ? 1 : 100,
+                              selectedCue.durationMs + d * 500,
+                            ),
+                          })
+                        }
+                      >
+                        {translate(locale, 'resizeCue')} {d > 0 ? '+' : '−'}0.5 s
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        const scroller = event.currentTarget
+                          .closest('.workstation-score-editor')
+                          ?.querySelector('.daw-timeline-scroll')
+                        if (!scroller) return
+                        const fit = (scroller.clientWidth * 0.8) / (selectedCue.durationMs * 0.015)
+                        const scale = Math.min(3, Math.max(0.6, Math.round(fit * 10) / 10))
+                        setZoom(scale)
+                        window.requestAnimationFrame(() => {
+                          scroller.scrollLeft = Math.max(
+                            0,
+                            selectedCue.startMs * 0.015 * scale - 20,
+                          )
+                        })
+                      }}
+                    >
+                      {translate(locale, 'zoomCue')}
+                    </button>
+                  </>
+                )}
+              </div>
               <div className="daw-command-row">
                 <button type="button" onClick={createSoundTrack}>
                   <Plus aria-hidden="true" />
@@ -1641,8 +1781,9 @@ export function ComposerView({
                       className="daw-ruler"
                       type="button"
                       onClick={seek}
-                      aria-label={translate(locale, 'seekScore')}
+                      title={translate(locale, 'seekScore')}
                     >
+                      <span className="sr-only">{translate(locale, 'seekScore')}</span>
                       <DawTimelineTicks duration={durationSeconds} zoom={zoom} />
                     </button>
 
@@ -1653,7 +1794,7 @@ export function ComposerView({
                         data-muted={track.kind === 'sound' && track.mixer.muted}
                         key={track.id}
                         onPointerDown={seekLane}
-                        aria-label={`${track.name} timeline`}
+                        aria-label={`${track.name} ${translate(locale, 'timeStream')}`}
                       >
                         <DawTimeBands duration={durationSeconds} zoom={zoom} />
                         {track.cues.map((cue, index) => (
@@ -1708,7 +1849,7 @@ export function ComposerView({
                           left: (silence.startMs / 1_000) * pixelsPerSecond,
                           width: Math.max(16, (silence.durationMs / 1_000) * pixelsPerSecond),
                         }}
-                        aria-label={`${silence.label}, ${formatDuration(silence.startMs)} start, ${formatDuration(silence.durationMs)} long`}
+                        aria-label={`${silence.label}, ${formatDuration(silence.startMs)} ${translate(locale, 'start')}, ${formatDuration(silence.durationMs)} ${translate(locale, 'duration')}`}
                         onPointerDown={(event) => beginTimedDrag(event, silence, 'silence')}
                         onFocus={() => setSelection({ type: 'silence', id: silence.id })}
                       >
@@ -1757,7 +1898,11 @@ export function ComposerView({
                           onClick={() =>
                             updateCue(selectedCue.id, (cue) =>
                               cue.kind === 'listening'
-                                ? { ...cue, listeningRecordId: selectedListeningLatest.id }
+                                ? {
+                                    ...cue,
+                                    listeningRecordId: selectedListeningLatest.id,
+                                    sourceRevision: selectedListeningLatest.revision,
+                                  }
                                 : cue,
                             )
                           }
@@ -1935,8 +2080,9 @@ export function ComposerView({
                   {active.tracks.length} {translate(locale, 'tracks')}
                 </span>
                 <span>
-                  {allCues.length} cues · {active.codedSilences.length}{' '}
-                  {translate(locale, 'codedSilences')}
+                  {allCues.length}{' '}
+                  {translate(locale, allCues.length === 1 ? 'cueWord' : 'cueWords')} ·{' '}
+                  {active.codedSilences.length} {translate(locale, 'codedSilences')}
                 </span>
                 <span>{dragStatus || translate(locale, 'spacePlayNudge')}</span>
                 <span className="daw-status-duration">
@@ -2085,21 +2231,6 @@ export function ComposerView({
             </p>
           </div>
         )}
-
-        {soundTracks
-          .flatMap((track) => track.cues)
-          .map((cue) => (
-            <CueAudio
-              key={cue.id}
-              cue={cue}
-              entry={audioById.get(cue.audioAssetId)}
-              mediaBaseUrl={mediaBaseUrl}
-              resolveMediaSources={resolveMediaSources}
-              onRef={attachCueAudio}
-              onReady={clearCueMediaError}
-              onError={reportCueMediaError}
-            />
-          ))}
       </div>
     </section>
   )
@@ -2195,7 +2326,10 @@ const SemanticTrackHeader = memo(function SemanticTrackHeader({
       </button>
       <span className="semantic-track-kind">{trackKindLabel(track.kind, locale)}</span>
       {track.kind === 'sound' ? (
-        <div className="daw-track-mixer" aria-label={`${track.name} mixer channel`}>
+        <div
+          className="daw-track-mixer"
+          aria-label={`${track.name} ${translate(locale, 'mixerChannel')}`}
+        >
           <div className="daw-mixer-switches">
             <button
               type="button"
@@ -2251,18 +2385,21 @@ const SemanticTrackHeader = memo(function SemanticTrackHeader({
             <button
               type="button"
               onClick={() => onAddAutomationPoint(track.id, 'volume')}
-              aria-label={`${translate(locale, 'addVolumePointTo')} ${track.name}`}
+              aria-label={`+ Vol · ${translate(locale, 'addVolumePointTo')} ${track.name}`}
             >
               + Vol
             </button>
             <button
               type="button"
               onClick={() => onAddAutomationPoint(track.id, 'pan')}
-              aria-label={`${translate(locale, 'addPanPointTo')} ${track.name}`}
+              aria-label={`+ Pan · ${translate(locale, 'addPanPointTo')} ${track.name}`}
             >
               + Pan
             </button>
-            <span>{track.cues.length} cues</span>
+            <span>
+              {track.cues.length}{' '}
+              {translate(locale, track.cues.length === 1 ? 'cueWord' : 'cueWords')}
+            </span>
             {track.cues.length === 0 ? (
               <button
                 type="button"
@@ -2494,7 +2631,7 @@ const SemanticCueClip = memo(function SemanticCueClip({
           '--fade-out': `${fadeOutPercent}%`,
         } as React.CSSProperties
       }
-      aria-label={`${label} clip, ${formatDuration(cue.startMs)} start, ${formatDuration(cue.durationMs)} long`}
+      aria-description={translate(locale, 'cueTimingHint')}
       onPointerDown={(event) => onPointerDown(event, cue)}
       onFocus={() => onSelect(cue)}
       onKeyDown={(event) => {
@@ -2505,7 +2642,7 @@ const SemanticCueClip = memo(function SemanticCueClip({
       }}
     >
       <div className="daw-clip-label">
-        <strong>{label}</strong>
+        <strong>{label}</strong>{' '}
         <span>
           {formatDuration(cue.startMs)} · {formatDuration(cue.durationMs)}
         </span>
@@ -2568,53 +2705,14 @@ const ArchiveEntryButton = memo(function ArchiveEntryButton({
     <button
       type="button"
       className="composer-archive-entry"
-      aria-label={ariaLabel}
       onClick={() => onAdd(kind, referenceId)}
     >
       <span>{badge}</span>
       <strong>{title}</strong>
       <small>{meta}</small>
+      <span className="sr-only">{ariaLabel}</span>
       <Plus aria-hidden="true" />
     </button>
-  )
-})
-
-const CueAudio = memo(function CueAudio({
-  cue,
-  entry,
-  mediaBaseUrl,
-  resolveMediaSources,
-  onRef,
-  onReady,
-  onError,
-}: {
-  cue: SoundTrackCue
-  entry?: AudioEntry
-  mediaBaseUrl: string
-  resolveMediaSources?: (item: Item, asset: AudioAsset) => MediaSources
-  onRef: (cueId: StableId, audio: HTMLAudioElement | null) => void
-  onReady: (cueId: StableId) => void
-  onError: (cueId: StableId) => void
-}) {
-  // One ref callback per cue: a new one on every render would detach and re-register the
-  // element each time the playhead moves.
-  const cueId = cue.id
-  const setRef = useCallback(
-    (audio: HTMLAudioElement | null) => onRef(cueId, audio),
-    [cueId, onRef],
-  )
-  if (!entry) return null
-  const audioUrl = resolveAudioUrl(entry.item, entry.asset, mediaBaseUrl, resolveMediaSources)
-  return (
-    <audio
-      className="composer-audio"
-      ref={setRef}
-      {...(audioUrl ? { src: audioUrl } : {})}
-      preload="metadata"
-      data-cue-id={cue.id}
-      onCanPlay={() => onReady(cueId)}
-      onError={() => onError(cueId)}
-    />
   )
 })
 
@@ -3173,15 +3271,6 @@ function quantizeMs(value: number, snapSeconds: number): number {
   const stepMs = snapSeconds * 1_000
   const quantized = stepMs > 0 ? Math.round(value / stepMs) * stepMs : value
   return Math.max(0, Math.round(quantized))
-}
-
-function resolveAudioUrl(
-  item: Item,
-  asset: AudioAsset,
-  _mediaBaseUrl: string,
-  resolveMediaSources?: (item: Item, asset: AudioAsset) => MediaSources,
-): string | undefined {
-  return resolveMediaSources?.(item, asset).audioUrl
 }
 
 function resolveLayerMedia(

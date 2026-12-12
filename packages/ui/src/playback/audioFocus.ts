@@ -3,10 +3,11 @@
  * holder is told to stop. A locked claim (the field recorder while its microphone is open) refuses
  * every other claim until it is released, so playback can never be captured into a take.
  */
-export type AudioFocusOwner = 'mini-player' | 'recorder' | 'editor-audition' | 'composer'
+export type AudioFocusOwner = 'mini-player' | 'recorder' | 'editor-audition' | 'composer' | 'media'
 
 interface Holder {
   owner: AudioFocusOwner
+  source?: object
   token: symbol
   onLose: () => void
   locked: boolean
@@ -31,14 +32,14 @@ export interface AudioFocusClaim {
 export function claimAudioFocus(
   owner: AudioFocusOwner,
   onLose: () => void,
-  options: { lock?: boolean } = {},
+  options: { lock?: boolean; source?: object } = {},
 ): AudioFocusClaim | null {
-  if (holder?.locked && holder.owner !== owner) return null
+  if (holder?.locked) return null
   const previous = holder
   const token = Symbol(owner)
-  holder = { owner, token, onLose, locked: Boolean(options.lock) }
+  holder = { owner, source: options.source, token, onLose, locked: Boolean(options.lock) }
   // The same source claiming again (next track, resume) is not told to stop.
-  if (previous && previous.owner !== owner) {
+  if (previous && (previous.owner !== owner || previous.source !== options.source)) {
     try {
       previous.onLose()
     } catch {

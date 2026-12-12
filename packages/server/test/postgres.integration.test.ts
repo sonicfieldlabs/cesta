@@ -260,6 +260,88 @@ describePostgres('PostgreSQL Milestone 6 workflow', () => {
     expect((await store.getJob(principal.userId, ids.job))?.job.state).toBe('succeeded')
   }, 30_000)
 
+  async function publishWithFile() {
+    const principal = coordinator!
+    const activity = await workflow.createActivity(principal, {
+      projectId: ids.project,
+      title: { en: 'Review', es: 'Revisión' },
+      municipality: 'Jericó',
+    })
+    const base = await workflow.createItem(principal, {
+      projectId: ids.project,
+      activityId: activity.id,
+      title: 'Consent test',
+      rights: { rightsHolder: 'Synthetic', consentStatus: 'granted', publicationAllowed: true },
+    })
+    const attached = await workflow.addAttachment(
+      principal,
+      base.id,
+      {
+        expectedRevision: base.revision,
+        kind: 'sketch',
+        filename: 'sample.png',
+        mimeType: 'image/png',
+        visibility: 'public',
+      },
+      Readable.from([tinyPng()]),
+    )
+    const submit = await workflow.submitItem(principal, base.id, attached.revision)
+    const review = await workflow.reviewItem(principal, base.id, submit.revision, 'approved')
+    const published = await workflow.publishItem(principal, base.id, review.revision)
+    const attachmentId = attached.attachments![0]!.id
+    expect(await store.getPublicItem(base.id)).toMatchObject({ id: base.id })
+    expect(await store.getPublicAttachmentObject(attachmentId)).toBeTruthy()
+    return { principal, base, published, attachmentId }
+  }
+
+  it('revokes anonymous access to the Item and file on a Pool consent withdrawal', async () => {
+    const { principal, base, published, attachmentId } = await publishWithFile()
+    const result = await workflow.upsertPoolItem(principal, base.id, {
+      projectId: ids.project,
+      expectedRevision: published.revision,
+      title: published.title,
+      summary: published.summary,
+      language: published.language,
+      tags: published.tags,
+      locations: [],
+      locationMode: 'preserve',
+      visibility: published.visibility,
+      rights: { ...published.rights, consentStatus: 'withdrawn' },
+    })
+    expect(result.item.status).toBe('draft')
+    expect(await store.getPublicItem(base.id)).toBeNull()
+    expect(await store.getPublicAttachmentObject(attachmentId)).toBeNull()
+    expect(await store.listPublicItems(ids.project)).toEqual([])
+    expect(await store.getPublicProject(ids.project)).toBeNull()
+  })
+
+  it('rechecks publication for files, templates and content under the anonymous role', async () => {
+    const { principal, base, published, attachmentId } = await publishWithFile()
+    const template = await workflow.getProjectTemplate(principal, ids.project)
+    await workflow.updateProjectTemplate(principal, ids.project, {
+      ...template,
+      expectedRevision: template.revision,
+      name: { en: 'Revised', es: 'Revisada' },
+    })
+    expect(await store.getPublicItem(base.id)).toBeNull()
+    expect(await store.getPublicAttachmentObject(attachmentId)).toBeNull()
+    expect(await store.listPublicItems(ids.project)).toEqual([])
+    expect(await store.getPublicProject(ids.project)).toBeNull()
+    const withdrawn = await workflow.withdrawPoolItem(
+      principal,
+      base.id,
+      ids.project,
+      published.revision,
+    )
+    const draft = (await store.getItem(principal.userId, base.id))!.item!
+    expect(draft).toMatchObject({
+      status: 'draft',
+      visibility: 'private',
+      revision: withdrawn.revision,
+    })
+    expect(draft.attachments![0]!.id).toBe(attachmentId)
+  })
+
   it('stores a media-only Item and round-trips an attachment under RLS', async () => {
     const principal = coordinator!
     const created = await workflow.createItem(principal, {
@@ -382,7 +464,12 @@ describePostgres('PostgreSQL Shared Pool', () => {
     expect(storedKeys.rows).toHaveLength(1)
     expect(storedKeys.rows[0]?.key_hash).not.toContain(coordinatorDevice)
     const renewed = await workflow.renewSession(poolIds.project, coordinatorDevice)
-    expect(renewed).toMatchObject({ role: 'coordinator', projectId: poolIds.project })
+    // Bootstrap invitations grant the administrator role. Renewal must preserve it.
+    expect(renewed).toMatchObject({
+      role: 'administrator',
+      projectId: poolIds.project,
+      principal: { userId: coordinator.userId },
+    })
     expect((await workflow.authenticate(`Bearer ${renewed.sessionToken}`)).userId).toBe(
       coordinator.userId,
     )

@@ -1,4 +1,4 @@
-import { browserMediaUri, registerBrowserAudio } from '@cesta/client'
+import { browserMediaUri, registerBrowserAudio, releaseBrowserAudio } from '@cesta/client'
 import type { EditRenderProgress } from '@cesta/client'
 import {
   attachAudioAsset,
@@ -29,13 +29,23 @@ function safeSlug(name: string): string {
 /**
  * Encodes planar PCM as 24-bit signed little-endian PCM RIFF WAV bytes.
  */
-export function encodeWav24(buffer: PcmBuffer): Uint8Array {
+export function encodeWav24(buffer: PcmBuffer): Uint8Array<ArrayBuffer> {
   const numChannels = buffer.channels.length
   const sampleRate = buffer.sampleRate
   const length = buffer.channels[0]?.length ?? 0
   const bytesPerSample = 3
   const blockAlign = numChannels * bytesPerSample
   const dataSize = length * blockAlign
+  if (
+    !Number.isSafeInteger(sampleRate) ||
+    sampleRate < 1 ||
+    numChannels < 1 ||
+    numChannels > 32 ||
+    sampleRate * blockAlign > 0xffffffff ||
+    dataSize > 0xffffffff - 36 ||
+    buffer.channels.some((c) => c.length !== length)
+  )
+    throw new RangeError('Invalid WAV layout.')
   const out = new Uint8Array(44 + dataSize)
   const view = new DataView(out.buffer)
 
@@ -113,9 +123,31 @@ export function browserRenderSampleRate(recipe: EditRecipe, original: AudioAsset
  * (`readPcmWav`) without a second whole-file copy; anything else, or a rate change, goes through
  * `decodeAudioData`, which resamples to its context's rate.
  */
-async function decodeSource(source: Blob, targetRate: number | null): Promise<PcmBuffer> {
-  const wav = await readPcmWav(source)
+export const DECODE_BUDGET = 256 * 1024 * 1024
+export function canDecode(
+  asset: AudioAsset,
+  rate = asset.sampleRateHz ?? 48000,
+  size = asset.fileSizeBytes,
+) {
+  const decoded =
+    Math.ceil(((asset.durationMs ?? 0) * Math.max(rate, asset.sampleRateHz ?? 0)) / 1000) *
+    (asset.channels ?? 2) *
+    4
+  return decoded > 0 && size + decoded * 4 <= DECODE_BUDGET
+}
+
+async function decodeSource(
+  source: Blob,
+  targetRate: number | null,
+  signal?: AbortSignal,
+): Promise<PcmBuffer> {
+  const wav = await readPcmWav(source, {
+    targetRate,
+    signal,
+    maxBytes: (DECODE_BUDGET - source.size) / 4,
+  })
   if (wav && (targetRate === null || targetRate === wav.sampleRate)) return wav
+  signal?.throwIfAborted()
   const encoded = await source.arrayBuffer()
   let decoded: AudioBuffer
   if (targetRate !== null) {
@@ -142,8 +174,7 @@ async function decodeSource(source: Blob, targetRate: number | null): Promise<Pc
 /**
  * Renders a non-destructive `EditRecipe` in the browser and stores the result as a 24-bit WAV
  * derivative in IndexedDB. Operations run in recipe order (see `applyRecipeOperations`). Browser
- * renders are always WAV, whatever container the recipe names; the requested container is kept in
- * the derivative's render report.
+ * rendering accepts only an explicit WAV target.
  */
 export async function renderEditRecipeInBrowser(
   item: Item,
@@ -151,7 +182,13 @@ export async function renderEditRecipeInBrowser(
   recipe: EditRecipe,
   audioUrl: string,
   onProgress: (progress: EditRenderProgress) => void,
+  signal?: AbortSignal,
 ): Promise<{ item: Item; asset: AudioAsset }> {
+  signal?.throwIfAborted()
+  const targetRate = browserRenderSampleRate(recipe, original)
+  if (!canDecode(original, targetRate ?? 48000)) throw new RangeError('Decode capacity exceeded.')
+  if (recipe.output.container !== 'wav')
+    throw new RangeError('Browser rendering requires WAV output.')
   if (typeof OfflineAudioContext === 'undefined') {
     throw new Error('Offline audio rendering is not supported in this browser.')
   }
@@ -163,11 +200,13 @@ export async function renderEditRecipeInBrowser(
     message: 'Loading source audio for browser render…',
   })
 
-  const response = await fetch(audioUrl)
+  const response = await fetch(audioUrl, { signal })
   if (!response.ok) throw new Error(`Unable to fetch source audio (${response.status}).`)
   const source = await response.blob()
-  const targetRate = browserRenderSampleRate(recipe, original)
-  const pcm = await decodeSource(source, targetRate)
+  if (!canDecode(original, targetRate ?? 48000, source.size))
+    throw new RangeError('Decode capacity exceeded.')
+  const pcm = await decodeSource(source, targetRate, signal)
+  signal?.throwIfAborted()
 
   onProgress({
     recipeId: recipe.id,
@@ -190,15 +229,20 @@ export async function renderEditRecipeInBrowser(
     message: 'Encoding 24-bit WAV and hashing derivative…',
   })
 
+  signal?.throwIfAborted()
   const wavBytes = encodeWav24(rendered)
-  const wavBuffer = new ArrayBuffer(wavBytes.byteLength)
-  new Uint8Array(wavBuffer).set(wavBytes)
+  const wavBuffer = wavBytes.buffer
   const digest = await crypto.subtle.digest('SHA-256', wavBuffer)
   const sha256 = bytesToHex(new Uint8Array(digest))
   const assetId = createStableId()
   const filename = `${safeSlug(recipe.name)}-v${recipe.version}-${assetId.slice(-8)}.wav`
   const file = new File([wavBuffer], filename, { type: 'audio/wav' })
+  signal?.throwIfAborted()
   await registerBrowserAudio(item.id, assetId, file)
+  if (signal?.aborted) {
+    releaseBrowserAudio(item.id, assetId)
+    signal.throwIfAborted()
+  }
 
   const frameCount = rendered.channels[0]?.length ?? 0
   const derivativeAsset: AudioAsset = {

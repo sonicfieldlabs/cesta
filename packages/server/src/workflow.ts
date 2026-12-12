@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
+import { strictestLocationPrivacy, publicGeometryFor } from '@cesta/geospatial'
 import { Readable } from 'node:stream'
 import type { ProcessingJob } from '@cesta/audio-contracts'
 import {
   applyActivityInheritance,
+  isPubliclyEligible,
+  captureDefaults,
   applyBulkMetadata,
   addEditRecipe,
   addMediaAttachment,
@@ -70,6 +73,7 @@ import {
   canCreateItems,
   canEditItem,
   canManageInvitations,
+  canWithdrawPoolItem,
   canPublish,
   canReview,
   isStaffRole,
@@ -181,6 +185,7 @@ export interface CreateUploadInput {
 
 /** A Shared Pool write: the Item's metadata under the id it has on the device (D4). */
 export interface UpsertPoolItemInput {
+  locationMode?: 'preserve' | 'generalized'
   projectId: StableId
   expectedRevision?: number
   title: string
@@ -755,13 +760,18 @@ export class HostedWorkflow {
         'The Activity must exist in the selected Project.',
       )
     }
+    const defaults = captureDefaults(
+      project,
+      activity ?? undefined,
+      await this.getProjectTemplate(principal, project.id),
+    )
     const defaultRights: RightsRecord = {
       license: 'all-rights-reserved',
       consentStatus: 'unknown',
       sensitivity: 'normal',
       publicationAllowed: false,
       machineProcessingAllowed: false,
-      publicLocationPolicy: project.defaultLocationPrivacy,
+      publicLocationPolicy: defaults.publicLocationPolicy,
       ...normalizedRights(input.rights),
     }
     const draft = createItemDraft(
@@ -771,9 +781,10 @@ export class HostedWorkflow {
         ...(input.activityId ? { activityId: input.activityId } : {}),
         ownerUserId: principal.userId,
         createdByUserId: principal.userId,
+        createdByActorId: principal.actorId,
         title,
         summary: input.summary?.trim() ?? '',
-        visibility: input.visibility ?? project.defaultVisibility,
+        visibility: input.visibility ?? defaults.visibility,
         language: input.language ?? project.defaultLanguage,
         rights: defaultRights,
       },
@@ -1929,6 +1940,58 @@ export class HostedWorkflow {
     }
   }
 
+  /** Withdraw a specific remote revision while preserving its media and history. */
+  async withdrawPoolItem(
+    principal: Principal,
+    itemId: StableId,
+    projectId: StableId,
+    expectedRevision: number,
+  ) {
+    const membership = await this.requireMembership(principal, projectId)
+    const current = await this.requireFullItem(principal, itemId)
+    if (!canWithdrawPoolItem(membership.role, current, principal.userId, projectId)) {
+      throw new HostedError(
+        403,
+        'withdrawal_forbidden',
+        'Only an authorized owner or publisher may withdraw a Pool Item.',
+      )
+    }
+    if (current.revision !== expectedRevision)
+      throw new RevisionConflictError(expectedRevision, current.revision)
+    if (
+      current.status === 'draft' &&
+      current.visibility === 'private' &&
+      !current.rights.publicationAllowed
+    )
+      return { id: itemId, revision: current.revision, withdrawnAt: current.updatedAt }
+    const now = this.now()
+    const next = updateItem(
+      current,
+      { visibility: 'private', rights: { ...current.rights, publicationAllowed: false } },
+      expectedRevision,
+      now,
+      principal.actorId,
+    )
+    next.status = 'draft'
+    delete next.publishedAt
+    const saved = await this.store.saveItem({
+      actorUserId: principal.userId,
+      item: next,
+      expectedRevision,
+      projection: createItemProjection(next),
+      audit: this.audit(
+        'publication',
+        itemId,
+        'publication.withdrawn',
+        principal.userId,
+        { revision: expectedRevision },
+        { projectId, revision: next.revision },
+        now,
+      ),
+    })
+    return { id: itemId, revision: saved.revision, withdrawnAt: saved.updatedAt }
+  }
+
   /**
    * Creates the Item under the id it has on the device, or updates it when `expectedRevision`
    * matches. A write whose metadata already matches the stored Item returns it unchanged, so a
@@ -1960,7 +2023,8 @@ export class HostedWorkflow {
       sensitivity: 'normal',
       publicationAllowed: false,
       machineProcessingAllowed: false,
-      publicLocationPolicy: project.defaultLocationPrivacy,
+      publicLocationPolicy: (await this.getProjectTemplate(principal, project.id))
+        .defaultLocationPrivacy,
       ...input.rights,
     }
     rights.license = normalizeLicense(rights.license) || 'all-rights-reserved'
@@ -1986,6 +2050,39 @@ export class HostedWorkflow {
       createdAt: previousLocations.get(location.id)?.createdAt ?? now.toISOString(),
       updatedAt: now.toISOString(),
     }))
+    // Sanitized updates carry no private fields. Merge on the server so a title edit
+    // cannot replace another owner's original geometry or internal rights notes.
+    if (view?.item?.rights.notes) rights.notes = view.item.rights.notes
+    else delete rights.notes
+    if (view?.item && input.locationMode === 'preserve') {
+      locations.splice(0, locations.length, ...view.item.locations)
+    } else if (view?.item && input.locationMode === 'generalized') {
+      for (const old of view.item.locations) {
+        if (!old.geometry && !old.notes && old.privacy !== 'hidden') continue
+        const index = locations.findIndex((location) => location.id === old.id)
+        if (index < 0) {
+          // An omitted assertion may have been made private on the device.
+          locations.push({ ...old, privacy: 'hidden' })
+          continue
+        }
+        const requested = locations[index]!
+        const privacy = strictestLocationPrivacy(old.privacy, requested.privacy)
+        const safe = publicGeometryFor(old, privacy)
+        if (
+          old.geometry &&
+          requested.publicGeometry &&
+          privacy !== 'hidden' &&
+          JSON.stringify(safe) !== JSON.stringify(requested.publicGeometry)
+        )
+          throw new HostedError(
+            409,
+            'pool_item_conflict',
+            'Review the changed location before synchronizing.',
+          )
+        locations[index] = { ...old, privacy }
+        if (privacy !== old.privacy) delete locations[index]!.publicGeometry
+      }
+    }
     const fields: PoolFields = {
       title,
       summary: input.summary.trim(),
@@ -2006,6 +2103,7 @@ export class HostedWorkflow {
           projectId: project.id,
           ownerUserId: principal.userId,
           createdByUserId: principal.userId,
+          createdByActorId: principal.actorId,
           title: fields.title,
           summary: fields.summary,
           visibility: fields.visibility,
@@ -2073,7 +2171,7 @@ export class HostedWorkflow {
     if (input.expectedRevision !== current.revision) {
       throw new RevisionConflictError(input.expectedRevision ?? 0, current.revision)
     }
-    const next = updateItem(
+    let next = updateItem(
       current,
       {
         title: fields.title,
@@ -2088,6 +2186,13 @@ export class HostedWorkflow {
       now,
       principal.actorId,
     )
+    if (
+      current.status === 'published' &&
+      !isPubliclyEligible(next, await this.getProjectTemplate(principal, current.projectId))
+    ) {
+      next = { ...next, status: 'draft', rights: { ...next.rights, publicationAllowed: false } }
+      delete next.publishedAt
+    }
     const saved = await this.store.saveItem({
       actorUserId: principal.userId,
       item: next,

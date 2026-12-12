@@ -2,9 +2,91 @@
 
 ## Unreleased
 
-Work merged on 5–7 December 2026. Each entry below is implemented and unit-tested; none has yet
-been qualified at runtime in a browser on a phone, in a Shared Pool session between devices, or in
-a desktop build. Those checks are the gate for the next release.
+## 0.2.0
+
+### Before updating
+
+- Keep a verified browser backup or a complete copy of your closed desktop Library.
+  Save open takes first and keep external media separately. A complete Project ZIP
+  covers one Project and excludes workstation Notes and scores.
+- Update every Shared Pool client before reconnecting. Use the matching hosted services
+  and migrations through 0014. Review existing publications individually before restoring
+  public access. Changing a local Item to Private leaves an earlier server copy in place.
+  Use **Withdraw Pool copy** to remove it from the Pool. Earlier downloads may remain.
+- The desktop build targets Apple silicon. Keep the previous compatible application and
+  its pre-upgrade backup until you verify the new copy. Field hardware, signed updates
+  and production workshops still require qualification. BirdNET analysis remains disabled.
+
+### What changed
+
+- Private creation choices persist across Activity changes. Listening text stays separate
+  from Item summaries. Review outgoing fields and exact-location sharing before syncing.
+- Verify managed files in Settings and restore browser backups offline. Desktop Note files
+  travel with the Library. Interrupted saves and resets now offer recovery actions.
+- Preserve attribution, listening revisions and place details while editing. Use filters,
+  map actions and Composer controls on smaller screens. English and Spanish help explains
+  where work is stored and which files a backup includes.
+- Recover interrupted recordings, prevent competing writers and coordinate playback.
+  Browser edits render WAV. Composer schedules cues on a shared audio clock.
+- Restore hosted metadata and media together. Publication checks now apply to public pages,
+  files and dataset downloads, including after withdrawal.
+
+## Development history before 0.2.0
+
+- Add a [guide to storage, sharing and recovery](docs/architecture/capabilities.md) and
+  English and Spanish backup steps. Distinguish real browser WAV rendering from simulated
+  native work in the desktop design preview. Cover ZIP contents and offline restore in both
+  languages.
+- Use one PostgreSQL snapshot for the backup and media inventory. Verify restored files before
+  switching database and object storage together. Preserve the previous pair for rollback.
+- Add readiness checks and operational metrics. Fix worker metadata updates, render replay
+  and lease recovery. Apply hosted migrations through 0014 with the matching services.
+- Add Pool destination checks, cancellation, deadlines, per-Item receipts and device cleanup.
+  Report blocked private destinations without extending public embed permissions.
+- Reconcile delayed desktop update checks with manual operations. Require explicit installation
+  and restart. Keep normal BirdNET analysis disabled. Verify cached model files and restrict
+  research adapters to declared versions and permissions.
+
+- Keep filters accessible across screen sizes, separate Item actions and provide
+  compact map results and keyboard controls for timing and moving Composer cues.
+- Preserve bilingual exercise rows, offer a recovery export after failed saves,
+  and distinguish Item dates from individual captures and current listenings.
+- Improve public link, citation and media recovery, including offline restarts.
+  Identify browser and native storage capabilities and playable preview media.
+- Reuse media hydration and Library search data. Apply committed Item changes
+  without loading the whole archive and add a repeatable browser benchmark.
+
+- Reserve live recorder takes across tabs, save review edits with the local recovery
+  copy and stop at a bounded take length. Show microphone and capacity guidance.
+- Coordinate playback across the workstation and load queue sources on demand.
+  Schedule Composer audio against one sample clock, check cue references and
+  export a private, restorable score package with verified media.
+- Preserve stored fade shapes and identify browser WAV output and sample peaks.
+
+- Protect unsaved drafts during navigation, keep map geometry and separate capture
+  and listening places. Preserve attribution and time zones when editing records.
+- Align current and historical Listening views, focus the selected Item on the map
+  and add batch previews, per-Item receipts and revision-aware retries in Inbox.
+
+- Save new recordings and attachments with their target Item. Desktop Note attachments
+  travel with the Library. Settings can check stored files and copy older Note files.
+- Protect concurrent Project imports and queue browser Note file cleanup after save.
+  Show pending revisions, download recovery copies and resume interrupted resets.
+- Add a verified private browser backup and restore to a fresh profile. Distinguish
+  Project ZIP contents from workstation backups and offer a file checklist.
+
+- Preserve private capture choices and keep listening prose separate from summaries.
+  Preview Pool fields, scope sync state to the Library and participant, and support explicit
+  withdrawal. Restrict map exports and public records to eligible content.
+- Bind publication to a reviewed template and Item revision in PostgreSQL. Existing
+  publications need individual review after migration. Previously downloaded copies remain.
+- Add browser, sharing and SQLite release checks for privacy, persistence, recording, navigation
+  and mobile controls. Run them on each candidate before distribution.
+
+### Earlier changes merged on 5–7 December 2026
+
+The following entries describe work at merge time. Check the [current profile limits](docs/architecture/capabilities.md)
+before relying on a particular device or deployment.
 
 - Fix geospatial privacy, desktop IPC and ingest, browser blob persistence, worker previews, and
   several interface bugs; split the stylesheet into modules.

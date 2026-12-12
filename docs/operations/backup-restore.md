@@ -1,7 +1,7 @@
 # Backup and restore runbook
 
-Milestone 6 treats PostgreSQL data and immutable object bytes as one named recovery bundle. A
-bundle is evidence only after its checksums pass and it has been restored into a clean target.
+Treat PostgreSQL data and referenced media as one recovery unit. Verify each bundle on a
+fresh offline target before switching. Preserve the old database and object volume for rollback.
 
 ## Backup bundle
 
@@ -11,14 +11,19 @@ The Compose `backup` service creates one bundle per day under the `backup_data` 
 cesta-YYYYMMDDTHHMMSSZ/
 ├── database.dump
 ├── objects.tar.gz
+├── OBJECTS
 ├── MANIFEST
 └── SHA256SUMS
 ```
 
-`database.dump` is a PostgreSQL custom-format archive. `objects.tar.gz` contains the object-store
-tree from the same backup run. `MANIFEST` records the format, UTC creation time, database name, and
-latest recorded migration. `SHA256SUMS` covers all three files. The service retains 30 days by
-default; retention on the single node is not an off-site backup.
+The v2 bundle uses an exported PostgreSQL snapshot for both `database.dump` and the ordered
+`OBJECTS` checksum list. That list covers stored audio, previews, edits, waveform data,
+attachments and pending upload parts. Unreferenced objects are omitted. A concurrent deletion
+or a checksum mismatch fails the run before publication. Retry after the upload finishes.
+Allow space for a temporary uncompressed verification copy alongside the archive.
+`MANIFEST` records creation time, database name and migration. `SHA256SUMS` covers all four
+files. Keep the backup root private and separate from object storage. The default 30 days
+of local retention still require an independent off-site copy.
 
 Create an additional bundle without waiting for the daily interval:
 
@@ -40,23 +45,18 @@ original media.
 
 ## Restore safety contract
 
-[`restore.sh`](../../deploy/scripts/restore.sh) is intentionally destructive to the selected
-database schema. It proceeds only when all of these conditions hold:
+Use [restore.sh](../../deploy/scripts/restore.sh) only with a trusted backup from your own
+system. Checksums detect damage but do not authenticate a database dump. Supply the explicit
+host, role, database and a matching `CESTA_RESTORE_CONFIRM`. Use a fresh database created
+from `template0` and an empty dedicated object volume. The script refuses an existing Cesta
+schema, checks archive entry types and paths, extracts objects first and verifies v2 media.
+It loads PostgreSQL in one transaction, recomputes the reference list from the restored
+database and verifies every referenced hash before creating a matching restore identifier
+in both targets. Older v1 bundles have no original reference list. Treat their post-restore
+checks as partial evidence and verify the expected source inventory independently.
 
-- `PGHOST`, `PGDATABASE`, and `PGUSER` explicitly name the target;
-- `CESTA_RESTORE_CONFIRM` exactly matches `<PGHOST>:<PGPORT>/<PGDATABASE>`;
-- the bundle format and every SHA-256 checksum pass;
-- `pg_restore` can read the database archive;
-- the object archive contains no links, special entries, absolute paths, or parent traversal;
-- the object restore directory exists and is empty.
-
-The script creates the non-login `cesta_api` and `cesta_worker` roles on a fresh cluster before
-restoring row-security policies and grants. It then uses `pg_restore --clean --if-exists
---single-transaction --exit-on-error --no-owner`, extracts objects without preserving archive ownership, and checks the
-restored migration against the manifest. This follows PostgreSQL's custom archive and selective
-restore model documented for
-[`pg_dump`](https://www.postgresql.org/docs/current/app-pgdump.html) and
-[`pg_restore`](https://www.postgresql.org/docs/current/app-pgrestore.html).
+Discard a failed staging pair and use new empty targets. Never expose a partially restored
+service. Keep the old installation intact until the recovered Library is accepted.
 
 ## Disposable restore drill
 
@@ -73,11 +73,12 @@ docker run -d \
   --platform linux/amd64 \
   --name cesta-restore-db \
   --network cesta-restore-drill \
-  -e POSTGRES_DB=cesta \
+  -e POSTGRES_DB=postgres \
   -e POSTGRES_USER=cesta_owner \
   -e POSTGRES_PASSWORD='<drill-only-password>' \
   postgis/postgis:18-3.6
-docker exec cesta-restore-db pg_isready -U cesta_owner -d cesta
+docker exec cesta-restore-db pg_isready -h localhost -U cesta_owner -d postgres
+docker exec cesta-restore-db createdb -U cesta_owner -T template0 cesta
 
 docker run --rm \
   --platform linux/amd64 \
@@ -88,7 +89,7 @@ docker run --rm \
   -e PGUSER=cesta_owner \
   -e PGPASSWORD='<drill-only-password>' \
   -e CESTA_RESTORE_CONFIRM=cesta-restore-db:5432/cesta \
-  -v "$PWD/deploy/scripts/restore.sh:/opt/cesta/restore.sh:ro" \
+  -v "$PWD/deploy/scripts:/opt/cesta:ro" \
   -v "$PWD/.restore-drill/$bundle:/backup:ro" \
   -v "$PWD/.restore-drill/objects:/objects" \
   postgis/postgis:18-3.6 \
@@ -114,7 +115,34 @@ permitted original, and confirm that a public response remains reduced. Record t
 application revision, operator, target, checks performed, and result. Stop and remove the named
 container and network after retaining the drill evidence.
 
-## Verified development drill
+## Compose cutover and rollback
+
+Choose a unique suffix such as `_drill` for a fresh pair. The default project is `cesta`.
+The suffix selects both `cesta_drill` and `cesta_object_data_drill`. Replace the volume prefix
+if the Compose project name differs. Create the staging targets on the same isolated node.
+Use a trusted, explicitly named bundle. The bundled API and worker run as UID 1000.
+
+```bash
+docker compose exec -T db createdb -U cesta_owner -T template0 cesta_drill
+docker compose run --rm --no-deps --entrypoint sh \
+  -v cesta_object_data_drill:/restore \
+  -e PGDATABASE=cesta_drill -e CESTA_RESTORE_CONFIRM=db:5432/cesta_drill \
+  backup -ec 'sh /opt/cesta/restore.sh /backups/cesta-YYYYMMDDTHHMMSSZ /restore && chown -R 1000:1000 /restore'
+```
+
+Keep traffic blocked. Stop `web worker api backup` before switching. Preserve the previous
+environment file and replace it atomically with one setting `CESTA_GENERATION=_drill`.
+Check that the shell does not override this value. Recreate the four services together with
+`docker compose up -d --force-recreate --no-deps api worker backup web`. The new generation
+requires the matching restore identifier. Inspect readiness, sign-in, sidecars, playback,
+hashes and public access before admitting writes. A restarted worker can resume queued jobs.
+Account for any writes newer than the backup before reopening the service.
+
+To roll back, stop the same four services, restore the prior environment file (empty suffix
+for the original pair), recreate the four services and repeat the checks. Do not delete
+volumes or drop either database. Keep the appropriate application version for each schema.
+
+## Earlier development drill
 
 On 2026-08-10, the Milestone 6 scripts were exercised from a migrated PostgreSQL 18/PostGIS 3.6
 source into a second clean PostgreSQL 18/PostGIS 3.6 container. The drill verified:

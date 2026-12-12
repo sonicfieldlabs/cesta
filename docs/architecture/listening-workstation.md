@@ -27,10 +27,9 @@ The primary navigation groups the new work around the existing archive:
   metadata from interpretive Listening Records. Sonic Field, Lexicon, Vault, and Library appear as
   named research directions with an explicit unconfigured state; Study does not make network
   requests to them.
-- **Settings** reports the declared browser-local, desktop-local, local-server, or hosted-server
-  profile; application and schema version; archive and workstation counts; preserved-original
-  bytes; pending jobs; storage boundary; integration availability; language; and appearance.
-  Sign-up, sign-in, and identity synchronization remain deferred.
+- **Settings** distinguishes the browser, desktop design preview and installed desktop
+  application. It reports versions, archive counts, storage and recovery controls. An optional
+  Shared Pool sign-in connects to a hosted Project while leaving the selected archive local.
 
 Library, Map, Timeline, Activities, Projects, and Inbox remain available as contextual archive and
 workflow surfaces. The new archives are focused views over the same Items rather than replacement
@@ -104,17 +103,18 @@ write a new audio derivative.
 ## State and export boundary
 
 Workstation Notes, Listening Scores, and score runtime state remain one validated v0.3 envelope,
-shared by Composer and Notes. Phase 2 stores that envelope inside a revisioned
+shared by Composer and Notes. Cesta stores that envelope inside a revisioned
 `cesta-local-archive@1` document with Projects, templates, Activities, and optional attribution.
-The browser commits it in IndexedDB; the native app writes it atomically to
-`sidecars/local-archive.json` inside the selected Library. Browser tabs receive invalidations and
+The browser and desktop preview commit to IndexedDB. The installed app commits to SQLite
+and mirrors the document at `sidecars/local-archive.json` inside the selected Library. Browser tabs receive invalidations and
 compare revisions before saving. Stale Note, Item, and template forms retain their drafts for
 review instead of silently rebasing them over newer data.
 
 On first open, the loader can import `cesta.ui.workstation.state.v0.3`, the preceding v0.2 envelope,
 the older split Notes/Composer keys, and `cesta.ui.attribution.v0.1`. The legacy keys are retained.
 The first native Library imports legacy browser state once; later Libraries are independently
-scoped. A pending local draft shadow can recover an unfinished write in the same tab. This state
+scoped. A pending copy can recover an unfinished write. Settings offers inspection and replay
+when the revision still matches. This state
 is not stored in canonical Item sidecars, PostgreSQL, or a hosted repository, and does not sync
 between devices.
 
@@ -122,7 +122,14 @@ between devices.
 playback-only runtime state, and referenced Notes, Listening Records, and Audio Assets. The package
 states that originals are reference-only and unchanged. It is not a rendered audio file, a
 canonical Cesta Item sidecar, a self-contained media bundle, or proof that another installation can
-resolve the referenced assets. Score import is not implemented.
+resolve the referenced assets. There is no standalone import of the reference JSON.
+
+**Private score ZIP** creates a scoped `cesta-browser-backup@1` for **Restore browser backup**
+in a clean profile. It contains the selected score and its runtime state, referenced Notes,
+full referenced Items and their history, managed files, attribution and Project context.
+Private locations and unrelated records within those Items may travel too. A missing source,
+a checksum mismatch or a blocking rights setting stops packaging. The ZIP is unencrypted.
+Keep a separate [full backup](local-backup-restore.md) for other work and preferences.
 
 ## Relation to research integrations
 
@@ -140,12 +147,12 @@ new machine account.
 
 The following are future layers, not partial claims:
 
-- branching, conditional cues, and interactive paths;
-- agent execution, agent-assisted Study, and automatic Listening Record generation;
-- live Sonic Field, Lexicon, Vault, Library, or other research connectors;
-- multi-user editing, user accounts, semantic conflict merges, and cross-device synchronization;
-- canonical hosted score persistence and portable score import;
-- packaged-media exchange and rendered multichannel or stereo score outputs.
+- branching, conditional cues and interactive paths,
+- agent execution, agent-assisted Study and automatic Listening Record generation,
+- live Sonic Field, Lexicon, Vault, Library or other research connectors,
+- collaborative editing, semantic conflict merges and automatic synchronization of scores,
+- hosted score persistence and merging a score into an existing Library,
+- rendered multichannel or stereo score outputs.
 
 These additions should preserve the current distinctions: sources and interpretations are not
 equivalent, machine and human accounts remain attributable, and silence is part of continuous time

@@ -9,15 +9,39 @@ export interface AppliedMigration {
   applied: boolean
 }
 
+export async function requireRestoredPair(pool: Pool, root: string) {
+  const expected = (await pool.query<{ id: string }>('select id from cesta.restore_identity')).rows
+  if (
+    expected.length !== 1 ||
+    (await readFile(resolve(root, '.cesta-restore'), 'utf8')).trim() !== expected[0]?.id
+  )
+    throw new Error(
+      'The staged database and object volume do not belong to the same verified restore.',
+    )
+}
+
+async function readMigrations(directory: string) {
+  const names = (await readdir(directory))
+    .filter((file) => /^\d+_[a-z0-9_]+\.sql$/.test(file))
+    .sort()
+  if (!names.length) throw new Error('No PostgreSQL migrations found in ' + directory + '.')
+  return Promise.all(
+    names.map(async (version) => {
+      const sql = await readFile(resolve(directory, version), 'utf8')
+      return { version, sql, sha256: createHash('sha256').update(sql, 'utf8').digest('hex') }
+    }),
+  )
+}
+
+export async function expectedMigrations(directory: string) {
+  return (await readMigrations(directory)).map(({ version, sha256 }) => ({ version, sha256 }))
+}
+
 export async function runPostgresMigrations(
   pool: Pool,
   migrationDirectory: string,
 ): Promise<AppliedMigration[]> {
-  const directory = resolve(migrationDirectory)
-  const files = (await readdir(directory))
-    .filter((file) => /^\d+_[a-z0-9_]+\.sql$/.test(file))
-    .sort((left, right) => left.localeCompare(right))
-  if (files.length === 0) throw new Error(`No PostgreSQL migrations found in ${directory}.`)
+  const files = await readMigrations(resolve(migrationDirectory))
 
   await pool.query('create schema if not exists cesta')
   await pool.query(`
@@ -29,9 +53,7 @@ export async function runPostgresMigrations(
   `)
 
   const results: AppliedMigration[] = []
-  for (const file of files) {
-    const sql = await readFile(resolve(directory, file), 'utf8')
-    const sha256 = createHash('sha256').update(sql, 'utf8').digest('hex')
+  for (const { version: file, sql, sha256 } of files) {
     const client = await pool.connect()
     try {
       await client.query('begin')

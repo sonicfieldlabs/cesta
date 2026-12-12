@@ -35,6 +35,7 @@ export interface PoolConnectionConfig {
   expiresAt?: string
   /** Local Project shared with this pool: only its Items are pushed, pulls land in it. */
   localProjectId?: StableId
+  libraryKey?: string
   /**
    * Send exact geometry, accuracy, altitude and location notes. Off by default: the pool then
    * receives only the public (generalized) geometry each location already allows.
@@ -110,6 +111,12 @@ export class PoolRequestError extends Error {
  * transports (HTTP LAN, self-hosted server, or future peer relays) can swap cleanly.
  */
 export interface PoolSyncTransport {
+  cancelPending?(): void
+  withdrawItem?(
+    config: PoolConnectionConfig,
+    itemId: StableId,
+    expectedRevision: number,
+  ): Promise<{ id: StableId; revision: number; withdrawnAt: string }>
   readonly kind: 'http-lan' | 'custom'
   checkHealth(serverUrl: string): Promise<PoolHealthResult>
   getPoolInfo(serverUrl: string): Promise<PoolInfo>
@@ -194,6 +201,8 @@ export function normalizeServerUrl(raw: string): string {
   } catch {
     throw new Error('Enter a valid http:// or https:// pool URL.')
   }
+  if (parsed.username || parsed.password || parsed.hash || parsed.search)
+    throw new Error('Use a Pool address without credentials, query or fragment.')
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only http:// and https:// pool URLs are supported.')
   }
@@ -257,24 +266,76 @@ interface SessionResponse {
 
 export class HttpPoolSyncTransport implements PoolSyncTransport {
   readonly kind = 'http-lan' as const
-  private readonly fetchImpl: typeof fetch
+  private readonly pending = new Set<AbortController>()
 
-  constructor(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
-    this.fetchImpl = fetchImpl
+  constructor(
+    private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
+    private readonly deadlineMs = 20000,
+  ) {}
+
+  cancelPending() {
+    for (const controller of this.pending) controller.abort()
+  }
+
+  private async request(url: string, init: RequestInit) {
+    const controller = new AbortController()
+    this.pending.add(controller)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.deadlineMs)
+    try {
+      const stopped = new Promise<never>((_, reject) =>
+        controller.signal.addEventListener(
+          'abort',
+          () =>
+            reject(
+              new PoolRequestError(
+                timedOut ? 'The Pool request timed out.' : 'Pool request cancelled.',
+                0,
+                timedOut ? 'timeout' : 'cancelled',
+              ),
+            ),
+          { once: true },
+        ),
+      )
+      const read = async () => {
+        const response = await this.fetchImpl(url, {
+          ...init,
+          redirect: 'error',
+          credentials: 'omit',
+          signal: controller.signal,
+        })
+        const body: unknown = await response.json().catch(() => null)
+        return { status: response.status, ok: response.ok, body: body ?? {} }
+      }
+      return await Promise.race([stopped, read()])
+    } catch (error) {
+      if (error instanceof PoolRequestError) throw error
+      throw new PoolRequestError(
+        'Pool unavailable. Check the server address, connection and allowed origins.',
+        0,
+        'network',
+      )
+    } finally {
+      clearTimeout(timer)
+      this.pending.delete(controller)
+    }
   }
 
   async checkHealth(serverUrl: string): Promise<PoolHealthResult> {
     try {
       const base = normalizeServerUrl(serverUrl)
-      const response = await this.fetchImpl(`${base}/api/v1/health`, {
+      const response = await this.request(`${base}/api/v1/health`, {
         headers: { accept: 'application/json' },
       })
       if (!response.ok) {
         return { ok: false, error: `Server responded with HTTP ${response.status}.` }
       }
-      const data = (await response.json()) as { status?: string; service?: string; mode?: string }
+      const data = response.body as { status?: string; service?: string; mode?: string }
       return {
-        ok: data.status === 'ok',
+        ok: data.status === 'ok' && data.service === 'cesta-api',
         ...(data.service ? { service: data.service } : {}),
         ...(data.mode ? { mode: data.mode } : {}),
       }
@@ -288,7 +349,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
 
   async getPoolInfo(serverUrl: string): Promise<PoolInfo> {
     const base = normalizeServerUrl(serverUrl)
-    const response = await this.fetchImpl(`${base}/api/v1/pool/info`, {
+    const response = await this.request(`${base}/api/v1/pool/info`, {
       headers: { accept: 'application/json' },
     })
     if (!response.ok) {
@@ -297,7 +358,14 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
         response.status,
       )
     }
-    return (await response.json()) as PoolInfo
+    const info = response.body as PoolInfo
+    if (
+      info.service !== 'cesta-api' ||
+      info.mode !== 'shared-pool' ||
+      info.transport !== 'http-lan'
+    )
+      throw new PoolRequestError('This address is not a Cesta Shared Pool.', 0, 'wrong_destination')
+    return info
   }
 
   async joinWithCode(params: PoolJoinParams): Promise<PoolJoinResult> {
@@ -353,13 +421,20 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
     displayName: string,
     failure: string,
   ): Promise<PoolJoinResult> {
-    const response = await this.fetchImpl(`${base}${path}`, {
+    // Confirm that this endpoint speaks the Pool protocol before sending a secret.
+    await this.getPoolInfo(base)
+    const response = await this.request(`${base}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
     })
-    const parsed = (await response.json().catch(() => ({}))) as SessionResponse
-    if (!response.ok || !parsed.data) {
+    const parsed = response.body as SessionResponse
+    if (
+      !response.ok ||
+      !parsed.data?.sessionToken ||
+      !parsed.data.projectId ||
+      !Number.isFinite(Date.parse(parsed.data.expiresAt))
+    ) {
       throw new PoolRequestError(
         parsed.error?.message ?? `${failure} (HTTP ${response.status}).`,
         response.status,
@@ -388,7 +463,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
     maxUses?: number
   }): Promise<WorkshopCodeResult> {
     const base = normalizeServerUrl(params.serverUrl)
-    const response = await this.fetchImpl(
+    const response = await this.request(
       `${base}/api/v1/projects/${encodeURIComponent(params.projectId)}/workshop-codes`,
       {
         method: 'POST',
@@ -404,7 +479,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
         }),
       },
     )
-    const body = (await response.json().catch(() => ({}))) as {
+    const body = response.body as {
       data?: WorkshopCodeResult
       error?: { code?: string; message?: string }
     }
@@ -426,7 +501,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
   }): Promise<void> {
     const base = normalizeServerUrl(params.serverUrl)
     const code = normalizeWorkshopCode(params.code)
-    const response = await this.fetchImpl(
+    const response = await this.request(
       `${base}/api/v1/projects/${encodeURIComponent(params.projectId)}/workshop-codes/${encodeURIComponent(code)}`,
       {
         method: 'DELETE',
@@ -453,13 +528,13 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
       url.searchParams.set('projectId', config.projectId)
       url.searchParams.set('limit', String(LIST_PAGE_SIZE))
       if (cursor) url.searchParams.set('cursor', cursor)
-      const response = await this.fetchImpl(url.toString(), {
+      const response = await this.request(url.toString(), {
         headers: {
           authorization: `Bearer ${config.sessionToken}`,
           accept: 'application/json',
         },
       })
-      const body = (await response.json().catch(() => ({}))) as {
+      const body = response.body as {
         data?: PoolRemoteRecord[]
         nextCursor?: string
         error?: { code?: string; message?: string }
@@ -471,7 +546,12 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
           body.error?.code,
         )
       }
-      records.push(...(body.data ?? []))
+      if (
+        !Array.isArray(body.data) ||
+        body.data.some((record) => !record?.id || record.projectId !== config.projectId)
+      )
+        throw new PoolRequestError('Invalid or mismatched Pool project.', 0, 'wrong_destination')
+      records.push(...body.data)
       if (!body.nextCursor) return records
       if (seenCursors.has(body.nextCursor)) {
         throw new Error('The pool returned the same page twice; the list is incomplete.')
@@ -480,6 +560,29 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
       cursor = body.nextCursor
     }
     throw new Error(`The pool list did not end within ${MAX_LIST_PAGES} pages.`)
+  }
+
+  async withdrawItem(config: PoolConnectionConfig, itemId: StableId, expectedRevision: number) {
+    const response = await this.request(
+      normalizeServerUrl(config.serverUrl) +
+        '/api/v1/pool/items/' +
+        encodeURIComponent(itemId) +
+        '/withdrawal',
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + config.sessionToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ projectId: config.projectId, expectedRevision }),
+      },
+    )
+    const body = response.body as {
+      data?: { id: StableId; revision: number; withdrawnAt: string }
+    }
+    if (!response.ok || body.data?.id !== itemId)
+      throw new PoolRequestError('Withdrawal failed.', response.status)
+    return body.data
   }
 
   async upsertItem(
@@ -494,23 +597,20 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
       ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       ...payload,
     }
-    const response = await this.fetchImpl(
-      `${base}/api/v1/pool/items/${encodeURIComponent(itemId)}`,
-      {
-        method: 'PUT',
-        headers: {
-          authorization: `Bearer ${config.sessionToken}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: JSON.stringify(request),
+    const response = await this.request(`${base}/api/v1/pool/items/${encodeURIComponent(itemId)}`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${config.sessionToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
       },
-    )
-    const body = (await response.json().catch(() => ({}))) as {
+      body: JSON.stringify(request),
+    })
+    const body = response.body as {
       data?: Item
       error?: { code?: string; message?: string }
     }
-    if (!response.ok || !body.data) {
+    if (!response.ok || body.data?.id !== itemId || body.data.projectId !== config.projectId) {
       throw new PoolRequestError(
         body.error?.message ?? `Could not push "${payload.title}" (HTTP ${response.status}).`,
         response.status,
@@ -521,20 +621,18 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
   }
 
   async disconnect(config: PoolConnectionConfig, deviceKey?: string): Promise<void> {
-    try {
-      const base = normalizeServerUrl(config.serverUrl)
-      // A renewable device also retires its key, so leaving the pool cannot be undone by renewal.
-      const revokeKey = Boolean(config.renewable && deviceKey)
-      await this.fetchImpl(`${base}/api/v1/auth/session`, {
-        method: 'DELETE',
-        headers: {
-          authorization: `Bearer ${config.sessionToken}`,
-          ...(revokeKey ? { 'content-type': 'application/json' } : {}),
-        },
-        ...(revokeKey ? { body: JSON.stringify({ projectId: config.projectId, deviceKey }) } : {}),
-      })
-    } catch {
-      // Best-effort session revocation; local disconnect always succeeds offline.
-    }
+    const base = normalizeServerUrl(config.serverUrl)
+    // A renewable device also retires its key, so leaving the pool cannot be undone by renewal.
+    const revokeKey = Boolean(config.renewable && deviceKey)
+    const response = await this.request(`${base}/api/v1/auth/session`, {
+      method: 'DELETE',
+      headers: {
+        authorization: `Bearer ${config.sessionToken}`,
+        ...(revokeKey ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(revokeKey ? { body: JSON.stringify({ projectId: config.projectId, deviceKey }) } : {}),
+    })
+    if (!response.ok)
+      throw new PoolRequestError('Remote sign-out was not confirmed.', response.status)
   }
 }

@@ -5,23 +5,27 @@ Tauri desktop client adds a narrow Rust adapter for durable local files, SQLite,
 tools. The hosted profile adds a Fastify boundary over the same domain and serializer, with
 PostgreSQL/PostGIS, a private object store, and a database-backed worker queue.
 
-Milestone 6 keeps batch behavior above those adapters. The shared client helper orders a recorder
+[Storage and transfer boundaries](capabilities.md) distinguish the web application from the
+desktop design preview, the installed desktop application, Shared Pool and the public catalog.
+
+Cesta keeps batch behavior above those adapters. The shared client helper orders a recorder
 folder and isolates per-file failures; domain operations apply Activity inheritance, explicit bulk
 exceptions, provenance, and Project Template readiness. Local retry reconstructs a native attempt
 from its persisted request, while hosted bulk updates and retries remain transactional and
 role-constrained in PostgreSQL.
 
-Milestone 7 adds two outward-facing paths without weakening the archive boundary. Private Project
+Cesta provides two outward-facing paths without weakening the archive boundary. Private Project
 bundles preserve the full graph and can include verified managed bytes; public datasets are built
 from a smaller projection that cannot represent originals, exact-only geometry, private listening
 records, or internal rights notes. The public map is loaded as a separate browser chunk and renders
 only that publication projection.
 
-Milestone 8 keeps edits inside the same provenance graph. Ordered, versioned recipes refer to an
+Cesta keeps edits inside the same provenance graph. Ordered, versioned recipes refer to an
 immutable source Asset; every render creates a separately hashed `edited_derivative` that refers
 back to both the source and recipe. The waveform editor is lazy-loaded and uses precomputed peaks,
-so opening an Item does not decode its complete original. Tauri renders through the Rust native
-boundary, while the hosted API queues the same recipe for a restricted FFmpeg worker.
+so opening an Item does not decode its complete original. The browser renders a 24-bit PCM WAV from locally decodable sources.
+The desktop design preview simulates native rendering. Tauri uses the native FFmpeg path and
+the hosted API queues recipes for a restricted FFmpeg worker.
 
 Cesta has an optional research boundary. Acousmata exchange, Agent Identity, external
 processing policy, stateless MCP, and plugin declarations live in `@cesta/integrations` and the
@@ -36,33 +40,27 @@ volume/pan mixer and automation data. Coded silence remains an explicit interval
 timeline rather than a media object. Score arrangement never rewrites its source records, while
 cue-only preview and normalization state remains outside the archival score.
 
-The first identity slice adds a versioned local account/session adapter in front of the shared
-interface. Its active `UserProfile` supplies ownership and creator IDs, while the profile's distinct
-actor ID supplies Capture and Listening attribution. Quota checks and local login are UX guards,
-not remote security claims. Item and Project exports can include a reduced public attribution
-snapshot; private account fields stay outside the sidecar. A hosted identity repository will replace
-this adapter without changing the profile views.
+Local use requires no account. Optional attribution supplies ownership and actor IDs. Existing
+authors retain their identities. Device storage limits apply independently of attribution.
+Hosted users authenticate separately. A Pool session allows explicit metadata exchange with
+a mapped Project and does not replace the local repositories.
 
 ```text
-React clients -> local/hosted identity adapter -> active profile + session + quota
-            \-> Workstation UI state -> Notes + Listening Scores + playback runtime
-            \-> repository/capability interfaces -> domain + schemas -> sidecars
-                                              \-> Fastify hosted workflow
-                                                  \-> PostgreSQL + PostGIS + RLS
-                                                  \-> filesystem/S3 object adapter
-                                                  \-> database-backed FFmpeg worker jobs
-                                              \-> browser metadata adapter
-                                              \-> Tauri commands -> desktop-native Rust
-                                                                 \-> SQLite + local library
-                                                                 \-> ffprobe/MediaInfo/FFmpeg
-
-Workstation UI state -> versioned browser/WebView storage
+Archive UI
+  ItemRepository + LocalArchiveStateRepository
+    web and desktop preview -> separate IndexedDB archives + managed media
+    installed Tauri -> Rust -> SQLite + Library files + FFmpeg tools
+  local preferences and recovery -> browser or WebView storage
+  explicit Shared Pool client -> authenticated HTTP API
+Public catalog -> reduced anonymous HTTP API
+Hosted workflow -> PostgreSQL/PostGIS + private filesystem + worker queue
 ```
 
-React components do not contain SQL, filesystem, subprocess, or HTTP logic. They receive an
-`ItemRepository` and a `LocalLibraryController`, then use domain methods for mutation. The native
-Item repository validates every sidecar through the shared TypeScript serializer while the Rust
-library enforces revision, path, checksum, atomic-write, and normalized-database guards.
+The local archive document holds Projects, templates, Activities, attribution and the
+workstation envelope. On desktop, SQLite is authoritative and the JSON mirror is repairable.
+Item sidecars pass through the TypeScript serializer. Native code checks revisions, paths
+and hashes. Browser media and archive metadata use separate stores. Staging and recovery
+are necessary when one operation spans both stores.
 
 The archive application in `packages/ui/src/app` is a route shell over one controller. State and
 actions are grouped into hooks (navigation, local archive persistence, Items, bundles, capture,
@@ -73,9 +71,9 @@ Draft capture deliberately accepts incomplete metadata. Submission and publicati
 resolve the active Project Template and enforce their different field, vocabulary, geometry,
 rights, and consent requirements at that boundary.
 
-The API route layer does not write tables directly. `@cesta/server` performs authentication,
-permission checks, state transitions, public projection, upload verification, and audit creation;
-the PostgreSQL adapter repeats tenant and sensitive-data boundaries through RLS. Exact geometry and
+The hosted workflow in `@cesta/server` performs authentication,
+permission checks, state transitions, public projection, upload verification, and audit creation.
+The PostgreSQL adapter repeats tenant and sensitive-data boundaries through RLS. Exact geometry and
 original object references are not columns on publicly readable rows. Rust remains limited to the
 desktop native boundary and does not fork the shared domain.
 
@@ -85,5 +83,5 @@ Research exchange and extension boundaries are in
 [`research-integrations.md`](./research-integrations.md).
 Listening Score, Showcase, archive, Study, and local-state boundaries are in
 [`listening-workstation.md`](./listening-workstation.md).
-Local profile, attribution, quota, and D1/R2 or Supabase migration boundaries are in
+Local attribution and migration from earlier identity records are described in
 [`local-identity.md`](./local-identity.md).

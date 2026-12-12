@@ -1985,7 +1985,8 @@ input:disabled {
 }
 
 .context-field[data-warning='true'] select {
-  color: var(--terracotta);
+  color: var(--ink);
+  border-color: var(--terracotta);
 }
 
 .context-security {
@@ -2908,6 +2909,18 @@ input:disabled {
   flex: 0 0 auto;
   margin: 0;
   accent-color: var(--forest);
+}
+
+.archive-warning {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--terracotta);
+  background: var(--well);
+  color: var(--ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .capture-local-note {
@@ -3865,19 +3878,6 @@ input:disabled {
     font-size: 31px;
   }
 
-  .editor-title-row > .button--quiet {
-    grid-column: 3;
-    grid-row: 1;
-    width: 42px;
-    padding: 0;
-    font-size: 0;
-  }
-
-  .editor-title-row > .button--primary {
-    grid-column: 2 / 4;
-    min-height: 44px;
-  }
-
   .editor-tabs {
     gap: 24px;
     overflow-x: auto;
@@ -4063,10 +4063,6 @@ input:disabled {
 }
 
 @media (max-width: 480px) {
-  .select-filters {
-    display: none;
-  }
-
   .page-heading h1 {
     font-size: 37px;
   }
@@ -5180,4 +5176,34 @@ input:disabled {
   font-size: 0.8rem;
   max-height: 16rem;
   overflow: auto;
+}
+
+.archive-recovery {
+  display: grid;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.backup-steps summary {
+  width: fit-content;
+  padding-block: 0.5rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+.backup-steps ol {
+  max-width: 72ch;
+  padding-inline-start: 1.5rem;
+  margin-block: 0.25rem 0.75rem;
+  line-height: 1.5;
+}
+.backup-steps li + li {
+  margin-top: 0.45rem;
+}
+.archive-recovery .inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.archive-recovery input[type='file'] {
+  max-width: 100%;
 }

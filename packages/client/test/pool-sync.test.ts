@@ -11,6 +11,7 @@ import {
 import { seedProjects, seedWorkspace } from '@cesta/testing'
 import {
   HttpPoolSyncTransport,
+  PoolRequestError,
   InMemoryItemRepository,
   isFullPoolItem,
   isLocalNetworkHost,
@@ -103,7 +104,10 @@ interface Device {
   config: PoolConnectionConfig
   ledger: PoolLedger
   ownerUserId: StableId
-  sync(options?: { includePrivate?: boolean }): Promise<PoolSyncSummary>
+  sync(options?: {
+    includePrivate?: boolean
+    onReceipt?: (id: StableId, entry: PoolLedger[string]) => void
+  }): Promise<PoolSyncSummary>
   items(): Promise<Item[]>
 }
 
@@ -340,7 +344,13 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
     // Opting in shares the exact point, accuracy and notes on the next sync, including the
     // hidden location: coordinators read exact geometry, the public projection still omits it.
     ana.config = { ...ana.config, shareExactLocations: true }
-    expect(await ana.sync()).toMatchObject({ pushed: 3, errors: [], conflicts: [] })
+    expect(await ana.sync()).toMatchObject({
+      pushed: 2,
+      skippedPrivate: 1,
+      errors: [],
+      conflicts: [],
+    })
+    expect((await serverItem(diary.id)).locations[0]?.geometry).toBeUndefined()
     const shared = (await serverItem(bells.id)).locations[0]!
     expect(shared.geometry).toEqual({ type: 'Point', coordinates: [-74.0721, 4.711] })
     expect(shared.notes).toBe('Neighbour asked not to be named.')
@@ -566,11 +576,81 @@ describe('Shared Pool transport', () => {
     await expect(looping.listRemoteItems(ana.config)).rejects.toThrow(/same page twice/)
   })
 
+  it('times out through a stalled body and cancels a fetch without replaying it', async () => {
+    const blocked = new HttpPoolSyncTransport(async () => new Response(new ReadableStream()), 10)
+    await expect(blocked.getPoolInfo('https://pool.test')).rejects.toMatchObject({
+      code: 'timeout',
+    })
+    let calls = 0
+    const pending = new HttpPoolSyncTransport(async (_url, options) => {
+      expect(options?.redirect).toBe('error')
+      calls++
+      return new Promise<Response>(() => {})
+    })
+    const result = pending.joinWithCode({
+      serverUrl: 'https://pool.test',
+      displayName: 'Ana',
+      locale: 'en',
+      joinCode: 'CESTA-ABCDEF',
+    })
+    pending.cancelPending()
+    await expect(result).rejects.toMatchObject({ code: 'cancelled' })
+    expect(calls).toBe(1)
+    const syntheticToken = crypto.randomUUID()
+    const wrong = new HttpPoolSyncTransport(async (_url, init) => {
+      expect(init?.body).toBeUndefined()
+      return new Response('{}')
+    })
+    await expect(
+      wrong.signInWithInvitation({
+        serverUrl: 'https://other.test',
+        token: syntheticToken,
+        displayName: 'Ana',
+        locale: 'en',
+      }),
+    ).rejects.toMatchObject({ code: 'wrong_destination' })
+    const withCredentials = new URL('https://pool.test')
+    withCredentials.username = 'participant'
+    withCredentials.password = syntheticToken
+    expect(() => normalizeServerUrl(withCredentials.href)).toThrow()
+  })
+
+  it('retains acknowledged receipts when the next commit loses its response and reconciles by id', async () => {
+    const ana = await joinDevice('Ana')
+    await addLocalItem(ana, 'First')
+    await addLocalItem(ana, 'Second')
+    const original = transport.upsertItem.bind(transport)
+    let calls = 0
+    transport.upsertItem = async (...args) => {
+      const result = await original(...args)
+      if (++calls === 2) throw new PoolRequestError('Disconnected', 0, 'network')
+      return result
+    }
+    await expect(
+      ana.sync({
+        onReceipt: (id, entry) => {
+          ana.ledger[id] = structuredClone(entry)
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'network' })
+    expect(Object.keys(ana.ledger)).toHaveLength(1)
+    expect((await ana.sync()).pushed).toBe(0)
+    expect(calls).toBe(2)
+    expect(await transport.listRemoteItems(ana.config)).toHaveLength(2)
+    await addLocalItem(ana, 'Third')
+    transport.upsertItem = async () => {
+      throw new PoolRequestError('Expired', 401)
+    }
+    await expect(ana.sync()).rejects.toMatchObject({ status: 401 })
+  })
+
   it('sends the device id, the payload and the expected revision on upsert', async () => {
     const sent: Array<{ url: string; method?: string; body: unknown }> = []
     const http = new HttpPoolSyncTransport((async (input: string | URL | Request, init) => {
       sent.push({ url: String(input), method: init?.method, body: JSON.parse(String(init?.body)) })
-      return new Response(JSON.stringify({ data: { id: 'x' } }), { status: 200 })
+      return new Response(JSON.stringify({ data: { id: bells.id, projectId: project.id } }), {
+        status: 200,
+      })
     }) as typeof fetch)
     const ana = await joinDevice('Ana')
     const bells = await addLocalItem(ana, 'Plaza bells')

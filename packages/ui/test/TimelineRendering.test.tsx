@@ -51,3 +51,33 @@ it('keeps rows stable across parent renders and calls the latest handler', async
   expect(firstExport).not.toHaveBeenCalled()
   expect(secondExport).toHaveBeenCalledWith(items[0])
 })
+
+it('shows each current event and preserves undated local time without inventing UTC', async () => {
+  const item = cloneSeedItems().find((item) => item.listeningRecords.length > 1)!
+  const record = item.listeningRecords[0]!
+  const latest = item.listeningRecords[1]!
+  const { container } = render(
+    <TimelineView
+      items={[
+        {
+          ...item,
+          captureEvents: [],
+          listeningRecords: [
+            record,
+            {
+              ...latest,
+              revisesRecordId: record.id,
+              listenedAt: { local: '2020-01-01T08:05', confirmed: false, source: 'user' },
+            },
+          ],
+        },
+      ]}
+      locale="en"
+      onOpen={vi.fn()}
+    />,
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Captures and current listenings' }))
+  expect(container.querySelectorAll('.timeline-list article')).toHaveLength(1)
+  expect(screen.getByRole('heading', { name: 'Undated' })).toBeInTheDocument()
+  expect(screen.getByText(/2020-01-01T08:05/)).toBeInTheDocument()
+})

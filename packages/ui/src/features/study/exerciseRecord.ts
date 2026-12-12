@@ -1,3 +1,4 @@
+import { otherLocale } from '@cesta/i18n'
 import {
   createStableId,
   situatedNow,
@@ -6,6 +7,7 @@ import {
   type Locale,
   type StableId,
 } from '@cesta/domain'
+import { bilingualText } from './studyTypes.js'
 import type { ExerciseResponsePayload } from './studyTypes.js'
 
 export interface BuildExerciseRecordOptions {
@@ -33,7 +35,7 @@ export function buildExerciseListeningRecord({
     authorIdentityId,
     actorKind: 'human',
     authorship: 'human',
-    title: exercise.title[locale],
+    title: bilingualText(exercise.title, locale),
     body: payload.responseBody,
     language: locale,
     listenedAt: situatedNow(now),
@@ -47,7 +49,8 @@ export function buildExerciseListeningRecord({
       'cesta:exercise': {
         id: exercise.id,
         origin: exercise.origin,
-        title: exercise.title[locale],
+        titleLanguage: exercise.title[locale].trim() ? locale : otherLocale(locale),
+        title: bilingualText(exercise.title, locale),
         author: exercise.author,
         workTitle: exercise.workTitle,
         year: exercise.year,

@@ -1,5 +1,6 @@
 import {
   assertValidItem,
+  isPubliclyEligible,
   assertPreservedItemHistory,
   assertValidProjectTemplate,
   type Activity,
@@ -1111,12 +1112,12 @@ export class PostgresHostedStore implements HostedStore {
         `insert into cesta.items (
           id, workspace_id, project_id, activity_id, owner_user_id, created_by_user_id,
           title, summary, status, visibility, derived_kind, language, tags, public_projection,
-          revision, created_at, updated_at, published_at, deleted_at
+          revision, created_at, updated_at, published_at, deleted_at, reviewed_template_revision,reviewed_item_revision
         ) values (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb,
-          $15, $16, $17, $18, $19
+          $15, $16, $17, $18, $19, $20,$15
         )`,
-        this.itemValues(item, projection),
+        [...this.itemValues(item, projection), await this.publicationReview(client, item)],
       )
       await this.persistPrivateRecord(client, item)
       await this.syncLocations(client, item)
@@ -1618,6 +1619,7 @@ export class PostgresHostedStore implements HostedStore {
     job?: Pick<ProcessingJob, 'id' | 'attemptCount'>,
   ): Promise<Item> {
     return this.withWorker(async (client) => {
+      let claimed: Pick<ProcessingJob, 'type' | 'payload'> | undefined
       if (job) {
         // Lock the job first. Requeue and settlement update the same row, so
         // an expired attempt cannot attach an artifact after a new claim.
@@ -1625,9 +1627,11 @@ export class PostgresHostedStore implements HostedStore {
           state: string
           attempt_count: number
           resource_ids: string[]
+          type: ProcessingJob['type']
+          payload: ProcessingJob['payload']
           project_id: string
         }>(
-          'select state, attempt_count, resource_ids, project_id from cesta.processing_jobs where id = $1 for update',
+          'select state, attempt_count, resource_ids, project_id, type, payload from cesta.processing_jobs where id = $1 for update',
           [databaseId(job.id)],
         )
         if (
@@ -1642,6 +1646,7 @@ export class PostgresHostedStore implements HostedStore {
             'The worker no longer owns this job attempt.',
           )
         }
+        claimed = lease.rows[0]
       }
       const current = await client.query<{ revision: string | number; aggregate: Item }>(
         `select item.revision, private.aggregate
@@ -1656,7 +1661,7 @@ export class PostgresHostedStore implements HostedStore {
         throw new RevisionConflictError(expectedRevision, Number(row.revision))
       }
       const prior = assertValidItem(row.aggregate)
-      const scope = assertWorkerSaveScope(prior, item)
+      const scope = assertWorkerSaveScope(prior, assertValidItem(item), claimed)
       await client.query(
         `update cesta.item_private_records
          set aggregate = $2::jsonb, revision = $3, updated_at = $4
@@ -1665,7 +1670,23 @@ export class PostgresHostedStore implements HostedStore {
       )
       if (scope.kind === 'append_derivative') {
         await this.insertWorkerAsset(client, item, scope.asset)
-      } else {
+        // Record the output in the same transaction so a crash before settlement is recoverable.
+        if (job)
+          await client.query(
+            'update cesta.processing_jobs set output_artifact_ids = $2::uuid[] where id = $1',
+            [databaseId(job.id), databaseIds([scope.asset.id])],
+          )
+      } else if (scope.kind === 'metadata') {
+        const a = scope.asset
+        await client.query(
+          'update cesta.audio_assets set duration_ms=$2, sample_rate_hz=$3, channels=$4 where id=$1',
+          [databaseId(a.id), a.durationMs ?? null, a.sampleRateHz ?? null, a.channels ?? null],
+        )
+        await client.query(
+          'update cesta.asset_objects set embedded_metadata=$2::jsonb, raw_extraction=$3::jsonb where asset_id=$1',
+          [databaseId(a.id), json(a.embeddedMetadata), json(a.rawExtraction)],
+        )
+      } else if (scope.kind === 'mark_asset_ready') {
         await client.query('update cesta.audio_assets set ingest_status = $2 where id = $1', [
           databaseId(scope.asset.id),
           scope.asset.ingestStatus,
@@ -1673,7 +1694,8 @@ export class PostgresHostedStore implements HostedStore {
       }
       const updated = await client.query(
         `update cesta.items
-         set public_projection = $3::jsonb, revision = $4, updated_at = $5
+         set public_projection = $3::jsonb, revision = $4, updated_at = $5,
+         reviewed_item_revision = case when reviewed_item_revision = $2 then $4::bigint else null end
          where id = $1 and revision = $2`,
         [databaseId(item.id), expectedRevision, json(projection), item.revision, item.updatedAt],
       )
@@ -1891,6 +1913,18 @@ export class PostgresHostedStore implements HostedStore {
     ]
   }
 
+  private async publicationReview(client: PoolClient, item: Item): Promise<number | null> {
+    if (item.status !== 'published') return null
+    const { rows } = await client.query<ProjectTemplateRow>(
+      'select template,revision from cesta.metadata_templates where project_id=$1',
+      [databaseId(item.projectId)],
+    )
+    const template = rows[0]?.template
+    return template && isPubliclyEligible(item, assertValidProjectTemplate(template))
+      ? template.revision
+      : null
+  }
+
   private async persistUpdatedItem(client: PoolClient, input: SaveItemInput): Promise<void> {
     const values = this.itemValues(input.item, input.projection)
     const current = await client.query<{ revision: string | number }>(
@@ -1934,9 +1968,18 @@ export class PostgresHostedStore implements HostedStore {
         created_at = $16,
         updated_at = $17,
         published_at = $18,
-        deleted_at = $19
+        deleted_at = $19,
+        reviewed_item_revision = $15,
+        reviewed_template_revision = case when $22::boolean or
+          (reviewed_item_revision=revision and reviewed_template_revision=$21::bigint)
+          then $21::bigint else null end
        where id = $1 and revision = $20`,
-      [...values, input.expectedRevision],
+      [
+        ...values,
+        input.expectedRevision,
+        await this.publicationReview(client, input.item),
+        input.audit.eventType === 'publication.published',
+      ],
     )
     if (result.rowCount !== 1) {
       throw new RevisionConflictError(input.expectedRevision, Number(current.rows[0].revision))

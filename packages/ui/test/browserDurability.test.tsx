@@ -11,6 +11,7 @@ import {
 import { SettingsView } from '../src/features/settings/SettingsView.js'
 import {
   prunePendingArchives,
+  recoveryCopies,
   recoverPendingArchive,
   storePendingArchive,
 } from '../src/features/workstation/pendingArchive.js'
@@ -21,6 +22,26 @@ afterEach(() => {
 })
 
 describe('Settings: browser storage report', () => {
+  it.each([
+    ['en', 'Desktop local', 'SQLite · Library files', 'Where your work is stored'],
+    ['es', 'Escritorio local', 'SQLite · Archivos de biblioteca', 'Dónde se guarda tu trabajo'],
+  ] as const)('identifies the installed desktop store in %s', (locale, runtime, store, heading) => {
+    render(
+      <SettingsView
+        locale={locale}
+        onToggleLocale={() => undefined}
+        onReset={async () => undefined}
+        nativeStorage
+        activeLibraryPath="Fixture Library"
+      />,
+    )
+    expect(screen.getByRole('heading', { name: runtime })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument()
+    expect(screen.getByText(store)).toBeInTheDocument()
+    expect(screen.getByText(/Fixture Library/)).toHaveTextContent(/SQLite/)
+    expect(screen.queryByTestId('browser-storage')).toBeNull()
+  })
+
   it('shows persistence and usage, lets the user ask for persistence, and reports a refusal', async () => {
     const user = userEvent.setup()
     const request = vi.fn(async () => false)
@@ -88,6 +109,9 @@ describe('pending archive recovery entries', () => {
 
     expect(recoverPendingArchive('scope-a', 'me', 4)).toBeDefined()
     expect(recoverPendingArchive('scope-a', 'closed-tab', 3)).toBeUndefined()
+    expect(
+      recoveryCopies('scope-a').find((entry) => entry.pending?.writer === 'closed-tab')?.pending,
+    ).toMatchObject({ revision: 3, value })
     expect(recoverPendingArchive('scope-a', 'live-tab', 4)).toBeDefined()
     expect(recoverPendingArchive('scope-b', 'other-scope', 1)).toBeDefined()
     expect(window.localStorage.getItem('cesta.ui.local-archive.pending.v1.scope-a.damaged')).toBe(

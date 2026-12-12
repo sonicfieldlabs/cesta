@@ -1,3 +1,4 @@
+import { blockedConnection } from '../../connectionPolicy.js'
 import { Bird, CheckCircle2, Download, FolderInput, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Locale } from '@cesta/domain'
@@ -59,6 +60,13 @@ export function BirdnetSettingsSection({ locale }: BirdnetSettingsSectionProps) 
   }
 
   async function startDownload() {
+    if (config.sourceMode === 'custom_url') {
+      const blocked = blockedConnection(config.customMirrorUrl, locale)
+      if (blocked) {
+        setError(blocked)
+        return
+      }
+    }
     setDownloading(true)
     setError('')
     setNotice('')

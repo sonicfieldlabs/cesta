@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 
-const base = process.env.CESTA_SMOKE_BASE_URL ?? 'http://localhost:18080'
-const stateFile = process.env.CESTA_SMOKE_STATE_FILE ?? '/tmp/cesta-hosted-smoke-state.json'
+import { base, stateFile } from './smoke-config.mjs'
+
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function request(path, { token, method = 'GET', body, headers = {} } = {}) {
-  const response = await fetch(`${base}${path}`, {
+  const response = await fetch(base.origin + path, {
     method,
+    signal: AbortSignal.timeout(30000),
+    redirect: 'error',
     headers: {
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(body && !(body instanceof Uint8Array) ? { 'content-type': 'application/json' } : {}),
@@ -17,8 +19,7 @@ async function request(path, { token, method = 'GET', body, headers = {} } = {})
     ...(body ? { body: body instanceof Uint8Array ? body : JSON.stringify(body) } : {}),
   })
   const bytes = Buffer.from(await response.arrayBuffer())
-  if (!response.ok)
-    throw new Error(`${method} ${path}: ${response.status} ${bytes.toString('utf8').slice(0, 500)}`)
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status}`)
   return {
     data: response.headers.get('content-type')?.includes('json')
       ? JSON.parse(bytes.toString('utf8'))
@@ -77,10 +78,28 @@ if (!state) {
   })
   const token = accepted.data.data.sessionToken
   const projectId = accepted.data.data.projectId
+  const activity = await request('/api/v1/activities', {
+    token,
+    method: 'POST',
+    body: { projectId, title: { en: 'Fixture', es: 'Prueba' }, municipality: 'Fixture' },
+  })
   const created = await request('/api/v1/items', {
     token,
     method: 'POST',
-    body: { projectId, title: 'Disposable hosted render smoke' },
+    body: {
+      projectId,
+      activityId: activity.data.data.id,
+      title: 'Disposable hosted render smoke',
+      summary: 'Synthetic WAV',
+      visibility: 'project',
+      rights: {
+        rightsHolder: 'Private fixture holder',
+        consentStatus: 'granted',
+        publicationAllowed: true,
+        downloadPolicy: 'preview_only',
+        publicLocationPolicy: 'hidden',
+      },
+    },
   })
   const itemId = created.data.data.id
   const wave = fixtureWave()
@@ -88,7 +107,7 @@ if (!state) {
     token,
     method: 'POST',
     body: {
-      originalFilename: 'phase4-smoke.wav',
+      originalFilename: 'hosted-smoke.wav',
       declaredMimeType: 'audio/wav',
       sizeBytes: wave.length,
       sha256: sha256(wave),
@@ -109,11 +128,23 @@ if (!state) {
   let current
   for (let attempt = 0; attempt < 90; attempt += 1) {
     current = await request(`/api/v1/items/${encodeURIComponent(itemId)}`, { token })
-    if (current.data.data.audioAssets[0]?.ingestStatus === 'ready') break
+    const fixture = current.data.data
+    if (
+      fixture.audioAssets[0]?.ingestStatus === 'ready' &&
+      fixture.audioAssets[0]?.extractorName === 'ffprobe' &&
+      fixture.audioAssets.some((a) => a.role === 'web_preview') &&
+      fixture.customFields['cesta:derivatives']?.waveform_peaks
+    )
+      break
     await sleep(2_000)
   }
-  if (current.data.data.audioAssets[0]?.ingestStatus !== 'ready')
-    throw new Error('Upload validation did not finish.')
+  if (
+    !current.data.data.audioAssets.some((a) => a.role === 'web_preview') ||
+    current.data.data.audioAssets[0]?.ingestStatus !== 'ready' ||
+    current.data.data.audioAssets[0]?.extractorName !== 'ffprobe' ||
+    !current.data.data.customFields['cesta:derivatives']?.waveform_peaks
+  )
+    throw new Error('The complete media pipeline did not finish.')
   const recipe = await request(`/api/v1/items/${encodeURIComponent(itemId)}/edit-recipes`, {
     token,
     method: 'POST',
@@ -137,7 +168,7 @@ if (!state) {
     originalSha256: sha256(wave),
     renderJobId: render.data.data.job.id,
   }
-  await writeFile(stateFile, JSON.stringify(state), { mode: 0o600 })
+  await writeFile(stateFile, JSON.stringify(state), { mode: 0o600, flag: 'wx' })
 }
 
 const item = (
@@ -149,6 +180,10 @@ if (original?.sha256 !== state.originalSha256 || !derivative)
   throw new Error('Original or derivative metadata is missing.')
 if (derivative.sourceAssetId !== original.id || derivative.editRecipeId === undefined)
   throw new Error('Derivative provenance is incomplete.')
+const source = await request('/api/v1/assets/' + encodeURIComponent(original.id) + '/content', {
+  token: state.token,
+})
+if (sha256(source.data) !== state.originalSha256) throw new Error('Original bytes changed.')
 const streamed = await request(`/api/v1/assets/${encodeURIComponent(derivative.id)}/content`, {
   token: state.token,
 })

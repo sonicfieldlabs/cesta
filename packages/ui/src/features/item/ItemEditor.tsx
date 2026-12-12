@@ -69,8 +69,8 @@ import {
   type UserProfile,
   RevisionConflictError,
   resolveTimeZone,
-  situatedFromLocal,
 } from '@cesta/domain'
+import { stringField, captureHasChanges, capturePatch, editorDirty } from './captureDraft.js'
 import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { MediaSurface } from '../../components/MediaSurface.js'
@@ -98,6 +98,8 @@ import {
   pickerValueFromLocation,
   type MapPickerValue,
 } from '../map/mapPickerUtils.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
+import { incompletePicker } from '../map/mapPickerUtils.js'
 import { formatCoordinates } from '../map/placeSearch.js'
 
 const AudioRecipeEditor = lazy(() =>
@@ -107,6 +109,9 @@ const AudioRecipeEditor = lazy(() =>
 type EditorTab = 'listen' | 'edit' | 'notes' | 'metadata' | 'map' | 'files' | 'rights' | 'history'
 
 interface ItemEditorProps {
+  archiveItems?: Item[]
+  dependentScores?: string[]
+  referencedAssets?: Set<StableId>
   item: Item
   projects: Project[]
   activities: Activity[]
@@ -138,6 +143,9 @@ interface ItemEditorProps {
 
 export function ItemEditor({
   item,
+  archiveItems,
+  dependentScores = [],
+  referencedAssets,
   projects,
   activities,
   users,
@@ -216,7 +224,10 @@ export function ItemEditor({
   const [customFields, setCustomFields] = useState<Record<string, unknown>>(() =>
     structuredClone(item.customFields),
   )
-  const captureEvent = item.captureEvents[0]
+  const [captureId, setCaptureId] = useState(item.captureEvents[0]?.id)
+  const captureEvent = item.captureEvents.find((c) => c.id === captureId) ?? item.captureEvents[0]
+  const [recipeDirty, setRecipeDirty] = useState(false)
+  const [originalPicker, setOriginalPicker] = useState('')
   const [captureLocal, setCaptureLocal] = useState(situatedLocalInputValue(captureEvent?.startedAt))
   const [recordistId, setRecordistId] = useState(
     captureEvent?.recordistIdentityIds[0] ?? currentUser.actorId,
@@ -244,7 +255,10 @@ export function ItemEditor({
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean)
+  const captureDraft = { captureLocal, recordistId, recorder, microphones, fieldContext }
+  const captureDirty = captureHasChanges(captureEvent, currentUser.actorId, captureDraft)
   const metadataDirty =
+    !!tagDraft.trim() ||
     title !== item.title ||
     summary !== item.summary ||
     projectId !== item.projectId ||
@@ -266,27 +280,44 @@ export function ItemEditor({
     machineProcessingAllowed !== item.rights.machineProcessingAllowed ||
     rightsNotes.trim() !== (item.rights.notes ?? '') ||
     JSON.stringify(customFields) !== JSON.stringify(item.customFields) ||
-    captureLocal !== situatedLocalInputValue(captureEvent?.startedAt) ||
-    recordistId !== (captureEvent?.recordistIdentityIds[0] ?? currentUser.actorId) ||
-    recorder !== stringField(captureEvent?.equipment, 'recorder') ||
-    microphones !== stringField(captureEvent?.equipment, 'microphones') ||
-    fieldContext !== (captureEvent?.fieldContext ?? '')
-
-  useEffect(() => onDirtyChange?.(metadataDirty), [metadataDirty, onDirtyChange])
+    captureDirty
+  const locationDirty = !!locationDraft && JSON.stringify(locationDraft) !== originalPicker
+  const dirty = editorDirty(metadataDirty, recipeDirty, locationDirty)
+  useDraftGuard(false, undefined, saving || submitting || savingLocation)
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
+  function canDiscard(changed: boolean) {
+    return !changed || window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))
+  }
+  function changeTab(next: EditorTab) {
+    if (tab === 'edit' && next !== tab) {
+      if (!canDiscard(recipeDirty)) return
+      setRecipeDirty(false)
+    }
+    setTab(next)
+  }
+  function selectCapture(id: StableId) {
+    const target = item.captureEvents.find((c) => c.id === id)
+    if (!target || !canDiscard(captureDirty)) return
+    setCaptureId(id)
+    setCaptureLocal(situatedLocalInputValue(target.startedAt))
+    setRecordistId(target.recordistIdentityIds[0] ?? currentUser.actorId)
+    setRecorder(stringField(target.equipment, 'recorder'))
+    setMicrophones(stringField(target.equipment, 'microphones'))
+    setFieldContext(target.fieldContext ?? '')
+  }
 
   useEffect(() => {
-    if (!metadataDirty) return
+    if (!dirty) return
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', warnBeforeUnload)
     return () => window.removeEventListener('beforeunload', warnBeforeUnload)
-  }, [metadataDirty])
+  }, [dirty])
 
   function leaveEditor() {
-    if (metadataDirty && !window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem')))
-      return
+    if (saving || submitting || savingLocation || !canDiscard(dirty)) return
     onDirtyChange?.(false)
     onBack()
   }
@@ -314,6 +345,7 @@ export function ItemEditor({
     setMachineProcessingAllowed(item.rights.machineProcessingAllowed)
     setRightsNotes(item.rights.notes ?? '')
     setCustomFields(structuredClone(item.customFields))
+    setCaptureId(item.captureEvents[0]?.id)
     setCaptureLocal(situatedLocalInputValue(item.captureEvents[0]?.startedAt))
     setRecordistId(item.captureEvents[0]?.recordistIdentityIds[0] ?? currentUser.actorId)
     setRecorder(stringField(item.captureEvents[0]?.equipment, 'recorder'))
@@ -367,81 +399,59 @@ export function ItemEditor({
   function buildMetadataItem(): Item {
     const cleanLicense =
       normalizeLicense(license) || normalizeLicense(item.rights.license) || DEFAULT_LICENSE
-    let next = updateItem(
-      item,
-      {
-        title: title.trim(),
-        summary,
-        projectId,
-        ...(activityId
-          ? { activityId: activityId as Item['activityId'] }
-          : { activityId: undefined }),
-        ownerUserId,
-        visibility,
-        tags,
-        recordingCategory: recordingCategory || undefined,
-        acousticEnvironment: acousticEnvironment || undefined,
-        participants: normalizedParticipants.length > 0 ? normalizedParticipants : undefined,
-        institutionalCode: institutionalCode.trim() || undefined,
-        customFields,
-        rights: {
-          ...item.rights,
-          rightsHolder: rightsHolder.trim() || undefined,
-          license: cleanLicense,
-          consentStatus,
-          sensitivity,
-          publicLocationPolicy,
-          downloadPolicy: downloadPolicy || undefined,
-          publicationAllowed,
-          machineProcessingAllowed,
-          notes: rightsNotes.trim() || undefined,
-        },
-      },
-      item.revision,
-      new Date(),
-      currentUser.actorId,
-    )
-    if (captureEvent) {
-      const originalLocal = situatedLocalInputValue(captureEvent.startedAt)
-      // Only rewrite startedAt when the field actually changed; replacing an
-      // ingested timestamp on every save would destroy its known UTC and
-      // timezone even when the user only fixed a typo elsewhere.
-      const captureChanged = captureLocal !== originalLocal
-      // The edited wall-clock time stays in the zone the capture was recorded in, not the zone of
-      // the computer doing the editing.
-      const editedCapture = captureLocal
-        ? situatedFromLocal(captureLocal, captureEvent.startedAt?.timeZone)
-        : undefined
-      next = updateCaptureEvent(
-        next,
-        captureEvent.id,
-        {
-          ...(captureChanged && editedCapture
-            ? {
-                startedAt: {
-                  ...editedCapture,
-                  ...(captureEvent.startedAt?.raw ? { raw: captureEvent.startedAt.raw } : {}),
-                },
-              }
-            : {}),
-          recordistIdentityIds: [recordistId],
-          equipment: {
-            ...captureEvent.equipment,
-            recorder: recorder.trim(),
-            microphones: microphones.trim(),
-          },
-          fieldContext,
-        },
-        next.revision,
-        currentUser.actorId,
-      )
+    const changes: Parameters<typeof updateItem>[1] = {}
+    if (title !== item.title) changes.title = title.trim()
+    if (summary !== item.summary) changes.summary = summary
+    if (projectId !== item.projectId) changes.projectId = projectId
+    if (activityId !== (item.activityId ?? ''))
+      changes.activityId = (activityId || undefined) as Item['activityId']
+    if (ownerUserId !== item.ownerUserId) changes.ownerUserId = ownerUserId
+    if (visibility !== item.visibility) changes.visibility = visibility
+    if (tagDraft.trim() || JSON.stringify(tags) !== JSON.stringify(item.tags))
+      changes.tags = [...tags, ...tagDraft.split(',')]
+    if (recordingCategory !== (item.recordingCategory ?? ''))
+      changes.recordingCategory = recordingCategory || undefined
+    if (acousticEnvironment !== (item.acousticEnvironment ?? ''))
+      changes.acousticEnvironment = acousticEnvironment || undefined
+    if (participantsText !== (item.participants ?? []).join(', '))
+      changes.participants = normalizedParticipants.length ? normalizedParticipants : undefined
+    if (institutionalCode !== (item.institutionalCode ?? ''))
+      changes.institutionalCode = institutionalCode.trim() || undefined
+    if (JSON.stringify(customFields) !== JSON.stringify(item.customFields))
+      changes.customFields = customFields
+    const rights = {
+      ...item.rights,
+      consentStatus,
+      sensitivity,
+      publicLocationPolicy,
+      publicationAllowed,
+      machineProcessingAllowed,
+    }
+    if (rightsHolder !== (item.rights.rightsHolder ?? ''))
+      rights.rightsHolder = rightsHolder.trim() || undefined
+    if (normalizeLicense(license) !== normalizeLicense(item.rights.license))
+      rights.license = cleanLicense
+    if (downloadPolicy !== (item.rights.downloadPolicy ?? ''))
+      rights.downloadPolicy = downloadPolicy || undefined
+    if (rightsNotes !== (item.rights.notes ?? '')) rights.notes = rightsNotes.trim() || undefined
+    if (JSON.stringify(rights) !== JSON.stringify(item.rights)) changes.rights = rights
+    let next = Object.keys(changes).length
+      ? updateItem(item, changes, item.revision, new Date(), currentUser.actorId)
+      : item
+    if (captureEvent && captureDirty) {
+      const patch = capturePatch(captureEvent, currentUser.actorId, captureDraft, locale)
+      next = updateCaptureEvent(next, captureEvent.id, patch, next.revision, currentUser.actorId)
     }
     return next
   }
 
   async function saveMetadata() {
     try {
-      await saveAggregate(buildMetadataItem(), item.revision, translate(locale, 'savedLocally'))
+      const next = buildMetadataItem()
+      if (next === item) return
+      await saveAggregate(next, item.revision, translate(locale, 'savedLocally'))
+      setTags(next.tags)
+      setTagDraft('')
     } catch (caught) {
       setError(editorErrorMessage(caught, locale, 'unableToSaveItem'))
     }
@@ -641,23 +651,32 @@ export function ItemEditor({
 
   function startAddLocation() {
     setLocationNotice('')
+    if (!canDiscard(locationDirty)) return
     setEditingLocationId('new')
-    setLocationDraft({
+    const initial: MapPickerValue = {
       label: '',
       privacy: item.rights.publicLocationPolicy,
       role: item.audioAssets.length > 0 ? 'capture' : 'listening',
       source: 'manual',
-    })
+    }
+    setOriginalPicker(JSON.stringify(initial))
+    setLocationDraft(initial)
   }
 
   function startEditLocation(location: Location) {
     setLocationNotice('')
+    if (!canDiscard(locationDirty)) return
+    setOriginalPicker(JSON.stringify(pickerValueFromLocation(location)))
     setEditingLocationId(location.id)
     setLocationDraft(pickerValueFromLocation(location))
   }
 
   async function saveLocationDraft() {
     if (!locationDraft || !editingLocationId) return
+    if (incompletePicker(locationDraft)) {
+      setError(translate(locale, 'invalidMapDraft'))
+      return
+    }
     setSavingLocation(true)
     setError('')
     try {
@@ -704,7 +723,13 @@ export function ItemEditor({
   }
 
   async function analyzeWithBirdnet() {
-    if (!original || !mediaSources?.audioUrl) return
+    if (
+      !original ||
+      !mediaSources?.audioUrl ||
+      !item.rights.machineProcessingAllowed ||
+      !birdnetAnalysisAvailable()
+    )
+      return
     setRunningBirdnet(true)
     setError('')
     try {
@@ -713,6 +738,7 @@ export function ItemEditor({
       const capturePoint =
         capture?.geometry?.type === 'Point' ? capture.geometry.coordinates : undefined
       const analysis = await runBirdnetAnalysis({
+        machineProcessingAllowed: item.rights.machineProcessingAllowed,
         pcmSamples: decoded.samples,
         sampleRate: decoded.sampleRate,
         channels: decoded.channels,
@@ -808,64 +834,83 @@ export function ItemEditor({
               aria-label={translate(locale, 'title')}
             />
             <StatusLabel status={item.status} locale={locale} />
-            {original && onPlayInMiniPlayer && (
-              <button
-                className="button button--quiet"
-                type="button"
-                onClick={() => onPlayInMiniPlayer(item)}
-              >
-                <Play aria-hidden="true" /> {translate(locale, 'queueAndPlay')}
-              </button>
-            )}
-            {birdnetAnalysisAvailable() &&
-              original &&
-              mediaSources?.audioUrl &&
-              item.rights.machineProcessingAllowed && (
+            <div className="item-tools">
+              {original && onPlayInMiniPlayer && (
                 <button
                   className="button button--quiet"
                   type="button"
-                  disabled={runningBirdnet}
-                  onClick={() => void analyzeWithBirdnet()}
+                  onClick={() => onPlayInMiniPlayer(item)}
                 >
-                  <Bird aria-hidden="true" />
-                  {runningBirdnet ? translate(locale, 'analyzing') : 'BirdNET 2.4'}
+                  <Play aria-hidden="true" /> {translate(locale, 'queueAndPlay')}
                 </button>
               )}
-            <button
-              className="button button--quiet"
-              type="button"
-              onClick={() => void copyCredit()}
-            >
-              <Copy aria-hidden="true" /> {translate(locale, 'copyCredit')}
-            </button>
-            <button className="button button--quiet" type="button" onClick={() => onExport(item)}>
-              {translate(locale, 'export')}
-            </button>
-            {onArchive && (
-              <ConfirmDeleteButton
-                className="icon-button danger-button"
-                locale={locale}
-                // The desktop Library keeps an archived Item (soft delete); the browser profile
-                // deletes it and its stored files.
-                label={`${translate(locale, nativeStorage ? 'archiveItemAction' : 'deleteItemAction')} ${item.title}`}
-                onConfirm={() => void onArchive(item.id)}
-              >
-                <Trash2 aria-hidden="true" />
-              </ConfirmDeleteButton>
-            )}
-            {item.status === 'draft' && (
+              {birdnetAnalysisAvailable() &&
+                original &&
+                mediaSources?.audioUrl &&
+                item.rights.machineProcessingAllowed && (
+                  <button
+                    className="button button--quiet"
+                    type="button"
+                    disabled={runningBirdnet}
+                    onClick={() => void analyzeWithBirdnet()}
+                  >
+                    <Bird aria-hidden="true" />
+                    {runningBirdnet ? translate(locale, 'analyzing') : 'BirdNET 2.4'}
+                  </button>
+                )}
               <button
                 className="button button--quiet"
                 type="button"
-                onClick={submitForReview}
-                disabled={submitting}
+                onClick={() => void copyCredit()}
               >
-                <ClipboardCheck aria-hidden="true" />
-                {submitting ? translate(locale, 'saving') : translate(locale, 'submitted')}
+                <Copy aria-hidden="true" /> {translate(locale, 'copyCredit')}
               </button>
-            )}
+              <button
+                className="button button--quiet"
+                type="button"
+                title={translate(locale, 'localPrivateCopy')}
+                onClick={() => onExport(item)}
+              >
+                {translate(locale, 'export')} · {translate(locale, 'private')}
+              </button>
+              {onArchive && dependentScores.length > 0 && (
+                <details>
+                  <summary>
+                    {translate(locale, 'composer')} · {dependentScores.length}
+                  </summary>
+                  <small>
+                    {translate(locale, 'scoreDetachItem')} {dependentScores.join(' · ')}
+                  </small>
+                </details>
+              )}
+              {onArchive && dependentScores.length === 0 && (
+                <ConfirmDeleteButton
+                  className="icon-button danger-button"
+                  locale={locale}
+                  // The desktop Library keeps an archived Item (soft delete); the browser profile
+                  // deletes it and its stored files.
+                  label={`${translate(locale, nativeStorage ? 'archiveItemAction' : 'deleteItemAction')} ${item.title}`}
+                  onConfirm={() => {
+                    if (canDiscard(dirty)) void onArchive(item.id)
+                  }}
+                >
+                  <Trash2 aria-hidden="true" />
+                </ConfirmDeleteButton>
+              )}
+              {item.status === 'draft' && (
+                <button
+                  className="button button--quiet"
+                  type="button"
+                  onClick={submitForReview}
+                  disabled={submitting}
+                >
+                  <ClipboardCheck aria-hidden="true" />
+                  {submitting ? translate(locale, 'saving') : translate(locale, 'submitted')}
+                </button>
+              )}
+            </div>
             <button
-              className="button button--primary"
+              className="button button--primary item-save"
               type="button"
               onClick={saveMetadata}
               disabled={saving || remoteRevision || title.trim().length === 0}
@@ -896,7 +941,7 @@ export function ItemEditor({
                 role="tab"
                 data-selected={tab === value}
                 aria-selected={tab === value}
-                onClick={() => setTab(value)}
+                onClick={() => changeTab(value)}
               >
                 {value === 'edit' ? translate(locale, 'edit') : translate(locale, value)}
               </button>
@@ -907,7 +952,13 @@ export function ItemEditor({
         {remoteRevision && (
           <div className="editor-revision-conflict" role="alert">
             <p>{translate(locale, 'itemChangedElsewhere')}</p>
-            <button className="button button--quiet" type="button" onClick={reloadEditorFields}>
+            <button
+              className="button button--quiet"
+              type="button"
+              onClick={() => {
+                if (canDiscard(metadataDirty)) reloadEditorFields()
+              }}
+            >
               {translate(locale, 'loadSavedVersion')}
             </button>
           </div>
@@ -991,6 +1042,7 @@ export function ItemEditor({
               }
             >
               <AudioRecipeEditor
+                onDirtyChange={setRecipeDirty}
                 item={item}
                 original={original}
                 userId={currentUser.id}
@@ -1357,11 +1409,37 @@ export function ItemEditor({
                       <p>{translate(locale, 'captureContextNote')}</p>
                     </div>
                   </header>
+                  {captureEvent.recordistIdentityIds.length > 1 && (
+                    <p>
+                      {translate(locale, 'primaryRecordistHint')}{' '}
+                      {captureEvent.recordistIdentityIds
+                        .slice(1)
+                        .map((id) => userName(users, id))
+                        .join(', ')}
+                    </p>
+                  )}
                   {captureEvent.startedAt && !captureEvent.startedAt.confirmed && (
                     <div className="metadata-caution">
                       <AlertTriangle aria-hidden="true" />
                       {translate(locale, 'unconfirmedTimezoneNote')}
                     </div>
+                  )}
+                  {item.captureEvents.length > 1 && (
+                    <label className="field">
+                      {translate(locale, 'selectCapture')}
+                      <select
+                        value={captureEvent.id}
+                        onChange={(e) => selectCapture(e.target.value as StableId)}
+                      >
+                        {item.captureEvents.map((c, i) => (
+                          <option key={c.id} value={c.id}>
+                            {i + 1} ·{' '}
+                            {item.audioAssets.find((a) => a.id === c.assetId)?.originalFilename ??
+                              c.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                   <div className="capture-form-grid">
                     <label className="field">
@@ -1384,6 +1462,9 @@ export function ItemEditor({
                           setRecordistId(event.target.value as typeof recordistId)
                         }
                       >
+                        {!users.some((user) => user.actorId === recordistId) && (
+                          <option value={recordistId}>{userName(users, recordistId)}</option>
+                        )}
                         {users.map((user) => (
                           <option key={user.id} value={user.actorId}>
                             {user.displayName}
@@ -1439,7 +1520,7 @@ export function ItemEditor({
                     key={editingLocationId}
                     value={locationDraft}
                     locale={locale}
-                    archiveItems={[item]}
+                    archiveItems={archiveItems ?? [item]}
                     publicOnly={item.locations.some(
                       (location) =>
                         location.id === editingLocationId &&
@@ -1453,6 +1534,7 @@ export function ItemEditor({
                       className="button button--quiet"
                       type="button"
                       onClick={() => {
+                        if (!canDiscard(locationDirty)) return
                         setEditingLocationId(null)
                         setLocationDraft(null)
                       }}
@@ -1581,14 +1663,27 @@ export function ItemEditor({
                       </p>
                       <code>{asset.sha256}</code>
                     </div>
-                    <ConfirmDeleteButton
-                      className="icon-button danger-button"
-                      locale={locale}
-                      label={`${translate(locale, 'remove')} ${asset.originalFilename}`}
-                      onConfirm={() => void removeAsset(asset.id)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </ConfirmDeleteButton>
+                    {asset.role === 'original' ? (
+                      <small>{translate(locale, 'preservedOriginal')}</small>
+                    ) : referencedAssets?.has(asset.id) ||
+                      item.listeningRecords.some(
+                        (r) =>
+                          r.target.assetId === asset.id ||
+                          r.annotations.some((a) => a.targetAssetId === asset.id),
+                      ) ||
+                      item.editRecipes?.some((recipe) => recipe.sourceAssetId === asset.id) ||
+                      item.audioAssets.some((a) => a.sourceAssetId === asset.id) ? (
+                      <small>{translate(locale, 'linkedAudio')}</small>
+                    ) : (
+                      <ConfirmDeleteButton
+                        className="icon-button danger-button"
+                        locale={locale}
+                        label={`${translate(locale, 'remove')} ${asset.originalFilename}`}
+                        onConfirm={() => void removeAsset(asset.id)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </ConfirmDeleteButton>
+                    )}
                   </article>
                 ))}
               </div>
@@ -1978,11 +2073,6 @@ function RawReport({ name, value, locale }: { name: string; value: unknown; loca
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function stringField(value: Record<string, unknown> | undefined, key: string): string {
-  const candidate = value?.[key]
-  return typeof candidate === 'string' ? candidate : ''
 }
 
 function recordActorId(record: ListeningRecord, currentUser: UserProfile): StableId {

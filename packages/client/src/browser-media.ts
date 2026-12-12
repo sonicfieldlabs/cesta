@@ -35,7 +35,8 @@ export function isBrowserMediaUri(storageUri: string | undefined, id: string): b
   )
 }
 
-interface StoredMediaBlob {
+export interface StoredMediaBlob {
+  operationId?: string
   assetId: string
   itemId: string
   blob: Blob
@@ -45,6 +46,7 @@ interface StoredMediaBlob {
 }
 
 interface RegistryEntry {
+  operationId?: string
   itemId: string
   /** Created on demand from the stored blob; absent until something asks for it. */
   url?: string
@@ -54,6 +56,8 @@ interface RegistryEntry {
 const registry = new Map<string, RegistryEntry>()
 const listeners = new Set<() => void>()
 let registryDatabaseName = DEFAULT_MEDIA_DB
+let generation = 0
+let hydration: Promise<number> | undefined
 
 function notifyListeners(): void {
   for (const listener of listeners) listener()
@@ -105,6 +109,7 @@ export async function persistBrowserAudio(
   assetId: string,
   file: Blob,
   databaseName = DEFAULT_MEDIA_DB,
+  operationId: string = createStableId(),
 ): Promise<void> {
   void requestPersistentStorage()
   let database: IDBDatabase | null
@@ -121,13 +126,18 @@ export async function persistBrowserAudio(
     const completed = transactionDone(transaction)
     const record: StoredMediaBlob = {
       assetId,
+      operationId,
       itemId,
       blob: file,
       mimeType: file.type || 'application/octet-stream',
       name: 'name' in file && typeof file.name === 'string' ? file.name : '',
       savedAt: new Date().toISOString(),
     }
-    transaction.objectStore(BLOB_STORE).put(record)
+    const store = transaction.objectStore(BLOB_STORE)
+    // A single writer transaction arbitrates between tabs. Existing bytes are immutable.
+    const previous = await requestValue<StoredMediaBlob | undefined>(store.get(assetId))
+    if (previous) throw new Error('Media already stored: ' + assetId)
+    store.put(record)
     await completed
   } catch (caught) {
     throw describeStorageFailure(caught)
@@ -140,10 +150,20 @@ export async function persistBrowserAudio(
  * Learns which assets this profile holds, without reading their bytes. Object
  * URLs are created later, on demand, when a view asks for a specific asset.
  */
-export async function hydrateBrowserAudioRegistry(
-  databaseName = DEFAULT_MEDIA_DB,
-): Promise<number> {
-  registryDatabaseName = databaseName
+export function hydrateBrowserAudioRegistry(databaseName = DEFAULT_MEDIA_DB): Promise<number> {
+  if (registryDatabaseName !== databaseName) {
+    registryDatabaseName = databaseName
+    clearBrowserAudioRegistry()
+  }
+  if (hydration) return hydration
+  const epoch = generation
+  const pending = hydrate(databaseName, epoch).finally(() => {
+    if (hydration === pending) hydration = undefined
+  })
+  hydration = pending
+  return pending
+}
+async function hydrate(databaseName: string, epoch: number) {
   const database = await openMediaDatabase(databaseName).catch(() => null)
   if (!database) return 0
   let hydrated = 0
@@ -156,7 +176,7 @@ export async function hydrateBrowserAudioRegistry(
       cursor.onerror = () => reject(cursor.error)
       cursor.onsuccess = () => {
         const current = cursor.result
-        if (!current) {
+        if (!current || epoch !== generation) {
           resolve()
           return
         }
@@ -173,6 +193,7 @@ export async function hydrateBrowserAudioRegistry(
   } finally {
     database.close()
   }
+  if (epoch !== generation) return 0
   if (hydrated > 0) notifyListeners()
   return hydrated
 }
@@ -205,7 +226,7 @@ function ensureObjectUrl(assetId: string): void {
     .catch((caught: unknown) => reportBrowserStorageError(caught))
     .finally(() => {
       const live = registry.get(assetId)
-      if (live) live.loading = undefined
+      if (live === entry) live.loading = undefined
     })
 }
 
@@ -214,15 +235,31 @@ function ensureObjectUrl(assetId: string): void {
  * settles when the bytes are in IndexedDB; a rejection means they are not, and
  * the caller should release the registration or warn the user.
  */
-export function registerBrowserAudio(itemId: string, assetId: string, file: Blob): Promise<void> {
+export function registerBrowserAudio(
+  itemId: string,
+  assetId: string,
+  file: Blob,
+  operationId: string = createStableId(),
+): Promise<void> {
   const previous = registry.get(assetId)
-  revoke(previous?.url)
+  if (previous) return Promise.reject(new Error('Media already registered: ' + assetId))
   registry.set(assetId, {
     itemId,
+    operationId,
     ...(canCreateObjectUrl() ? { url: URL.createObjectURL(file) } : {}),
   })
   notifyListeners()
-  return persistBrowserAudio(itemId, assetId, file, registryDatabaseName)
+  const pending = registry.get(assetId)
+  return persistBrowserAudio(itemId, assetId, file, registryDatabaseName, operationId).catch(
+    (error) => {
+      if (registry.get(assetId) === pending) {
+        revoke(pending?.url)
+        registry.delete(assetId)
+        notifyListeners()
+      }
+      throw error
+    },
+  )
 }
 
 export function resolveBrowserMediaSources(item: Item, asset: AudioAsset): MediaSources {
@@ -234,16 +271,29 @@ export function resolveBrowserMediaSources(item: Item, asset: AudioAsset): Media
   return {}
 }
 
-async function deleteStoredBlobs(keys: IDBValidKey[], databaseName: string): Promise<void> {
-  if (keys.length === 0) return
+async function deleteStoredBlobs(
+  keys: IDBValidKey[],
+  databaseName: string,
+  itemId: string,
+  operationId?: string,
+): Promise<boolean> {
+  if (keys.length === 0) return false
   const database = await openMediaDatabase(databaseName)
-  if (!database) return
+  if (!database) throw new Error('Media storage unavailable.')
+  let removed = false
   try {
     const transaction = database.transaction(BLOB_STORE, 'readwrite')
     const completed = transactionDone(transaction)
     const store = transaction.objectStore(BLOB_STORE)
-    for (const key of keys) store.delete(key)
+    for (const key of keys) {
+      const existing = await requestValue<StoredMediaBlob | undefined>(store.get(key))
+      if (existing?.itemId === itemId && (!operationId || existing.operationId === operationId)) {
+        store.delete(key)
+        removed = true
+      }
+    }
     await completed
+    return removed
   } finally {
     database.close()
   }
@@ -260,7 +310,7 @@ export function releaseBrowserAudio(
     registry.delete(assetId)
     notifyListeners()
   }
-  void deleteStoredBlobs([assetId], databaseName).catch((caught: unknown) =>
+  void deleteStoredBlobs([assetId], databaseName, itemId).catch((caught: unknown) =>
     reportBrowserStorageError(caught),
   )
 }
@@ -289,12 +339,15 @@ export function releaseItemBrowserAudio(itemId: string, databaseName = registryD
       } finally {
         database.close()
       }
-      await deleteStoredBlobs(keys, databaseName)
+      await deleteStoredBlobs(keys, databaseName, itemId)
     })
     .catch((caught: unknown) => reportBrowserStorageError(caught))
 }
 
 export function clearBrowserAudioRegistry(): void {
+  generation++
+  hydration = undefined
+  if (!registry.size) return
   for (const { url } of registry.values()) revoke(url)
   registry.clear()
   notifyListeners()
@@ -424,15 +477,86 @@ export async function createBrowserMediaAttachment(
 export async function clearPersistedBrowserAudio(
   databaseName = registryDatabaseName,
 ): Promise<void> {
-  clearBrowserAudioRegistry()
-  const database = await openMediaDatabase(databaseName).catch(() => null)
-  if (!database) return
+  const database = await openMediaDatabase(databaseName)
+  if (!database) throw new Error('Media storage unavailable.')
   try {
     const transaction = database.transaction(BLOB_STORE, 'readwrite')
     const completed = transactionDone(transaction)
     transaction.objectStore(BLOB_STORE).clear()
     await completed
+    clearBrowserAudioRegistry()
   } finally {
     database.close()
   }
+}
+
+/** Read-only inventory. Blob handles do not materialize file contents. */
+export async function browserMediaInventory(
+  databaseName = registryDatabaseName,
+): Promise<StoredMediaBlob[]> {
+  const db = await openMediaDatabase(databaseName)
+  if (!db) throw new Error('Media storage unavailable.')
+  try {
+    const tx = db.transaction(BLOB_STORE, 'readonly')
+    const [rows] = await Promise.all([
+      requestValue<StoredMediaBlob[]>(tx.objectStore(BLOB_STORE).getAll()),
+      transactionDone(tx),
+    ])
+    return rows
+  } finally {
+    db.close()
+  }
+}
+
+/** A matching import may outlive the writer that staged these bytes. Claim the
+ * exact row we verified in one transaction before letting the second import use it. */
+export async function retainStoredMedia(row: StoredMediaBlob, databaseName = registryDatabaseName) {
+  const db = await openMediaDatabase(databaseName)
+  if (!db) throw new Error('Media storage unavailable.')
+  try {
+    const tx = db.transaction(BLOB_STORE, 'readwrite')
+    const completed = transactionDone(tx)
+    const store = tx.objectStore(BLOB_STORE)
+    const existing = await requestValue<StoredMediaBlob | undefined>(store.get(row.assetId))
+    if (
+      !existing ||
+      existing.itemId !== row.itemId ||
+      existing.savedAt !== row.savedAt ||
+      existing.operationId !== row.operationId
+    ) {
+      await completed
+      throw new Error('Media changed during import: ' + row.assetId)
+    }
+    if (existing.operationId) {
+      delete existing.operationId
+      store.put(existing)
+    }
+    await completed
+    const cached = registry.get(row.assetId)
+    if (cached?.itemId === row.itemId) delete cached.operationId
+  } finally {
+    db.close()
+  }
+}
+
+export async function removeOwnedMedia(
+  itemId: string,
+  id: string,
+  operationId?: string,
+  databaseName = registryDatabaseName,
+) {
+  if (!(await deleteStoredBlobs([id], databaseName, itemId, operationId))) return
+  const current = registry.get(id)
+  if (current?.itemId === itemId && (!operationId || current.operationId === operationId)) {
+    revoke(current.url)
+    registry.delete(id)
+    notifyListeners()
+  }
+}
+
+/** Serialize bulk writes to the profile. IndexedDB still guards individual writes without Web Locks. */
+export async function withArchiveLock<T>(scope: string, work: () => Promise<T>): Promise<T> {
+  return typeof globalThis.navigator?.locks?.request === 'function'
+    ? navigator.locks.request('cesta.archive.' + scope, work)
+    : work()
 }

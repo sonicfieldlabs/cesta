@@ -1,8 +1,11 @@
 import { CalendarDays, LocateFixed, LockKeyhole, MapPin, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Activity, Locale, Project, StableId } from '@cesta/domain'
+import { captureDefaults } from '@cesta/domain'
+import type { Activity, Item, Locale, Project, ProjectTemplate, StableId } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { localeTag, toLocalDateTimeValue } from '../../utils.js'
+import { useDraftDialog } from '../../components/draftGuard.js'
+import { type MapPickerValue, incompletePicker } from '../map/mapPickerUtils.js'
 import { MapPicker } from '../map/MapPicker.js'
 import { RecorderField, type RecordedTake } from './RecorderField.js'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
@@ -25,12 +28,16 @@ export interface NewItemFormValue {
   date: string
   place: string
   coordinates?: CapturedCoordinates
+  picker?: MapPickerValue
   visibility: 'private' | 'project'
+  visibilityChosen?: boolean
   rightsAcknowledged: boolean
   file?: File
 }
 
 interface CreateItemDialogProps {
+  archiveItems?: Item[]
+  templates?: ProjectTemplate[]
   projects: Project[]
   activities: Activity[]
   locale: Locale
@@ -41,6 +48,8 @@ interface CreateItemDialogProps {
 
 export function CreateItemDialog({
   projects,
+  archiveItems,
+  templates,
   activities,
   locale,
   onClose,
@@ -61,22 +70,54 @@ export function CreateItemDialog({
     () => activities.filter((activity) => activity.projectId === projectId),
     [activities, projectId],
   )
-  const [activityId, setActivityId] = useState<StableId | undefined>(matchingActivities[0]?.id)
+  const [activityId, setActivityId] = useState<StableId>()
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
   const [date, setDate] = useState(() => toLocalDateTimeValue(new Date()))
   const [place, setPlace] = useState('')
-  const [coordinates, setCoordinates] = useState<CapturedCoordinates>()
-  const [visibility, setVisibility] = useState<'private' | 'project'>('project')
+  const [picker, setPicker] = useState<MapPickerValue>()
+  const [explicitVisibility, setVisibility] = useState<'private' | 'project'>()
+  const selectedActivity = matchingActivities.find((entry) => entry.id === activityId)
+  const defaults = captureDefaults(
+    projects.find((p) => p.id === projectId),
+    selectedActivity,
+    templates?.find((template) => template.projectId === projectId),
+  )
+  const visibility =
+    selectedActivity?.defaultVisibility === 'private'
+      ? 'private'
+      : (explicitVisibility ?? defaults.visibility)
   const [rightsAcknowledged, setRightsAcknowledged] = useState(false)
   const [file, setFile] = useState<File>()
+  const [recording, setRecording] = useState(false)
   const [take, setTake] = useState<RecordedTake>()
   const [locating, setLocating] = useState(false)
   const [showMapPicker, setShowMapPicker] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const mounted = useRef(true)
-  const dialogRef = useModalFocusTrap<HTMLElement>(true, onClose)
+  const close = useDraftDialog(
+    locale,
+    [
+      mode,
+      projectId,
+      quickProjectTitle,
+      activityId,
+      title,
+      note,
+      date,
+      place,
+      picker,
+      explicitVisibility,
+      rightsAcknowledged,
+      file?.name,
+      take?.file.name,
+      recording,
+    ],
+    saving,
+    onClose,
+  )
+  const dialogRef = useModalFocusTrap<HTMLElement>(true, close)
 
   useEffect(() => {
     mounted.current = true
@@ -87,6 +128,15 @@ export function CreateItemDialog({
 
   const requiresNote = mode === 'listening' || mode === 'both'
   const requiresFile = mode === 'recording' || mode === 'both'
+  const privacyWarning =
+    visibility === 'private'
+      ? [
+          activityId && translate(locale, 'privateActivityWarning'),
+          requiresNote && translate(locale, 'privateSummaryWarning'),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : ''
   const valid =
     Boolean(projectId) &&
     title.trim().length > 0 &&
@@ -95,7 +145,11 @@ export function CreateItemDialog({
     rightsAcknowledged
 
   async function persist(intent: 'draft' | 'create') {
-    if (!projectId || (intent === 'create' && !valid)) return
+    if (picker && incompletePicker(picker)) {
+      setError(translate(locale, 'invalidMapDraft'))
+      return
+    }
+    if (recording || saving || !projectId || (intent === 'create' && !valid)) return
     setSaving(true)
     setError('')
     try {
@@ -113,8 +167,31 @@ export function CreateItemDialog({
           note: note.trim(),
           date,
           place: place.trim(),
-          ...(coordinates ? { coordinates } : {}),
+          ...(picker?.source === 'device' &&
+          picker.latitude !== undefined &&
+          picker.longitude !== undefined &&
+          picker.accuracyM !== undefined &&
+          picker.capturedAt
+            ? {
+                coordinates: {
+                  latitude: picker.latitude,
+                  longitude: picker.longitude,
+                  accuracyM: picker.accuracyM,
+                  capturedAt: picker.capturedAt,
+                },
+              }
+            : {}),
+          ...(picker
+            ? {
+                picker: {
+                  ...picker,
+                  label: place.trim(),
+                  privacy: visibility === 'private' ? 'hidden' : 'blurred',
+                },
+              }
+            : {}),
           visibility,
+          ...(explicitVisibility === visibility ? { visibilityChosen: true } : {}),
           rightsAcknowledged,
           ...(mode !== 'listening' && file ? { file } : {}),
         },
@@ -153,7 +230,12 @@ export function CreateItemDialog({
           setLocating(false)
           return
         }
-        setCoordinates({
+        setPicker({
+          label: place,
+          role: 'capture',
+          source: 'device',
+          privacy: 'hidden',
+          altitudeM: coords.altitude ?? undefined,
           latitude: coords.latitude,
           longitude: coords.longitude,
           accuracyM: coords.accuracy,
@@ -185,7 +267,13 @@ export function CreateItemDialog({
   }
 
   return (
-    <div className="dialog-backdrop capture-dialog-backdrop" role="presentation">
+    <div
+      className="dialog-backdrop capture-dialog-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close()
+      }}
+      role="presentation"
+    >
       <section
         ref={dialogRef}
         className="capture-dialog"
@@ -199,7 +287,7 @@ export function CreateItemDialog({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label={translate(locale, 'close')}
           >
             <X aria-hidden="true" />
@@ -227,8 +315,15 @@ export function CreateItemDialog({
                 <button
                   key={value}
                   type="button"
+                  disabled={recording || saving}
                   data-selected={mode === value}
                   onClick={() => {
+                    if (
+                      value === 'listening' &&
+                      file &&
+                      !window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))
+                    )
+                      return
                     setMode(value)
                     if (value === 'listening') {
                       // Audio captured before switching must not silently
@@ -281,9 +376,8 @@ export function CreateItemDialog({
                   onChange={(event) => {
                     const nextProject = event.target.value as StableId
                     setSelectedProjectId(nextProject)
-                    setActivityId(
-                      activities.find((activity) => activity.projectId === nextProject)?.id,
-                    )
+                    setActivityId(undefined)
+                    if (explicitVisibility !== 'private') setVisibility(undefined)
                   }}
                 >
                   {projects.map((project) => (
@@ -340,6 +434,7 @@ export function CreateItemDialog({
                 <RecorderField
                   locale={locale}
                   take={take}
+                  onBusyChange={setRecording}
                   onCapture={captureTake}
                   onDiscard={discardTake}
                 />
@@ -348,6 +443,7 @@ export function CreateItemDialog({
                     <span>{translate(locale, 'orAttachAudioFile')}</span>
                     <input
                       type="file"
+                      disabled={recording || saving}
                       accept="audio/*"
                       onChange={(event) => {
                         setTake(undefined)
@@ -383,10 +479,10 @@ export function CreateItemDialog({
                 <LocateFixed aria-hidden="true" />
               </div>
             </label>
-            {coordinates && (
+            {picker && (
               <p className="capture-location-status">
                 {translate(locale, 'locationCapturedPrivately')}
-                <button type="button" onClick={() => setCoordinates(undefined)}>
+                <button type="button" onClick={() => setPicker(undefined)}>
                   {translate(locale, 'remove')}
                 </button>
               </p>
@@ -418,31 +514,17 @@ export function CreateItemDialog({
                   locale={locale}
                   showRoleSelector={false}
                   showPrivacySelector={false}
+                  archiveItems={archiveItems}
                   value={{
+                    source: 'manual',
+                    ...picker,
                     label: place,
-                    ...(coordinates
-                      ? {
-                          latitude: coordinates.latitude,
-                          longitude: coordinates.longitude,
-                          accuracyM: coordinates.accuracyM,
-                        }
-                      : {}),
                     privacy: visibility === 'private' ? 'hidden' : 'blurred',
                     role: mode === 'recording' ? 'capture' : 'listening',
-                    source: coordinates ? 'device' : 'manual',
                   }}
                   onChange={(next) => {
                     setPlace(next.label)
-                    if (next.latitude !== undefined && next.longitude !== undefined) {
-                      setCoordinates({
-                        latitude: next.latitude,
-                        longitude: next.longitude,
-                        accuracyM: next.accuracyM ?? 25,
-                        capturedAt: new Date().toISOString(),
-                      })
-                    } else {
-                      setCoordinates(undefined)
-                    }
+                    setPicker(next)
                   }}
                 />
               </div>
@@ -452,12 +534,41 @@ export function CreateItemDialog({
               <span>{translate(locale, 'visibility')}</span>
               <select
                 value={visibility}
+                disabled={selectedActivity?.defaultVisibility === 'private'}
+                aria-describedby={privacyWarning ? 'private-item-warning' : undefined}
                 onChange={(event) => setVisibility(event.target.value as typeof visibility)}
               >
                 <option value="project">{translate(locale, 'project')}</option>
                 <option value="private">{translate(locale, 'private')}</option>
               </select>
             </label>
+
+            <small className="field field--wide">
+              {translate(locale, 'audienceSource', {
+                source: translate(
+                  locale,
+                  selectedActivity?.defaultVisibility === 'private'
+                    ? 'activity'
+                    : explicitVisibility
+                      ? 'chosenAudience'
+                      : 'project',
+                ),
+                audience: translate(locale, visibility),
+                policy: translate(
+                  locale,
+                  visibility === 'private'
+                    ? 'hidden'
+                    : defaults.publicLocationPolicy === 'area_only'
+                      ? 'areaOnly'
+                      : defaults.publicLocationPolicy,
+                ),
+              })}
+            </small>
+            {privacyWarning && (
+              <p className="archive-warning" role="status" id="private-item-warning">
+                {privacyWarning}
+              </p>
+            )}
 
             <label className="checkbox-field">
               <input
@@ -484,11 +595,15 @@ export function CreateItemDialog({
               className="button button--quiet"
               type="button"
               onClick={() => persist('draft')}
-              disabled={saving || !projectId}
+              disabled={saving || recording || !projectId}
             >
               {translate(locale, 'saveDraft')}
             </button>
-            <button className="button button--primary" type="submit" disabled={!valid || saving}>
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={!valid || recording || saving}
+            >
               {saving ? translate(locale, 'saving') : translate(locale, 'createItem')}
             </button>
           </footer>
