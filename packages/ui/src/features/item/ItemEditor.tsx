@@ -77,6 +77,7 @@ import { MediaSurface } from '../../components/MediaSurface.js'
 import { StatusLabel } from '../../components/StatusLabel.js'
 import {
   activityName,
+  currentListeningRecords,
   formatBytes,
   formatDate,
   primaryAudioAsset,
@@ -719,18 +720,23 @@ export function ItemEditor({
   }
 
   async function removeLocation(locationId: StableId) {
-    const nextLocations = item.locations.filter((loc) => loc.id !== locationId)
-    const updated = updateItem(
-      item,
-      { locations: nextLocations },
-      item.revision,
-      new Date(),
-      currentUser.actorId,
-    )
-    await saveAggregate(updated, item.revision, translate(locale, 'locationRemoved'))
-    if (editingLocationId === locationId) {
-      setEditingLocationId(null)
-      setLocationDraft(null)
+    setError('')
+    try {
+      const nextLocations = item.locations.filter((loc) => loc.id !== locationId)
+      const updated = updateItem(
+        item,
+        { locations: nextLocations },
+        item.revision,
+        new Date(),
+        currentUser.actorId,
+      )
+      await saveAggregate(updated, item.revision, translate(locale, 'locationRemoved'))
+      if (editingLocationId === locationId) {
+        setEditingLocationId(null)
+        setLocationDraft(null)
+      }
+    } catch (caught) {
+      setError(editorErrorMessage(caught, locale, 'unableToSaveItem'))
     }
   }
 
@@ -987,7 +993,7 @@ export function ItemEditor({
                   mediaBaseUrl={mediaBaseUrl}
                   sources={mediaSources}
                   seekRequest={seekRequest}
-                  annotations={item.listeningRecords.flatMap((record) =>
+                  annotations={currentListeningRecords(item).flatMap((record) =>
                     record.annotations.filter(
                       (annotation) => annotation.targetAssetId === original.id,
                     ),
@@ -1006,7 +1012,7 @@ export function ItemEditor({
                   <p>{translate(locale, 'listeningStandalone')}</p>
                 </div>
               )}
-              {(item.attachments?.length ?? 0) > 0 && (
+              {stripImages.length > 0 && (
                 <div className="attachment-strip" aria-label={translate(locale, 'attachments')}>
                   {stripImages.map(({ attachment, url }) => (
                     <button
@@ -1379,12 +1385,7 @@ export function ItemEditor({
                       </header>
                       <div className="checksum-state">
                         <CheckCircle2 aria-hidden="true" />
-                        <strong>
-                          {translate(
-                            locale,
-                            hasNativeArtifacts ? 'checksumMatch' : 'checksumRecorded',
-                          )}
-                        </strong>
+                        <strong>{translate(locale, 'checksumRecorded')}</strong>
                       </div>
                       <code className="checksum-value">{original.sha256}</code>
                       <small>{original.storageUri}</small>
@@ -1947,7 +1948,9 @@ export function ItemEditor({
         </ContextField>
         <ContextField
           label={translate(locale, 'captureDate')}
-          source={translate(locale, 'detected')}
+          source={
+            captureEvent?.startedAt ? translate(locale, 'entered') : translate(locale, 'detected')
+          }
         >
           <input readOnly value={recordedAt ? formatDate(recordedAt, locale) : '—'} />
         </ContextField>
@@ -1973,7 +1976,14 @@ export function ItemEditor({
         </ContextField>
         <ContextField
           label={translate(locale, 'visibility')}
-          source={translate(locale, 'inherited')}
+          source={translate(
+            locale,
+            item.provenance['/visibility']?.source === 'user'
+              ? 'entered'
+              : item.provenance['/visibility']?.source === 'detected'
+                ? 'detected'
+                : 'inherited',
+          )}
         >
           <select
             value={visibility}
@@ -1988,8 +1998,14 @@ export function ItemEditor({
         </ContextField>
         <ContextField
           label={translate(locale, 'rights')}
-          source={translate(locale, 'inherited')}
-          warning
+          source={translate(
+            locale,
+            (item.provenance['/rights/consentStatus'] ?? item.provenance['/rights'])?.source ===
+              'user'
+              ? 'entered'
+              : 'inherited',
+          )}
+          warning={consentStatus !== 'granted' && consentStatus !== 'not_required'}
         >
           <select
             value={consentStatus}

@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { resolveBrowserAttachmentUrl } from '@cesta/client'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 import type {
   Locale,
   MediaAttachment,
@@ -124,7 +125,35 @@ export function AttachmentsPanel({
     const [moved] = nextOrder.splice(index, 1)
     if (!moved) return
     nextOrder.splice(target, 0, moved)
-    await onReorder(nextOrder)
+    setError('')
+    try {
+      await onReorder(nextOrder)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : translate(locale, 'unexpectedError'))
+    }
+  }
+
+  async function safeUpdate(
+    attachmentId: StableId,
+    changes: Partial<
+      Pick<MediaAttachment, 'kind' | 'caption' | 'altText' | 'isCover' | 'visibility'>
+    >,
+  ) {
+    setError('')
+    try {
+      await onUpdate(attachmentId, changes)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : translate(locale, 'unexpectedError'))
+    }
+  }
+
+  async function safeRemove(attachmentId: StableId) {
+    setError('')
+    try {
+      await onRemove(attachmentId)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : translate(locale, 'unexpectedError'))
+    }
   }
 
   return (
@@ -231,8 +260,8 @@ export function AttachmentsPanel({
                 }
                 onMoveLeft={() => void moveAttachment(index, -1)}
                 onMoveRight={() => void moveAttachment(index, 1)}
-                onUpdate={(changes) => onUpdate(attachment.id, changes)}
-                onRemove={() => onRemove(attachment.id)}
+                onUpdate={(changes) => safeUpdate(attachment.id, changes)}
+                onRemove={() => safeRemove(attachment.id)}
               />
             )
           })}
@@ -278,7 +307,7 @@ export function AttachmentsPanel({
                 <button
                   type="button"
                   className="icon-button attachment-lightbox__nav"
-                  aria-label={translate(locale, 'moveLeft')}
+                  aria-label={translate(locale, 'previous')}
                   onClick={() =>
                     setLightboxIndex((current) =>
                       current === null
@@ -302,7 +331,7 @@ export function AttachmentsPanel({
                 <button
                   type="button"
                   className="icon-button attachment-lightbox__nav"
-                  aria-label={translate(locale, 'moveRight')}
+                  aria-label={translate(locale, 'next')}
                   onClick={() =>
                     setLightboxIndex((current) =>
                       current === null ? null : (current + 1) % imageItems.length,
@@ -364,6 +393,17 @@ function AttachmentCard({
     value: attachment.altText ?? '',
   })
 
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const videoFocusClaimRef = useRef<AudioFocusClaim | null>(null)
+
+  useEffect(
+    () => () => {
+      videoFocusClaimRef.current?.release()
+      videoFocusClaimRef.current = null
+    },
+    [],
+  )
+
   const captionValue =
     captionDraft.base === (attachment.caption ?? '')
       ? captionDraft.value
@@ -390,7 +430,27 @@ function AttachmentCard({
             </span>
           </button>
         ) : attachment.kind === 'video' && url ? (
-          <video src={url} controls preload="metadata" className="attachment-card__video" />
+          <video
+            ref={videoRef}
+            src={url}
+            controls
+            preload="metadata"
+            className="attachment-card__video"
+            onPlay={() => {
+              videoFocusClaimRef.current?.release()
+              videoFocusClaimRef.current = claimAudioFocus('media', () => {
+                videoRef.current?.pause()
+              })
+            }}
+            onPause={() => {
+              videoFocusClaimRef.current?.release()
+              videoFocusClaimRef.current = null
+            }}
+            onEnded={() => {
+              videoFocusClaimRef.current?.release()
+              videoFocusClaimRef.current = null
+            }}
+          />
         ) : (
           <div className="attachment-card__placeholder">
             {attachment.kind === 'document' ? (

@@ -17,6 +17,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { downloadBytes } from '../../cestaAppHelpers.js'
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { sourceReport } from './scoreReferences.js'
 import { isBrowserMediaUri, readBrowserMediaBlob } from '@cesta/client'
 import {
@@ -1288,7 +1289,10 @@ export function ComposerView({
   const filteredAudioEntries = useMemo(
     () =>
       audioEntries.filter(({ item, asset }) =>
-        matchesQuery([item.title, item.summary, asset.originalFilename, ...item.tags], normalizedQuery),
+        matchesQuery(
+          [item.title, item.summary, asset.originalFilename, ...item.tags],
+          normalizedQuery,
+        ),
       ),
     [audioEntries, normalizedQuery],
   )
@@ -1306,7 +1310,8 @@ export function ComposerView({
     [listeningEntries, listeningFilter, normalizedQuery],
   )
   const filteredNotes = useMemo(
-    () => notes.filter((note) => matchesQuery([note.title, note.body, ...note.tags], normalizedQuery)),
+    () =>
+      notes.filter((note) => matchesQuery([note.title, note.body, ...note.tags], normalizedQuery)),
     [notes, normalizedQuery],
   )
 
@@ -1422,14 +1427,14 @@ export function ComposerView({
                 {translate(locale, 'scorePortable')}
               </button>
             )}
-            <button
+            <ConfirmDeleteButton
               className="icon-button composer-delete"
-              type="button"
-              aria-label={translate(locale, 'deleteComposition')}
-              onClick={() => removeScore(active.id)}
+              locale={locale}
+              label={translate(locale, 'deleteComposition')}
+              onConfirm={() => removeScore(active.id)}
             >
               <Trash2 aria-hidden="true" />
-            </button>
+            </ConfirmDeleteButton>
           </div>
         </header>
 
@@ -1437,12 +1442,32 @@ export function ComposerView({
           <div role="alert">
             {translate(locale, 'scoreReviewReferences')}
             <ul>
-              {issues.map((issue) => (
-                <li key={issue.cue}>
-                  {translate(locale, issue.status === 'missing' ? 'scoreMissing' : 'scoreChanged')}{' '}
-                  · {issue.track} · {issue.cue} · {issue.source}
-                </li>
-              ))}
+              {issues.map((issue) => {
+                const trackName =
+                  active.tracks.find((candidate) => candidate.id === issue.track)?.name ??
+                  translate(locale, 'track')
+                const noteTitle = notes.find((candidate) => candidate.id === issue.source)?.title
+                const itemSource = items.find(
+                  (candidate) =>
+                    candidate.audioAssets.some((asset) => asset.id === issue.source) ||
+                    candidate.listeningRecords.some((record) => record.id === issue.source),
+                )
+                const sourceLabel =
+                  noteTitle ||
+                  itemSource?.audioAssets.find((asset) => asset.id === issue.source)
+                    ?.originalFilename ||
+                  itemSource?.title ||
+                  translate(locale, 'missingReference')
+                return (
+                  <li key={issue.cue}>
+                    {translate(
+                      locale,
+                      issue.status === 'missing' ? 'scoreMissing' : 'scoreChanged',
+                    )}{' '}
+                    · {trackName} · {sourceLabel}
+                  </li>
+                )
+              })}
             </ul>
             {issues.some((i) => i.status === 'changed') && (
               <button type="button" className="button button--quiet" onClick={refreshSources}>
@@ -3085,7 +3110,9 @@ function normalizeComposerTrack(
       ...lane,
       trackId: track.id,
       order,
-      points: sorted.map((point) => (point.laneId === lane.id ? point : { ...point, laneId: lane.id })),
+      points: sorted.map((point) =>
+        point.laneId === lane.id ? point : { ...point, laneId: lane.id },
+      ),
     }
   })
   if (!cuesChanged && !lanesChanged && track.scoreId === scoreId && track.name === name) {

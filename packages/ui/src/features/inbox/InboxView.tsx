@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react'
 import type { LocalProcessingJob } from '@cesta/client'
 import {
   collectItemReadinessIssues,
+  LICENSE_IDS,
+  licenseLabel,
   type Activity,
   type BulkMetadataChanges,
   type ConsentStatus,
@@ -46,15 +48,16 @@ export function InboxView({
   onRetryJob: (jobId: string) => Promise<void>
   onCreateActivity: (title: string, projectId: StableId) => void
 }) {
-  const copy = INBOX_COPY[locale]
   const [selected, setSelected] = useState<Set<StableId>>(() => new Set())
   const [activityId, setActivityId] = useState<StableId | ''>('')
   const [tags, setTags] = useState('')
   const [visibility, setVisibility] = useState<Visibility | ''>('')
   const [consentStatus, setConsentStatus] = useState<ConsentStatus | ''>('')
   const [license, setLicense] = useState('')
+  const [customLicenseOpen, setCustomLicenseOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [retryingJobId, setRetryingJobId] = useState('')
+  const [jobError, setJobError] = useState('')
 
   const templateByProject = useMemo(
     () => new Map(templates.map((template) => [template.projectId, template])),
@@ -73,9 +76,21 @@ export function InboxView({
   )
   const failedJobs = jobs.filter((job) => job.state === 'failed')
 
+  const pendingIds = useMemo(() => new Set(pending.map(({ item }) => item.id)), [pending])
+  const activeSelected = useMemo(() => {
+    const pruned = new Set<StableId>()
+    for (const id of selected) {
+      if (pendingIds.has(id)) pruned.add(id)
+    }
+    return pruned
+  }, [selected, pendingIds])
+
   function toggleItem(id: StableId) {
     setSelected((current) => {
-      const next = new Set(current)
+      const next = new Set<StableId>()
+      for (const existing of current) {
+        if (pendingIds.has(existing)) next.add(existing)
+      }
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
@@ -85,10 +100,10 @@ export function InboxView({
   const selectedProjectIds = useMemo(() => {
     const ids = new Set<StableId>()
     for (const { item } of pending) {
-      if (selected.has(item.id)) ids.add(item.projectId)
+      if (activeSelected.has(item.id)) ids.add(item.projectId)
     }
     return ids
-  }, [pending, selected])
+  }, [pending, activeSelected])
   const commonProjectId = selectedProjectIds.size === 1 ? [...selectedProjectIds][0] : undefined
   const multipleProjectsSelected = selectedProjectIds.size > 1
   const eligibleActivities = useMemo(
@@ -122,14 +137,14 @@ export function InboxView({
       ...(visibility ? { visibility } : {}),
       ...(Object.keys(rights).length ? { rights } : {}),
     }
-    if (!selected.size || !Object.keys(changes).length) return []
+    if (!activeSelected.size || !Object.keys(changes).length) return []
     return prepareBatch(
-      pending.map((row) => row.item).filter((item) => selected.has(item.id)),
+      pending.map((row) => row.item).filter((item) => activeSelected.has(item.id)),
       changes,
       actor,
     )
   }, [
-    selected,
+    activeSelected,
     actor,
     pending,
     eligibleActivities,
@@ -151,6 +166,7 @@ export function InboxView({
       setVisibility('')
       setConsentStatus('')
       setLicense('')
+      setCustomLicenseOpen(false)
     } finally {
       setBusy(false)
     }
@@ -192,7 +208,7 @@ export function InboxView({
       <header className="page-heading">
         <div>
           <h1>{translate(locale, 'inbox')}</h1>
-          <p>{copy.description}</p>
+          <p>{translate(locale, 'inboxDescription')}</p>
         </div>
       </header>
 
@@ -237,15 +253,15 @@ export function InboxView({
         </section>
       )}
       {pending.length > 0 && (
-        <section className="bulk-editor" aria-label={copy.bulkEditor}>
+        <section className="bulk-editor" aria-label={translate(locale, 'inboxBulkEditor')}>
           <header>
             <div>
               <SlidersHorizontal aria-hidden="true" />
               <div>
                 <strong>
-                  {selected.size} {copy.selected}
+                  {activeSelected.size} {translate(locale, 'inboxSelected')}
                 </strong>
-                <span>{copy.bulkDescription}</span>
+                <span>{translate(locale, 'inboxBulkDescription')}</span>
               </div>
             </div>
             <button
@@ -254,19 +270,21 @@ export function InboxView({
               type="button"
               onClick={() =>
                 setSelected(
-                  selected.size === pending.length
+                  activeSelected.size === pending.length
                     ? new Set()
                     : new Set(pending.map(({ item }) => item.id)),
                 )
               }
             >
-              {selected.size === pending.length ? copy.clearSelection : copy.selectIncomplete}
+              {activeSelected.size === pending.length
+                ? translate(locale, 'inboxClearSelection')
+                : translate(locale, 'inboxSelectIncomplete')}
             </button>
           </header>
           {preview.length > 0 && details(preview)}
           <fieldset disabled={busy} className="bulk-fields">
             <label className="field">
-              <span>{copy.assignActivity}</span>
+              <span>{translate(locale, 'inboxAssignActivity')}</span>
               <select
                 value={effectiveActivityId}
                 disabled={multipleProjectsSelected}
@@ -275,7 +293,7 @@ export function InboxView({
                 <option value="">
                   {multipleProjectsSelected
                     ? translate(locale, 'selectItemsFromOneProject')
-                    : copy.keepCurrent}
+                    : translate(locale, 'inboxKeepCurrent')}
                 </option>
                 {projects
                   .filter((project) => !commonProjectId || project.id === commonProjectId)
@@ -297,11 +315,11 @@ export function InboxView({
               </select>
             </label>
             <label className="field">
-              <span>{copy.addTags}</span>
+              <span>{translate(locale, 'inboxAddTags')}</span>
               <input
                 value={tags}
                 onChange={(event) => setTags(event.target.value)}
-                placeholder={copy.tagsPlaceholder}
+                placeholder={translate(locale, 'inboxTagsPlaceholder')}
               />
             </label>
             <label className="field">
@@ -310,42 +328,67 @@ export function InboxView({
                 value={visibility}
                 onChange={(event) => setVisibility(event.target.value as Visibility | '')}
               >
-                <option value="">{copy.keepCurrent}</option>
+                <option value="">{translate(locale, 'inboxKeepCurrent')}</option>
                 <option value="private">{translate(locale, 'private')}</option>
                 <option value="project">{translate(locale, 'project')}</option>
                 <option value="restricted">{translate(locale, 'restricted')}</option>
               </select>
             </label>
             <label className="field">
-              <span>{copy.consent}</span>
+              <span>{translate(locale, 'inboxConsent')}</span>
               <select
                 value={consentStatus}
                 onChange={(event) => setConsentStatus(event.target.value as ConsentStatus | '')}
               >
-                <option value="">{copy.keepCurrent}</option>
-                <option value="pending">{copy.pending}</option>
-                <option value="granted">{copy.granted}</option>
+                <option value="">{translate(locale, 'inboxKeepCurrent')}</option>
+                <option value="pending">{translate(locale, 'inboxPending')}</option>
+                <option value="granted">{translate(locale, 'granted')}</option>
                 <option value="restricted">{translate(locale, 'restricted')}</option>
-                <option value="not_required">{copy.notRequired}</option>
-                <option value="withdrawn">{copy.withdrawn}</option>
-                <option value="unknown">{copy.unknown}</option>
+                <option value="not_required">{translate(locale, 'notRequired')}</option>
+                <option value="withdrawn">{translate(locale, 'withdrawn')}</option>
+                <option value="unknown">{translate(locale, 'unknown')}</option>
               </select>
             </label>
             <label className="field">
-              <span>{copy.license}</span>
-              <input
-                value={license}
-                onChange={(event) => setLicense(event.target.value)}
-                placeholder={copy.keepCurrent}
-              />
+              <span>{translate(locale, 'license')}</span>
+              <select
+                value={customLicenseOpen ? '__custom__' : license}
+                onChange={(event) => {
+                  if (event.target.value === '__custom__') {
+                    setCustomLicenseOpen(true)
+                    setLicense('')
+                  } else {
+                    setCustomLicenseOpen(false)
+                    setLicense(event.target.value)
+                  }
+                }}
+              >
+                <option value="">{translate(locale, 'inboxKeepCurrent')}</option>
+                {LICENSE_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {licenseLabel(id, locale)}
+                  </option>
+                ))}
+                <option value="__custom__">{translate(locale, 'customLicense')}</option>
+              </select>
             </label>
+            {customLicenseOpen && (
+              <label className="field">
+                <span>{translate(locale, 'itemCustomLicense')}</span>
+                <input
+                  value={license}
+                  onChange={(event) => setLicense(event.target.value)}
+                  placeholder={translate(locale, 'inboxKeepCurrent')}
+                />
+              </label>
+            )}
             <button
               className="button button--primary"
               type="button"
               disabled={busy || !preview.some((row) => row.status === 'ready')}
               onClick={() => void applyBulkEdit(preview)}
             >
-              {busy ? copy.applying : copy.applyMetadata}
+              {busy ? translate(locale, 'inboxApplying') : translate(locale, 'inboxApplyMetadata')}
             </button>
           </fieldset>
         </section>
@@ -354,16 +397,20 @@ export function InboxView({
       <div className="inbox-columns">
         <section>
           <div className="section-heading compact-heading">
-            <h2>{copy.incompleteRecords}</h2>
+            <h2>{translate(locale, 'inboxIncompleteRecords')}</h2>
             <span>{pending.length}</span>
           </div>
           <div className="inbox-list">
             {pending.map(({ item, issues }) => (
-              <article key={item.id} className="inbox-record" data-selected={selected.has(item.id)}>
+              <article
+                key={item.id}
+                className="inbox-record"
+                data-selected={activeSelected.has(item.id)}
+              >
                 <label className="inbox-check">
                   <input
                     type="checkbox"
-                    checked={selected.has(item.id)}
+                    checked={activeSelected.has(item.id)}
                     disabled={busy}
                     onChange={() => toggleItem(item.id)}
                     aria-label={translate(locale, 'selectTitleForBulkEditing', {
@@ -384,7 +431,7 @@ export function InboxView({
                       </small>
                     ))}
                     {item.status === 'submitted' && issues.length === 0 && (
-                      <small>{copy.awaitingReview}</small>
+                      <small>{translate(locale, 'inboxAwaitingReview')}</small>
                     )}
                   </span>
                 </button>
@@ -394,7 +441,7 @@ export function InboxView({
             {pending.length === 0 && (
               <div className="empty-state">
                 <AlertCircle aria-hidden="true" />
-                <p>{copy.noAttention}</p>
+                <p>{translate(locale, 'inboxNoAttention')}</p>
               </div>
             )}
           </div>
@@ -402,18 +449,27 @@ export function InboxView({
 
         <section>
           <div className="section-heading compact-heading">
-            <h2>{copy.processingErrors}</h2>
+            <h2>{translate(locale, 'inboxProcessingErrors')}</h2>
             <span>{failedJobs.length}</span>
           </div>
+          {jobError && (
+            <p className="inline-error" role="alert">
+              {jobError}
+            </p>
+          )}
           <div className="processing-error-list">
             {failedJobs.map((job) => (
               <article key={job.id}>
                 <AlertCircle aria-hidden="true" />
                 <div>
-                  <strong>{job.sourceName ?? copy.processingJob}</strong>
-                  <span>{job.errorMessage ?? job.errorCode ?? copy.processingStopped}</span>
+                  <strong>{job.sourceName ?? translate(locale, 'inboxProcessingJob')}</strong>
+                  <span>
+                    {job.errorMessage ??
+                      job.errorCode ??
+                      translate(locale, 'inboxProcessingStopped')}
+                  </span>
                   <small>
-                    {job.stage} · {copy.attempt} {job.attemptCount}
+                    {job.stage} · {translate(locale, 'inboxAttempt')} {job.attemptCount}
                   </small>
                 </div>
                 <button
@@ -421,22 +477,31 @@ export function InboxView({
                   type="button"
                   disabled={retryingJobId === job.id}
                   onClick={async () => {
+                    setJobError('')
                     setRetryingJobId(job.id)
                     try {
                       await onRetryJob(job.id)
+                    } catch (caught) {
+                      setJobError(
+                        caught instanceof Error
+                          ? caught.message
+                          : translate(locale, 'unexpectedError'),
+                      )
                     } finally {
                       setRetryingJobId('')
                     }
                   }}
                 >
                   <RotateCcw aria-hidden="true" />
-                  {retryingJobId === job.id ? copy.retrying : copy.retry}
+                  {retryingJobId === job.id
+                    ? translate(locale, 'inboxRetrying')
+                    : translate(locale, 'retry')}
                 </button>
               </article>
             ))}
             {failedJobs.length === 0 && (
               <div className="empty-state compact-empty">
-                <p>{copy.noFailedJobs}</p>
+                <p>{translate(locale, 'inboxNoFailedJobs')}</p>
               </div>
             )}
           </div>
@@ -454,71 +519,3 @@ export function InboxView({
     </section>
   )
 }
-
-const INBOX_COPY = {
-  en: {
-    description:
-      'Submission gaps, unresolved rights, processing failures, review work, and activity setup.',
-    bulkEditor: 'Bulk metadata editor',
-    tagsPlaceholder: 'river, walk',
-    selected: 'selected',
-    bulkDescription: 'Apply only the values entered below; other metadata remains unchanged.',
-    clearSelection: 'Clear selection',
-    selectIncomplete: 'Select all incomplete',
-    assignActivity: 'Assign activity / walk',
-    keepCurrent: 'Keep current',
-    addTags: 'Add tags',
-    consent: 'Consent',
-    pending: 'Pending',
-    granted: 'Granted',
-    notRequired: 'Not required',
-    withdrawn: 'Withdrawn',
-    unknown: 'Unknown',
-    license: 'License',
-    applying: 'Applying…',
-    applyMetadata: 'Apply metadata',
-    incompleteRecords: 'Incomplete records',
-    awaitingReview: 'Awaiting review',
-    noAttention: 'No records need attention.',
-    processingErrors: 'Processing errors',
-    processingJob: 'Audio processing job',
-    processingStopped: 'Processing stopped.',
-    attempt: 'attempt',
-    retrying: 'Retrying…',
-    retry: 'Retry',
-    noFailedJobs: 'No failed processing jobs.',
-  },
-  es: {
-    description:
-      'Pendientes de entrega, derechos sin resolver, fallos de procesamiento, revisión y organización de actividades.',
-    bulkEditor: 'Editor de metadatos en lote',
-    tagsPlaceholder: 'río, recorrido',
-    selected: 'seleccionados',
-    bulkDescription:
-      'Aplica solo los valores ingresados; los demás metadatos permanecen sin cambios.',
-    clearSelection: 'Limpiar selección',
-    selectIncomplete: 'Seleccionar todos los incompletos',
-    assignActivity: 'Asignar actividad / recorrido',
-    keepCurrent: 'Mantener actual',
-    addTags: 'Añadir etiquetas',
-    consent: 'Consentimiento',
-    pending: 'Pendiente',
-    granted: 'Concedido',
-    notRequired: 'No requerido',
-    withdrawn: 'Retirado',
-    unknown: 'Desconocido',
-    license: 'Licencia',
-    applying: 'Aplicando…',
-    applyMetadata: 'Aplicar metadatos',
-    incompleteRecords: 'Registros incompletos',
-    awaitingReview: 'En espera de revisión',
-    noAttention: 'Ningún registro requiere atención.',
-    processingErrors: 'Errores de procesamiento',
-    processingJob: 'Tarea de procesamiento de audio',
-    processingStopped: 'El procesamiento se detuvo.',
-    attempt: 'intento',
-    retrying: 'Reintentando…',
-    retry: 'Reintentar',
-    noFailedJobs: 'No hay tareas de procesamiento fallidas.',
-  },
-} as const

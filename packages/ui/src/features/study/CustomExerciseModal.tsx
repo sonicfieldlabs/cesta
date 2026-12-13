@@ -15,6 +15,7 @@ import type {
 } from './studyTypes.js'
 import { translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { useDraftDialog } from '../../components/draftGuard.js'
 import { createRandomUuid } from '../../utils.js'
 
 export interface CustomExerciseModalProps {
@@ -61,7 +62,25 @@ export function CustomExerciseModal({
   const [failedDraft, setFailedDraft] = useState<string>()
   const [tagsText, setTagsText] = useState(initial ? initial.tags.join(', ') : '')
 
-  const dialogRef = useModalFocusTrap<HTMLDivElement>(true, onClose)
+  const close = useDraftDialog(
+    locale,
+    {
+      title,
+      subtitle,
+      category,
+      setting,
+      durationMinutes,
+      author,
+      citation,
+      summary,
+      steps,
+      prompts,
+      tagsText,
+    },
+    false,
+    onClose,
+  )
+  const dialogRef = useModalFocusTrap<HTMLDivElement>(true, close)
 
   const parsedSteps = splitRows(steps)
   const parsedPrompts = splitRows(prompts)
@@ -109,7 +128,7 @@ export function CustomExerciseModal({
       className="study-modal-backdrop"
       role="presentation"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) close()
       }}
     >
       <div
@@ -131,7 +150,7 @@ export function CustomExerciseModal({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label={translate(locale, 'close')}
           >
             <X aria-hidden="true" />

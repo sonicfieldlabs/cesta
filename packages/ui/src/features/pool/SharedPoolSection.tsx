@@ -873,13 +873,16 @@ export function SharedPoolSection({
               </label>
               <p className="pool-note">{t('poolShareExactHint')}</p>
               {localProjectId && (
-                <details
-                  onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
-                >
+                <details onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
                   <summary>
                     {translate(locale, 'poolPreview', {
                       count: eligible.length,
-                      project: connection.projectId,
+                      project: projects.find((candidate) => candidate.id === localProjectId)
+                        ? getLocalizedText(
+                            projects.find((candidate) => candidate.id === localProjectId)!.title,
+                            locale,
+                          )
+                        : connection.label,
                     })}
                   </summary>
                   {previewOpen &&

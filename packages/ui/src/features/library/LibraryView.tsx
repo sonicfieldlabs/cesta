@@ -225,7 +225,23 @@ export function LibraryView({
             <div className="select-filters">
               <label>
                 <span className="sr-only">{translate(locale, 'project')}</span>
-                <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                <select
+                  value={projectId}
+                  onChange={(event) => {
+                    const nextProject = event.target.value
+                    setProjectId(nextProject)
+                    if (
+                      nextProject !== 'all' &&
+                      activityId !== 'all' &&
+                      !activities.some(
+                        (candidate) =>
+                          candidate.id === activityId && candidate.projectId === nextProject,
+                      )
+                    ) {
+                      setActivityId('all')
+                    }
+                  }}
+                >
                   <option value="all">{translate(locale, 'allProjects')}</option>
                   {projects.map((project) => (
                     <option key={project.id} value={project.id}>
@@ -239,7 +255,10 @@ export function LibraryView({
                 <span className="sr-only">{translate(locale, 'activity')}</span>
                 <select value={activityId} onChange={(event) => setActivityId(event.target.value)}>
                   <option value="all">{translate(locale, 'allActivities')}</option>
-                  {activities.map((activity) => (
+                  {(projectId === 'all'
+                    ? activities
+                    : activities.filter((candidate) => candidate.projectId === projectId)
+                  ).map((activity) => (
                     <option key={activity.id} value={activity.id}>
                       {activityName(activities, activity.id, locale)}
                     </option>
@@ -511,10 +530,26 @@ function LibraryInspector({
               </div>
               <div>
                 <dt>{translate(locale, 'rights')}</dt>
-                <dd className="warning-text">
-                  {item.rights.consentStatus === 'granted'
-                    ? translate(locale, 'reviewed')
-                    : translate(locale, 'reviewRequired')}
+                <dd
+                  className={
+                    item.rights.consentStatus === 'granted' ||
+                    item.rights.consentStatus === 'not_required'
+                      ? undefined
+                      : 'warning-text'
+                  }
+                >
+                  {translate(
+                    locale,
+                    item.rights.consentStatus === 'granted'
+                      ? 'granted'
+                      : item.rights.consentStatus === 'not_required'
+                        ? 'notRequired'
+                        : item.rights.consentStatus === 'withdrawn'
+                          ? 'withdrawn'
+                          : item.rights.consentStatus === 'restricted'
+                            ? 'restricted'
+                            : 'reviewRequired',
+                  )}
                 </dd>
               </div>
             </dl>

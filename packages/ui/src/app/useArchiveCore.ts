@@ -79,7 +79,12 @@ export function useArchiveCore({
   const [processingJobs, setProcessingJobs] = useState<LocalProcessingJob[]>([])
   // Local preferences do not require a signed-in session.
   const [locale, setLocale] = useState(() => localContributor.locale ?? initialLocale)
-  const navigation = useAppNavigation(locale)
+  const [toast, setToast] = useState('')
+  const [error, setError] = useState('')
+  const notifyNavigationBlocked = useCallback(() => {
+    setToast(translate(locale, 'saving'))
+  }, [locale])
+  const navigation = useAppNavigation(locale, notifyNavigationBlocked)
   const { section, openItemId } = navigation
   const [selectedId, setSelectedId] = useState<StableId>()
   const [createOpen, setCreateOpen] = useState(false)
@@ -89,8 +94,6 @@ export function useArchiveCore({
   const [openingLibrary, setOpeningLibrary] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [startupError, setStartupError] = useState('')
-  const [toast, setToast] = useState('')
-  const [error, setError] = useState('')
   const [workstationState, setWorkstationState] = useState<WorkstationState>()
   const [workstationStorageStatus, setWorkstationStorageStatus] = useState<SettingsStorageStatus>(
     () => (getWorkstationStorage() ? 'checking' : 'unavailable'),

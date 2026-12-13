@@ -1,6 +1,10 @@
 import { Bold, FilePlus2, Heading2, Italic, Link2, List, Trash2 } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { createBrowserMediaAttachment, releaseBrowserAttachment } from '@cesta/client'
+import {
+  ATTACHMENT_MAX_BYTES,
+  createBrowserMediaAttachment,
+  releaseBrowserAttachment,
+} from '@cesta/client'
 import {
   createStableId,
   isStableId,
@@ -441,6 +445,9 @@ export function NotesView({
           attachments={active.attachments ?? []}
           locale={locale}
           onAddFiles={async (files) => {
+            if (files.some((file) => file.size > ATTACHMENT_MAX_BYTES)) {
+              throw new Error(translate(locale, 'attachmentTooLarge'))
+            }
             const current = active.attachments ?? []
             const added: MediaAttachment[] = []
             try {

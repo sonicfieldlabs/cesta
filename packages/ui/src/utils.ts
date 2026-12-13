@@ -166,7 +166,8 @@ export function itemEventDate(item: Item): string {
   const captured = item.captureEvents.find((event) => event.startedAt?.utc)?.startedAt?.utc
   const recorded = item.audioAssets.find((asset) => asset.embeddedCreatedAt?.utc)?.embeddedCreatedAt
     ?.utc
-  const listened = item.listeningRecords.find((record) => record.listenedAt?.utc)?.listenedAt?.utc
+  const listened = currentListeningRecords(item).find((record) => record.listenedAt?.utc)
+    ?.listenedAt?.utc
   return captured ?? recorded ?? listened ?? item.createdAt
 }
 

@@ -115,10 +115,20 @@ export function MapCanvas({
       const message = event.error?.message ?? 'The configured map style could not be loaded.'
       if (!message.includes('AbortError')) setMapError(message)
     })
-    // A later successful tile/source load means the provider recovered; the
-    // notice must not outlive the failure it reported.
+    // Clear the basemap error only when the style or a non-archive basemap source loads;
+    // local `cesta-*` GeoJSON updates must not hide an unreachable tile provider.
     map.on('data', (event) => {
-      if (event.dataType === 'source' || event.dataType === 'style') setMapError('')
+      const sourceId = 'sourceId' in event ? String(event.sourceId ?? '') : ''
+      if (event.dataType === 'style') {
+        setMapError('')
+      } else if (
+        event.dataType === 'source' &&
+        'isSourceLoaded' in event &&
+        event.isSourceLoaded &&
+        !sourceId.startsWith('cesta-')
+      ) {
+        setMapError('')
+      }
     })
     map.on('click', (event) => {
       if (editModeRef.current !== 'select') {

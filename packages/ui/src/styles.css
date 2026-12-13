@@ -4,6 +4,7 @@
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/public.css';
+@import './styles/map-view.css';
 @import './styles/oida-system.css';
 @import './styles/workstation.css';
 @import './styles/identity.css';

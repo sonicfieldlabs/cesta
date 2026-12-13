@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ItemRepository } from '@cesta/client'
 import {
   updateItem,
@@ -140,6 +140,50 @@ export function MapView({
   const [placeQuery, setPlaceQuery] = useState('')
   const [onlinePlaceResults, setOnlinePlaceResults] = useState<PlaceSearchResult[]>([])
   const [searchingPlaces, setSearchingPlaces] = useState(false)
+  const placeJumpRef = useRef<HTMLDivElement | null>(null)
+  const placeSearchAbortRef = useRef<AbortController | null>(null)
+  const [appliedIntentToken, setAppliedIntentToken] = useState<number | undefined>(intent?.token)
+
+  if (intent && intent.token !== appliedIntentToken) {
+    setAppliedIntentToken(intent.token)
+    if (target && place?.geometry) {
+      setSelection({ itemId: target.id, locationId: place.id })
+      const [w, s, e, n] = geometryBbox(place.geometry)
+      setFocusTarget({
+        center: [(w + e) / 2, (s + n) / 2],
+        zoom: place.geometry.type === 'Point' ? 13 : 9,
+        token: intent.token,
+      })
+      setNotice('')
+    } else {
+      setNotice(translate(locale, 'missingMapItem'))
+    }
+  }
+
+  useEffect(() => {
+    if (!placeJumpOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        placeSearchAbortRef.current?.abort()
+        setPlaceJumpOpen(false)
+      }
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      if (placeJumpRef.current && !placeJumpRef.current.contains(event.target as Node)) {
+        placeSearchAbortRef.current?.abort()
+        setPlaceJumpOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [placeJumpOpen])
+
+  useEffect(() => () => placeSearchAbortRef.current?.abort(), [])
 
   const geometryTypes = useMemo(() => geometryTypesFor(geometry), [geometry])
   const roles = useMemo(() => (role === 'all' ? undefined : [role]), [role])
@@ -445,18 +489,30 @@ export function MapView({
   async function runMapOnlinePlaceSearch() {
     const trimmed = placeQuery.trim()
     if (!trimmed) return
+    placeSearchAbortRef.current?.abort()
+    const controller = new AbortController()
+    placeSearchAbortRef.current = controller
     setSearchingPlaces(true)
     setError('')
     try {
-      const results = await searchPlacesOnline({ query: trimmed, language: locale })
+      const results = await searchPlacesOnline({
+        query: trimmed,
+        language: locale,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
       setOnlinePlaceResults(results)
       if (results.length === 0) {
         setNotice(translate(locale, 'noPlacesFoundForThatSearch'))
       }
     } catch (caught) {
+      if (controller.signal.aborted) return
       setError(caught instanceof Error ? caught.message : translate(locale, 'placeSearchFailed'))
     } finally {
-      setSearchingPlaces(false)
+      if (placeSearchAbortRef.current === controller) {
+        placeSearchAbortRef.current = null
+        setSearchingPlaces(false)
+      }
     }
   }
 
@@ -522,7 +578,7 @@ export function MapView({
           <p>{translate(locale, 'browseSituatedRecordsWithoutCollapsingExact')}</p>
         </div>
         <div className="map-header-actions">
-          <div className="map-place-jump">
+          <div className="map-place-jump" ref={placeJumpRef}>
             <button
               className="button button--quiet"
               type="button"

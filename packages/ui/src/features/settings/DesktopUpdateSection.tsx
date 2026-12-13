@@ -2,6 +2,7 @@ import { Download } from 'lucide-react'
 import { useState } from 'react'
 import type { Locale } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
+import { useDraftGuard } from '../../components/draftGuard.js'
 import type { AvailableDesktopUpdate, DesktopUpdater } from '../../types.js'
 
 type UpdateState =
@@ -33,6 +34,7 @@ export function DesktopUpdateSection({
   // A startup result can arrive after Settings opens. A manual operation owns the
   // row from then on, including an in-flight install and its retry target.
   const [state, setState] = useState<UpdateState>({ kind: 'idle' })
+  useDraftGuard(false, undefined, state.kind === 'installing')
 
   async function check() {
     setState({ kind: 'checking' })

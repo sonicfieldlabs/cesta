@@ -22,6 +22,7 @@ import type {
 } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { useDraftDialog } from '../../components/draftGuard.js'
 
 export interface NewProjectValue {
   title: Project['title']
@@ -348,7 +349,24 @@ function ProjectTemplateEditor({
   })
   const remoteRevision =
     project.revision !== baseRevisions.project || template.revision !== baseRevisions.template
-  const drawerRef = useModalFocusTrap<HTMLElement>(true, onClose)
+  const close = useDraftDialog(
+    locale,
+    {
+      title,
+      description,
+      templateName,
+      fields,
+      defaultVisibility,
+      defaultLocationPrivacy,
+      publicationRequiresConsent,
+      publicationRequiresRightsHolder,
+      newFieldEn,
+      newFieldEs,
+    },
+    false,
+    onClose,
+  )
+  const drawerRef = useModalFocusTrap<HTMLElement>(true, close)
   const valid = Boolean(
     title.en?.trim() && title.es?.trim() && templateName.en?.trim() && templateName.es?.trim(),
   )
@@ -417,7 +435,7 @@ function ProjectTemplateEditor({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label={translate(locale, 'closeConfiguration')}
           >
             <X aria-hidden="true" />
@@ -741,7 +759,7 @@ function ProjectTemplateEditor({
         </div>
 
         <footer>
-          <button className="button button--quiet" type="button" onClick={onClose}>
+          <button className="button button--quiet" type="button" onClick={close}>
             {translate(locale, 'cancel')}
           </button>
           <button

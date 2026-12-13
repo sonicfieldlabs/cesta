@@ -27,6 +27,8 @@ import {
   primaryAudioAsset,
   projectName,
 } from '../../utils.js'
+import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
+import { downloadBytes } from '../../cestaAppHelpers.js'
 import { CANONICAL_EXERCISES } from './canonicalExercises.js'
 import { CustomExerciseModal } from './CustomExerciseModal.js'
 import {
@@ -258,13 +260,11 @@ export function StudyView({
   function handleExportCustom() {
     if (customExercises.length === 0) return
     const json = exportCustomExercisesJson(customExercises)
-    const blob = new Blob([json], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `cesta-listening-exercises-${new Date().toISOString().slice(0, 10)}.json`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBytes(
+      new TextEncoder().encode(json),
+      `cesta-listening-exercises-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json',
+    )
   }
 
   function importFeedbackText(
@@ -272,10 +272,11 @@ export function StudyView({
     replaced: boolean,
     rejected: readonly RejectedExercise[],
   ): string {
-    const summary = translate(locale, 'studyImportSummary')
-      .replace('{added}', String(plan.added.length))
-      .replace('{replaced}', String(replaced ? plan.conflicts.length : 0))
-      .replace('{kept}', String(plan.unchanged.length + (replaced ? 0 : plan.conflicts.length)))
+    const summary = translate(locale, 'studyImportSummary', {
+      added: plan.added.length,
+      replaced: replaced ? plan.conflicts.length : 0,
+      kept: plan.unchanged.length + (replaced ? 0 : plan.conflicts.length),
+    })
     if (rejected.length === 0) return summary
     const details = rejected
       .map((entry) => `#${entry.position}${entry.id ? ` (${entry.id})` : ''}: ${entry.reason}`)
@@ -603,14 +604,14 @@ export function StudyView({
                         >
                           <Edit3 aria-hidden="true" />
                         </button>
-                        <button
+                        <ConfirmDeleteButton
                           className="icon-button"
-                          type="button"
-                          aria-label={translate(locale, 'deleteExercise')}
-                          onClick={() => handleDeleteCustomExercise(exercise.id)}
+                          locale={locale}
+                          label={translate(locale, 'deleteExercise')}
+                          onConfirm={() => handleDeleteCustomExercise(exercise.id)}
                         >
                           <Trash2 aria-hidden="true" />
-                        </button>
+                        </ConfirmDeleteButton>
                       </div>
                     )}
                   </footer>

@@ -6,7 +6,7 @@ import type { DraftGuard } from '../components/draftGuard.js'
 import { unsavedWorkMessage } from './archiveHelpers.js'
 
 /** The section and open Item, kept in the URL; leaving unsaved editor or recorder work asks first. */
-export function useAppNavigation(locale: Locale) {
+export function useAppNavigation(locale: Locale, onBlocked?: () => void) {
   const initialNavigation = useMemo<AppNavigation>(
     () =>
       typeof window === 'undefined'
@@ -45,7 +45,10 @@ export function useAppNavigation(locale: Locale) {
         const leavingRecorder =
           recorderBusy && (force || target.section !== 'recorder' || !!target.itemId)
         const entries = [...guards]
-        if (entries.some((entry) => entry.blocked)) return false
+        if (entries.some((entry) => entry.blocked)) {
+          onBlocked?.()
+          return false
+        }
         const changes =
           entries.some((entry) => entry.dirty) ||
           (editorDirty && (force || target.itemId !== openItemId))
@@ -57,7 +60,7 @@ export function useAppNavigation(locale: Locale) {
         for (const entry of entries) entry.dismiss?.()
         return true
       },
-    [editorDirty, guards, locale, openItemId, recorderBusy],
+    [editorDirty, guards, locale, onBlocked, openItemId, recorderBusy],
   )
 
   useEffect(() => {
@@ -111,6 +114,7 @@ export function useAppNavigation(locale: Locale) {
   }
 
   function navigate(nextSection: NavigationSection) {
+    if (nextSection === section && !openItemId) return
     if (!confirmLeavingWork({ section: nextSection })) return
     setEditorDirty(false)
     setOpenItemId(undefined)

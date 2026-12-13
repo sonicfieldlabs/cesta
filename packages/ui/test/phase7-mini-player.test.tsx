@@ -141,7 +141,7 @@ describe('mini player', () => {
   it('does not offer seeking until the real duration is known', () => {
     act(() => playbackStore.playTrack(track))
     render(<MiniPlayer locale="en" onOpenItem={vi.fn()} />)
-    const range = screen.getByRole('slider')
+    const range = screen.getByRole('slider', { name: /seek/i })
     expect(range).toBeDisabled()
     act(() => {
       Object.defineProperty(element(), 'duration', { value: 0.6, configurable: true })
@@ -149,5 +149,20 @@ describe('mini player', () => {
     })
     expect(range).not.toBeDisabled()
     expect(range).toHaveAttribute('max', '0.6')
+  })
+
+  it('exposes a volume slider synchronized with the mute button', () => {
+    act(() => playbackStore.playTrack(track))
+    render(<MiniPlayer locale="en" onOpenItem={vi.fn()} />)
+    const volumeSlider = screen.getByRole('slider', { name: /volume/i })
+    expect(volumeSlider).toHaveValue('1')
+    act(() => {
+      playbackStore.setVolume(0.35)
+    })
+    expect(volumeSlider).toHaveValue('0.35')
+    act(() => {
+      playbackStore.toggleMute()
+    })
+    expect(volumeSlider).toHaveValue('0')
   })
 })

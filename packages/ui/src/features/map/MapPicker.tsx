@@ -299,19 +299,29 @@ export function MapPicker({
   }
 
   function applyPlaceResult(result: PlaceSearchResult) {
-    onChange({
-      ...value,
-      label: value.label.trim() && result.source === 'coordinates' ? value.label : result.label,
-      coordinateText: undefined,
-      accuracyM: undefined,
-      capturedAt: undefined,
-      latitude: Number(result.latitude.toFixed(6)),
-      longitude: Number(result.longitude.toFixed(6)),
-      ...(result.municipality ? { municipality: result.municipality } : {}),
-      ...(result.administrativeArea ? { administrativeArea: result.administrativeArea } : {}),
-      ...(result.countryCode ? { countryCode: result.countryCode } : {}),
-      source: 'manual',
-    })
+    if (mode === 'point') {
+      onChange({
+        ...value,
+        label: value.label.trim() && result.source === 'coordinates' ? value.label : result.label,
+        coordinateText: undefined,
+        accuracyM: undefined,
+        capturedAt: undefined,
+        latitude: Number(result.latitude.toFixed(6)),
+        longitude: Number(result.longitude.toFixed(6)),
+        ...(result.municipality ? { municipality: result.municipality } : {}),
+        ...(result.administrativeArea ? { administrativeArea: result.administrativeArea } : {}),
+        ...(result.countryCode ? { countryCode: result.countryCode } : {}),
+        source: 'manual',
+      })
+    } else {
+      onChange({
+        ...value,
+        label: value.label.trim() ? value.label : result.label,
+        ...(result.municipality ? { municipality: result.municipality } : {}),
+        ...(result.administrativeArea ? { administrativeArea: result.administrativeArea } : {}),
+        ...(result.countryCode ? { countryCode: result.countryCode } : {}),
+      })
+    }
     setFocusTarget({
       center: [result.longitude, result.latitude],
       zoom: result.source === 'online' ? 12 : 13,

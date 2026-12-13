@@ -5207,3 +5207,11 @@ input:disabled {
 .archive-recovery input[type='file'] {
   max-width: 100%;
 }
+
+hr {
+  display: none;
+}
+
+.maplibre-canvas .maplibregl-ctrl-group {
+  background: var(--ctl);
+}

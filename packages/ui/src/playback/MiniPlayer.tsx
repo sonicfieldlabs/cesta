@@ -160,12 +160,26 @@ export function MiniPlayer({ locale, onOpenItem, onShowOnMap }: MiniPlayerProps)
         <button
           type="button"
           className="icon-button"
-          aria-label={translate(locale, 'volume')}
+          aria-label={translate(locale, 'mute')}
           aria-pressed={state.muted}
           onClick={() => playbackStore.toggleMute()}
         >
           {state.muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
         </button>
+        <input
+          type="range"
+          className="mini-player__volume"
+          min={0}
+          max={1}
+          step={0.05}
+          value={state.muted ? 0 : state.volume}
+          aria-label={translate(locale, 'volume')}
+          onChange={(event) => {
+            const nextVolume = Number(event.target.value)
+            if (state.muted && nextVolume > 0) playbackStore.toggleMute()
+            playbackStore.setVolume(nextVolume)
+          }}
+        />
         <button
           type="button"
           className="button button--quiet"

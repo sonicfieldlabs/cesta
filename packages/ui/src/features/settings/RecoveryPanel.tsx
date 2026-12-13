@@ -294,6 +294,21 @@ export function RecoveryPanel() {
       }),
     )
   }
+  const removableDemoCount = (() => {
+    const starter = repository.starterItems?.() ?? []
+    const workstationText = localStateValueRef.current?.workstation ?? ''
+    if (!starter.length) return 0
+    return items.filter(
+      (item) =>
+        starter.some((row) => row.id === item.id && canonicalJson(row) === canonicalJson(item)) &&
+        ![
+          item.id,
+          ...item.audioAssets.map((a) => a.id),
+          ...item.listeningRecords.map((r) => r.id),
+        ].some((id) => workstationText.includes(id)),
+    ).length
+  })()
+
   const clearDemo = async () => {
     await guard()
     const starter = repository.starterItems!()
@@ -308,6 +323,7 @@ export function RecoveryPanel() {
           ...item.listeningRecords.map((r) => r.id),
         ].some((id) => value!.workstation.includes(id)),
     )
+    if (removable.length === 0) return
     if (!window.confirm(translate(locale, 'demoClearConfirm', { count: removable.length }))) return
     await withArchiveLock(scope, async () => {
       await guard()
@@ -426,7 +442,7 @@ export function RecoveryPanel() {
                 }}
               />
             </label>
-            {button('clearDemoOnly', clearDemo, !ready || partial)}
+            {button('clearDemoOnly', clearDemo, !ready || partial || removableDemoCount === 0)}
             {restoring
               ? button(
                   'resumeRestore',

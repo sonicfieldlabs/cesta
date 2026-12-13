@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Item, Locale, Project, StableId } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
 import { projectName } from '../../utils.js'
 import {
   bilingualText,
@@ -99,6 +100,7 @@ export function ExerciseRunner({
   }
 
   const hasTypedResponse = responseBody.trim().length > 0 || conditions.trim().length > 0
+  useDraftGuard(hasTypedResponse, onClose, saving)
 
   /** Closing asks first when a response has been typed and not saved. */
   function requestClose() {
@@ -435,7 +437,7 @@ export function ExerciseRunner({
             )}
 
             <div className="study-modal__actions">
-              <button className="button button--quiet" type="button" onClick={onClose}>
+              <button className="button button--quiet" type="button" onClick={requestClose}>
                 {translate(locale, 'cancel')}
               </button>
               <button className="button button--primary" type="submit" disabled={!canSave}>

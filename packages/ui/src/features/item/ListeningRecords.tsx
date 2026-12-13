@@ -4,7 +4,7 @@ import { canReviseListeningRecord, listeningRecordAuthorship } from '@cesta/doma
 import type { ActorKind, Item, ListeningRecord, Locale, UserProfile } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
-import { formatDate } from '../../utils.js'
+import { currentListeningRecords, formatDate } from '../../utils.js'
 import { formatTimecode } from './timecode.js'
 
 interface ListeningRecordsProps {
@@ -31,6 +31,7 @@ export function ListeningRecords({
   compact = false,
 }: ListeningRecordsProps) {
   const [comparing, setComparing] = useState(false)
+  const [removeError, setRemoveError] = useState('')
   const userNames = useMemo(
     () =>
       new Map(
@@ -45,10 +46,11 @@ export function ListeningRecords({
     () => new Map(item.locations.map((location) => [location.id, location])),
     [item.locations],
   )
+  const currentRecords = useMemo(() => currentListeningRecords(item), [item])
   const annotationNumbers = useMemo(() => {
     const numbers = new Map<string, number>()
     const countsByAsset = new Map<string, number>()
-    for (const record of item.listeningRecords) {
+    for (const record of currentRecords) {
       for (const annotation of record.annotations) {
         const next = (countsByAsset.get(annotation.targetAssetId) ?? 0) + 1
         countsByAsset.set(annotation.targetAssetId, next)
@@ -56,15 +58,7 @@ export function ListeningRecords({
       }
     }
     return numbers
-  }, [item.listeningRecords])
-  const currentRecords = useMemo(
-    () =>
-      item.listeningRecords.filter(
-        (record) =>
-          !item.listeningRecords.some((candidate) => candidate.revisesRecordId === record.id),
-      ),
-    [item.listeningRecords],
-  )
+  }, [currentRecords])
   const currentItem = useMemo(
     () => ({ ...item, listeningRecords: currentRecords }),
     [item, currentRecords],
@@ -100,6 +94,11 @@ export function ListeningRecords({
         </div>
       </div>
 
+      {removeError && (
+        <p className="inline-error" role="alert">
+          {removeError}
+        </p>
+      )}
       {comparing && (
         <ListeningComparison
           item={currentItem}
@@ -225,7 +224,16 @@ export function ListeningRecords({
                       className="icon-button record-remove"
                       locale={locale}
                       label={`${translate(locale, 'remove')} ${translate(locale, 'listening')}`}
-                      onConfirm={() => void onRemove(record.id)}
+                      onConfirm={() => {
+                        setRemoveError('')
+                        void Promise.resolve(onRemove(record.id)).catch((caught: unknown) => {
+                          setRemoveError(
+                            caught instanceof Error
+                              ? caught.message
+                              : translate(locale, 'unexpectedError'),
+                          )
+                        })
+                      }}
                     >
                       <Trash2 aria-hidden="true" />
                     </ConfirmDeleteButton>
