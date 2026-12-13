@@ -182,8 +182,12 @@ export class PeakAccumulator {
       const mergedMaxs: number[] = []
       for (let index = 0; index < this.mins.length; index += 2) {
         const hasNext = index + 1 < this.mins.length
-        mergedMins.push(hasNext ? Math.min(this.mins[index]!, this.mins[index + 1]!) : this.mins[index]!)
-        mergedMaxs.push(hasNext ? Math.max(this.maxs[index]!, this.maxs[index + 1]!) : this.maxs[index]!)
+        mergedMins.push(
+          hasNext ? Math.min(this.mins[index]!, this.mins[index + 1]!) : this.mins[index]!,
+        )
+        mergedMaxs.push(
+          hasNext ? Math.max(this.maxs[index]!, this.maxs[index + 1]!) : this.maxs[index]!,
+        )
       }
       this.mins = mergedMins
       this.maxs = mergedMaxs
@@ -232,7 +236,10 @@ export class PeakAccumulator {
     const maximum: number[] = []
     for (let index = 0; index < points; index += 1) {
       const start = Math.floor((index * mins.length) / points)
-      const end = Math.min(mins.length, Math.max(start + 1, Math.floor(((index + 1) * mins.length) / points)))
+      const end = Math.min(
+        mins.length,
+        Math.max(start + 1, Math.floor(((index + 1) * mins.length) / points)),
+      )
       let lo = 0
       let hi = 0
       for (let cursor = start; cursor < end; cursor += 1) {

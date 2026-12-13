@@ -93,8 +93,11 @@ export function EqModal({
     const spectrumBuf = analyser ? new Float32Array(analyser.binCount) : null
 
     const paint = () => {
-      const { curve: currentCurve, bands: currentBands, bypassed: isBypassed } =
-        paintStateRef.current
+      const {
+        curve: currentCurve,
+        bands: currentBands,
+        bypassed: isBypassed,
+      } = paintStateRef.current
       ctx.clearRect(0, 0, width, height)
       ctx.fillStyle = '#141513'
       ctx.fillRect(0, 0, width, height)

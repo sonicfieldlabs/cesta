@@ -113,7 +113,8 @@ export async function mixScore(
     for (let ch = 0; ch < mix.numberOfChannels; ch++) {
       const data = mix.getChannelData(ch)
       for (let i = 0; i < ramp; i += 1) {
-        data[start + i] = data[start + i]! * (0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (ramp + 1))))
+        data[start + i] =
+          data[start + i]! * (0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (ramp + 1))))
       }
       if (start + ramp < end - ramp) {
         data.fill(0, start + ramp, end - ramp)

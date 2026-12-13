@@ -1175,9 +1175,9 @@ describe('Phase 2 media attachments and parametric EQ', () => {
       order: 1,
     }
     const withTwo = addMediaAttachment(addMediaAttachment(base, first), second)
-    expect(() =>
-      reorderMediaAttachments(withTwo, [first.id, first.id], withTwo.revision),
-    ).toThrow(DomainInvariantError)
+    expect(() => reorderMediaAttachments(withTwo, [first.id, first.id], withTwo.revision)).toThrow(
+      DomainInvariantError,
+    )
   })
 
   it('bumps item revision by exactly +1 when applyBulkMetadata combines activity inheritance and patches', () => {

@@ -1,42 +1,27 @@
-import { FocusedAudio } from '../../playback/FocusedAudio.js'
 import {
   Activity,
-  Bird,
   BookmarkPlus,
-  Download,
   Gauge,
-  MapPin,
   Mic,
   MicOff,
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
-  Save,
   Square,
-  Trash2,
 } from 'lucide-react'
 import { recorderMessage } from './recorderMessage.js'
-import { takeCapacity } from './wavEncoder.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Activity as CestaActivity, Locale, Project, StableId } from '@cesta/domain'
-import { getLocalizedText, translate } from '@cesta/i18n'
+import { translate } from '@cesta/i18n'
 import {
   averageCalibrationReadings,
   CALIBRATION_MAX_SPREAD_DB,
   CALIBRATION_WINDOW_SECONDS,
   clearMicCalibration,
-  FLOOR_DB,
-  formatDbfs,
-  formatHz,
-  formatWeightedLevel,
   getMicCalibration,
-  meterFraction,
   saveMicCalibration,
-  spectrumSummary,
   type MicCalibration,
-  type SpectrumBand,
 } from './levels.js'
 import {
   FieldRecorderSession,
@@ -47,10 +32,12 @@ import {
   type CaptureFormat,
   type FieldMarker,
   type FieldTake,
-  type LiveMeterReading,
   type RecorderStorageIssue,
 } from './recorderEngine.js'
-import { LEVEL_BLOCK_MS } from './captureWorkletSource.js'
+import { createLiveMeterBus, formatRecorderClock } from './liveMeterBus.js'
+import { RecorderLiveMeter } from './RecorderLiveMeter.js'
+import { RecorderCalibrationPanel } from './RecorderCalibrationPanel.js'
+import { RecorderReviewPanel } from './RecorderReviewPanel.js'
 import {
   deleteStoredTake,
   scanStoredTakes,
@@ -87,9 +74,6 @@ export interface FieldRecorderViewProps {
 
 type RecorderPhase = 'idle' | 'monitoring' | 'recording' | 'paused' | 'review'
 
-const VISUALIZER_WIDTH = 760
-const VISUALIZER_HEIGHT = 148
-
 function phaseAnnouncement(phase: RecorderPhase, locale: Locale): string {
   switch (phase) {
     case 'monitoring':
@@ -103,16 +87,6 @@ function phaseAnnouncement(phase: RecorderPhase, locale: Locale): string {
     default:
       return ''
   }
-}
-
-function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000))
-  const hours = Math.floor(totalSec / 3600)
-  const mins = Math.floor((totalSec % 3600) / 60)
-  const secs = String(totalSec % 60).padStart(2, '0')
-  return hours > 0
-    ? `${hours}:${String(mins).padStart(2, '0')}:${secs}`
-    : `${String(mins).padStart(2, '0')}:${secs}`
 }
 
 export function FieldRecorderView({
@@ -130,18 +104,7 @@ export function FieldRecorderView({
   const [rawAudio, setRawAudio] = useState(true)
   const [micLabel, setMicLabel] = useState('')
   const [sampleRate, setSampleRate] = useState(48_000)
-  const [meter, setMeter] = useState<LiveMeterReading>({
-    peakDbfs: [FLOOR_DB],
-    rmsDbfs: [FLOOR_DB],
-    rmsADbfs: null,
-    clip: [false],
-    recordedFrames: 0,
-  })
-  // The fallback (non-worklet) meter has no A-weighting filter and reports plain RMS only.
-  const liveLevelUnweighted = meter.rmsADbfs === null && (meter.rmsDbfs[0] ?? FLOOR_DB) > FLOOR_DB
-  const [bands, setBands] = useState<SpectrumBand[]>([])
-  const [dominantHz, setDominantHz] = useState<number | null>(null)
-  const [elapsedMs, setElapsedMs] = useState(0)
+  const [meterBus] = useState(createLiveMeterBus)
   const [markers, setMarkers] = useState<FieldMarker[]>([])
   const [markerDraft, setMarkerDraft] = useState('')
   const [calibrationOpen, setCalibrationOpen] = useState(false)
@@ -188,14 +151,12 @@ export function FieldRecorderView({
   const stopping = useRef(false)
   const interrupt = useRef<(reason: 'limit' | 'disconnected') => void>(() => undefined)
   const sessionRef = useRef<FieldRecorderSession | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const getSession = useCallback(() => sessionRef.current, [])
   // The transport swaps its buttons with each phase; a keyboard user who pressed one keeps focus
   // in the transport (or on the review heading) instead of falling back to the page.
   const transportRef = useRef<HTMLDivElement>(null)
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
   const transportFocusRef = useRef(false)
-  const rafRef = useRef<number>(0)
-  const timerRef = useRef<number | null>(null)
   const phaseRef = useRef<RecorderPhase>(phase)
 
   useEffect(() => {
@@ -322,8 +283,6 @@ export function FieldRecorderView({
         .catch(() => undefined)
     }
     return () => {
-      if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
-      if (timerRef.current !== null) window.clearInterval(timerRef.current)
       mounted.current = false
       void sessionRef.current?.close()
     }
@@ -369,11 +328,6 @@ export function FieldRecorderView({
     return translate(locale, 'theTakeSSafetyCopyFailed', { message: issue.message })
   }
 
-  const elapsedMsRef = useRef(elapsedMs)
-  useEffect(() => {
-    elapsedMsRef.current = elapsedMs
-  }, [elapsedMs])
-
   // Keyboard shortcut 'M' to drop a field marker while recording
   useEffect(() => {
     if (phase !== 'recording') return
@@ -382,7 +336,7 @@ export function FieldRecorderView({
       const target = event.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
       event.preventDefault()
-      const offsetMs = sessionRef.current?.getElapsedMs() ?? elapsedMsRef.current
+      const offsetMs = sessionRef.current?.getElapsedMs() ?? 0
       setMarkers((current) => [
         ...current,
         {
@@ -395,76 +349,6 @@ export function FieldRecorderView({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [locale, phase])
-
-  function startVisualizerLoop() {
-    if (rafRef.current) {
-      window.cancelAnimationFrame(rafRef.current)
-      rafRef.current = 0
-    }
-    const canvas = canvasRef.current
-    const session = sessionRef.current
-    if (!canvas || !session) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    const analyser = session.getAnalyser()
-    if (!analyser) return
-
-    const freqData = new Float32Array(analyser.frequencyBinCount)
-    const timeData = new Float32Array(analyser.fftSize)
-    let tickCount = 0
-    // Draw in CSS pixels on a backing store sized for the display's pixel ratio.
-    const ratio = Math.max(1, Math.min(3, window.devicePixelRatio || 1))
-    const width = canvas.clientWidth || VISUALIZER_WIDTH
-    const height = canvas.clientHeight || VISUALIZER_HEIGHT
-    canvas.width = Math.round(width * ratio)
-    canvas.height = Math.round(height * ratio)
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-
-    const draw = () => {
-      if (phaseRef.current === 'idle' || phaseRef.current === 'review') return
-      analyser.getFloatFrequencyData(freqData)
-      analyser.getFloatTimeDomainData(timeData)
-
-      ctx.fillStyle = '#141513'
-      ctx.fillRect(0, 0, width, height)
-
-      // Subtle spectrum bars in background
-      const barCount = 64
-      const barWidth = width / barCount
-      ctx.fillStyle = 'rgba(127, 212, 183, 0.25)'
-      for (let i = 0; i < barCount; i += 1) {
-        const binIndex = Math.floor(Math.pow(i / barCount, 2) * (freqData.length * 0.6))
-        const db = freqData[binIndex] ?? -100
-        const norm = Math.max(0, Math.min(1, (db + 96) / 96))
-        const barH = norm * height
-        ctx.fillRect(i * barWidth, height - barH, Math.max(1, barWidth - 1), barH)
-      }
-
-      // Live waveform trace
-      ctx.beginPath()
-      ctx.strokeStyle = phaseRef.current === 'recording' ? '#e26a5b' : '#7fd4b7'
-      ctx.lineWidth = 1.6
-      const step = Math.max(1, Math.floor(timeData.length / width))
-      for (let x = 0; x < Math.ceil(width); x += 1) {
-        const sample = timeData[x * step] ?? 0
-        const y = height * 0.5 - sample * (height * 0.42)
-        if (x === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
-      }
-      ctx.stroke()
-
-      tickCount += 1
-      if (tickCount % 6 === 0) {
-        const summary = spectrumSummary(freqData, session.getSampleRate())
-        setBands(summary.bands)
-        setDominantHz(summary.dominantHz)
-      }
-
-      rafRef.current = window.requestAnimationFrame(draw)
-    }
-
-    rafRef.current = window.requestAnimationFrame(draw)
-  }
 
   /**
    * Opens (or reopens) the monitor. Changes to the input while monitoring pass their new value
@@ -483,7 +367,7 @@ export function FieldRecorderView({
         new FieldRecorderSession({
           onMeter: (reading) => {
             calibrationReadings.current?.push(reading.rmsADbfs)
-            setMeter(reading)
+            meterBus.emit(reading)
           },
           onError: setError,
           onInterrupt: (reason) => interrupt.current(reason),
@@ -510,7 +394,6 @@ export function FieldRecorderView({
       }
       setPhase('monitoring')
       phaseRef.current = 'monitoring'
-      startVisualizerLoop()
       return true
     } catch (caught) {
       await closeMonitor()
@@ -522,13 +405,9 @@ export function FieldRecorderView({
   }
 
   async function closeMonitor() {
-    if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
-    if (timerRef.current !== null) window.clearInterval(timerRef.current)
     await sessionRef.current?.close()
     setPhase('idle')
     phaseRef.current = 'idle'
-    setBands([])
-    setDominantHz(null)
   }
 
   async function startRecording() {
@@ -547,7 +426,6 @@ export function FieldRecorderView({
       setBirdnetResult(null)
       setMachineAllowed(false)
       setStorageNotice('')
-      setElapsedMs(0)
       const started = await session.startRecording({ channels, format })
       if (!mounted.current) {
         await session.close()
@@ -557,10 +435,6 @@ export function FieldRecorderView({
       if (started.channels < channels) setNotice(translate(locale, 'recorderMonoInput'))
       setPhase('recording')
       phaseRef.current = 'recording'
-      if (timerRef.current !== null) window.clearInterval(timerRef.current)
-      timerRef.current = window.setInterval(() => {
-        setElapsedMs(session.getElapsedMs())
-      }, 200)
     } catch (caught) {
       await closeMonitor()
       setError(
@@ -620,12 +494,7 @@ export function FieldRecorderView({
     if (!session || stopping.current) return
     stopping.current = true
     try {
-      if (timerRef.current !== null) {
-        window.clearInterval(timerRef.current)
-        timerRef.current = null
-      }
       const captured = await session.stopRecording(markers, calibration?.offsetDb ?? null)
-      if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
       await session.close()
       if (!captured) {
         setError(translate(locale, 'recorderNoAudio'))
@@ -696,7 +565,7 @@ export function FieldRecorderView({
 
   function confirmDiscard(duration: number) {
     return window.confirm(
-      translate(locale, 'recorderUnsavedDiscard', { time: formatClock(duration) }),
+      translate(locale, 'recorderUnsavedDiscard', { time: formatRecorderClock(duration) }),
     )
   }
   async function discardStoredTake(stored: StoredTake) {
@@ -728,7 +597,7 @@ export function FieldRecorderView({
   }
 
   function dropMarker() {
-    const offsetMs = sessionRef.current?.getElapsedMs() ?? elapsedMs
+    const offsetMs = sessionRef.current?.getElapsedMs() ?? 0
     const label =
       markerDraft.trim() || translate(locale, 'markerNumber', { number: markers.length + 1 })
     setMarkers((current) => [
@@ -909,68 +778,26 @@ export function FieldRecorderView({
         {latestMarker
           ? translate(locale, 'recorderMarkerAnnouncement', {
               label: latestMarker.label,
-              time: formatClock(latestMarker.offsetMs),
+              time: formatRecorderClock(latestMarker.offsetMs),
             })
           : ''}
       </p>
 
       {calibrationOpen && (
-        <section className="recorder-panel recorder-calibration">
-          <header>
-            <h3>{translate(locale, 'perMicrophoneSplCalibration')}</h3>
-            <p>{translate(locale, 'useAnAcousticCalibratorOrReference')}</p>
-          </header>
-          <div className="recorder-config-grid">
-            <label className="field">
-              <span>{translate(locale, 'referenceDbSpl')}</span>
-              <input
-                type="number"
-                step="0.5"
-                value={referenceSpl}
-                onChange={(event) => setReferenceSpl(event.target.value)}
-              />
-            </label>
-            <div className="recorder-calibration__actions">
-              <button
-                type="button"
-                className="button button--primary"
-                disabled={phase === 'idle' || phase === 'review' || calibrating}
-                onClick={applyCalibration}
-              >
-                {translate(locale, 'setOffset')}
-              </button>
-              {calibrating && (
-                <small role="status">
-                  {translate(locale, 'recorderCalibrating').replace(
-                    '{seconds}',
-                    String(CALIBRATION_WINDOW_SECONDS),
-                  )}
-                </small>
-              )}
-              {calibration && (
-                <button
-                  type="button"
-                  className="button button--quiet"
-                  onClick={() => {
-                    clearMicCalibration(calibration.micLabel)
-                    setCalibration(null)
-                  }}
-                >
-                  {translate(locale, 'clearCalibration')}
-                </button>
-              )}
-            </div>
-          </div>
-          {calibration && (
-            <small>
-              {translate(locale, 'activeForMicLabelOffsetDbDbRef', {
-                micLabel: calibration.micLabel,
-                offsetDb: calibration.offsetDb,
-                referenceSplDb: calibration.referenceSplDb,
-              })}
-            </small>
-          )}
-        </section>
+        <RecorderCalibrationPanel
+          locale={locale}
+          phase={phase}
+          referenceSpl={referenceSpl}
+          onReferenceSplChange={setReferenceSpl}
+          calibrating={calibrating}
+          calibration={calibration}
+          onApply={applyCalibration}
+          onClear={() => {
+            if (!calibration) return
+            clearMicCalibration(calibration.micLabel)
+            setCalibration(null)
+          }}
+        />
       )}
 
       {occupied && phase === 'idle' && <p role="status">{translate(locale, 'recorderOther')}</p>}
@@ -986,8 +813,10 @@ export function FieldRecorderView({
                 <div>
                   <strong>{new Date(stored.startedAt).toLocaleString(localeTag(locale))}</strong>
                   <small>
-                    {formatClock(Math.round((stored.totalFrames / stored.sampleRate) * 1000))} ·{' '}
-                    {stored.micLabel}
+                    {formatRecorderClock(
+                      Math.round((stored.totalFrames / stored.sampleRate) * 1000),
+                    )}{' '}
+                    · {stored.micLabel}
                     {stored.status === 'recording' ? ` · ${translate(locale, 'interrupted')}` : ''}
                   </small>
                 </div>
@@ -1088,100 +917,18 @@ export function FieldRecorderView({
             </label>
           </div>
 
-          <p role={limit && limit * 1000 - elapsedMs < 30000 ? 'alert' : undefined}>
-            {translate(locale, 'recorderRemaining', {
-              time: formatClock(
-                Math.max(
-                  0,
-                  limit === undefined
-                    ? 1000 * takeCapacity(sampleRate, channels, space).seconds
-                    : 1000 * limit - elapsedMs,
-                ),
-              ),
-            })}
-          </p>
-          {format === 'webm' && <p>{translate(locale, 'recorderCompressedRisk')}</p>}
-          <canvas
-            ref={canvasRef}
-            className="recorder-visualizer"
-            width={VISUALIZER_WIDTH}
-            height={VISUALIZER_HEIGHT}
-            role="img"
-            aria-label={translate(locale, 'liveWaveformAndSpectrum')}
+          <RecorderLiveMeter
+            locale={locale}
+            phase={phase}
+            format={format}
+            channels={channels}
+            sampleRate={sampleRate}
+            limit={limit}
+            space={space}
+            calibration={calibration}
+            meterBus={meterBus}
+            getSession={getSession}
           />
-
-          <div className="recorder-meters">
-            {meter.peakDbfs.map((peakDb, idx) => (
-              <div className="recorder-meter-row" key={idx}>
-                <span className="recorder-meter-label">
-                  {meter.peakDbfs.length > 1 ? (idx === 0 ? 'L' : 'R') : 'IN'}
-                </span>
-                <div className="recorder-meter-track">
-                  <div
-                    className="recorder-meter-rms"
-                    style={{
-                      width: `${Math.round(meterFraction(meter.rmsDbfs[idx] ?? FLOOR_DB) * 100)}%`,
-                    }}
-                  />
-                  <div
-                    className="recorder-meter-peak"
-                    style={{ left: `${Math.round(meterFraction(peakDb) * 100)}%` }}
-                  />
-                </div>
-                <span className="recorder-meter-readout">{formatDbfs(peakDb, locale)}</span>
-                {meter.clip[idx] && <span className="recorder-clip-badge">CLIP</span>}
-              </div>
-            ))}
-          </div>
-
-          <div className="recorder-telemetry">
-            <div>
-              <small>
-                {translate(
-                  locale,
-                  liveLevelUnweighted ? 'recorderLevelUnweighted' : 'recorderLevelA',
-                ).replace('{ms}', String(Math.round(LEVEL_BLOCK_MS)))}
-              </small>
-              <strong>
-                {formatWeightedLevel(
-                  liveLevelUnweighted ? meter.rmsDbfs[0] : meter.rmsADbfs,
-                  // An A-weighted calibration offset does not apply to an unweighted reading.
-                  liveLevelUnweighted ? null : (calibration?.offsetDb ?? null),
-                  locale,
-                  liveLevelUnweighted ? 'none' : 'A',
-                )}
-              </strong>
-            </div>
-            <div>
-              <small>{translate(locale, 'dominantFreq')}</small>
-              <strong>{formatHz(dominantHz, locale)}</strong>
-            </div>
-            <div>
-              <small>{translate(locale, 'sampleRate')}</small>
-              <strong>{(sampleRate / 1000).toFixed(1)} kHz</strong>
-            </div>
-            <div>
-              <small>{translate(locale, 'recorderElapsed')}</small>
-              <strong className="recorder-clock">{formatClock(elapsedMs)}</strong>
-            </div>
-          </div>
-
-          {bands.length > 0 && (
-            <div className="recorder-bands">
-              {bands.map((band) => (
-                <div key={band.id} className="recorder-band">
-                  <span>{band.label[locale]}</span>
-                  <div className="recorder-band__bar">
-                    <span
-                      style={{
-                        width: `${Math.round(meterFraction(band.db ?? FLOOR_DB, -80) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
 
           <div className="recorder-transport" ref={transportRef}>
             {phase === 'idle' && (
@@ -1258,7 +1005,7 @@ export function FieldRecorderView({
             <ul className="recorder-markers-list">
               {markers.map((marker) => (
                 <li key={marker.id}>
-                  <code>{formatClock(marker.offsetMs)}</code>
+                  <code>{formatRecorderClock(marker.offsetMs)}</code>
                   <span>{marker.label}</span>
                 </li>
               ))}
@@ -1268,240 +1015,62 @@ export function FieldRecorderView({
       )}
 
       {phase === 'review' && take && (
-        <section className="recorder-panel recorder-review">
-          <div className="section-heading">
-            <h2 ref={reviewHeadingRef} tabIndex={-1}>
-              {translate(locale, 'reviewAndSaveTake')}
-            </h2>
-            <button
-              type="button"
-              className="button button--quiet"
-              disabled={saving || birdnetRunning}
-              onClick={() => void discardTake()}
-            >
-              <RotateCcw aria-hidden="true" /> {translate(locale, 'discardRecording')}
-            </button>
-          </div>
-
-          {previewUrl && (
-            <FocusedAudio controls src={previewUrl} className="recorder-review__audio" />
-          )}
-          {previewUrl && (
-            <p className="recorder-review__download">
-              <a className="button button--quiet" href={previewUrl} download={take.file.name}>
-                <Download aria-hidden="true" /> {translate(locale, 'downloadTakeFile')}
-              </a>
-              <small>{translate(locale, 'aDirectCopyOfTheAudio')}</small>
-            </p>
-          )}
-
-          <div className="recorder-telemetry">
-            <div>
-              <small>{translate(locale, 'duration')}</small>
-              <strong>{formatClock(take.durationMs)}</strong>
-            </div>
-            <div>
-              <small>Leq</small>
-              <strong>
-                {formatWeightedLevel(
-                  take.levelStats?.leqDbfs,
-                  take.splOffsetDb,
-                  locale,
-                  take.levelStats?.weighting ?? 'A',
-                )}
-              </strong>
-            </div>
-            <div>
-              <small>Lmax</small>
-              <strong>
-                {formatWeightedLevel(
-                  take.levelStats?.maxDbfs,
-                  take.splOffsetDb,
-                  locale,
-                  take.levelStats?.weighting ?? 'A',
-                )}
-              </strong>
-            </div>
-            <div>
-              <small>L90</small>
-              <strong>
-                {formatWeightedLevel(
-                  take.levelStats?.l90Dbfs,
-                  take.splOffsetDb,
-                  locale,
-                  take.levelStats?.weighting ?? 'A',
-                )}
-              </strong>
-            </div>
-          </div>
-
-          {take.markers.length > 0 && (
-            <div className="recorder-review__markers">
-              <h4>
-                {translate(locale, 'fieldMarkersMarkerCount', { markerCount: take.markers.length })}
-              </h4>
-              <ul className="recorder-markers-list">
-                {take.markers.map((marker) => (
-                  <li key={marker.id}>
-                    <code>{formatClock(marker.offsetMs)}</code>
-                    <input
-                      value={marker.label}
-                      onChange={(event) =>
-                        setTake((current) =>
-                          current
-                            ? {
-                                ...current,
-                                markers: current.markers.map((entry) =>
-                                  entry.id === marker.id
-                                    ? { ...entry, label: event.target.value }
-                                    : entry,
-                                ),
-                              }
-                            : current,
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={translate(locale, 'remove')}
-                      onClick={() =>
-                        setTake((current) =>
-                          current
-                            ? {
-                                ...current,
-                                markers: current.markers.filter((entry) => entry.id !== marker.id),
-                              }
-                            : current,
-                        )
-                      }
-                    >
-                      <Trash2 aria-hidden="true" size={14} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="recorder-config-grid">
-            <label className="field">
-              <span>{translate(locale, 'title')}</span>
-              <input value={title} onChange={(event) => setTitle(event.target.value)} />
-            </label>
-            <label className="field">
-              <span>{translate(locale, 'project')}</span>
-              <select
-                value={projectId}
-                onChange={(event) => {
-                  setProjectId(event.target.value as StableId)
-                  setActivityId('')
-                }}
-              >
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {getLocalizedText(project.title, locale)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>{translate(locale, 'activity')}</span>
-              <select value={activityId} onChange={(event) => setActivityId(event.target.value)}>
-                <option value="">—</option>
-                {activities
-                  .filter((activity) => activity.projectId === projectId)
-                  .map((activity) => (
-                    <option key={activity.id} value={activity.id}>
-                      {getLocalizedText(activity.title, locale)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <div className="field">
-              <span>{translate(locale, 'place')}</span>
-              <button
-                type="button"
-                className="button button--quiet"
-                disabled={locating}
-                onClick={captureGps}
-              >
-                <MapPin aria-hidden="true" />
-                {locating
-                  ? translate(locale, 'locating')
-                  : coordinates
-                    ? `${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)}`
-                    : translate(locale, 'useCurrentLocation')}
-              </button>
-            </div>
-          </div>
-
-          <label className="field field--wide">
-            <span>{translate(locale, 'listeningNote')}</span>
-            <textarea
-              rows={3}
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              placeholder={translate(locale, 'fieldContextPlaceholder')}
-            />
-          </label>
-
-          <div className="recorder-review__actions">
-            {birdnetAnalysisAvailable() && birdnetInstalled && (
-              <>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={machineAllowed}
-                    disabled={birdnetRunning || saving}
-                    onChange={(event) => {
-                      setMachineAllowed(event.target.checked)
-                      if (!event.target.checked) setBirdnetResult(null)
-                    }}
-                  />
-                  {translate(locale, 'birdnetOptIn')}
-                </label>
-                <button
-                  type="button"
-                  className="button button--quiet"
-                  disabled={birdnetRunning || !machineAllowed || saving}
-                  onClick={() => void runBirdnetOnTake()}
-                >
-                  <Bird aria-hidden="true" />
-                  {birdnetRunning
-                    ? translate(locale, 'analyzingWithBirdnet24')
-                    : translate(locale, 'analyzeBirdsBirdnet24')}
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="button button--primary"
-              disabled={saving || birdnetRunning || !title.trim() || !projectId}
-              onClick={() => void saveTakeToLibrary()}
-            >
-              <Save aria-hidden="true" />
-              {saving ? translate(locale, 'saving') : translate(locale, 'recorderSaveToLibrary')}
-            </button>
-          </div>
-
-          {birdnetResult && (
-            <div className="recorder-birdnet-summary">
-              <strong>
-                BirdNET 2.4 · {birdnetResult.species.filter((s) => !s.other).length}{' '}
-                {translate(locale, 'inferredSpecies')}
-              </strong>
-              <ul>
-                {birdnetResult.species.map((entry) => (
-                  <li key={entry.index}>
-                    {entry.common} (<em>{entry.scientific}</em>) ·{' '}
-                    {Math.round(entry.maxConfidence * 100)}%
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
+        <RecorderReviewPanel
+          locale={locale}
+          take={take}
+          previewUrl={previewUrl}
+          reviewHeadingRef={reviewHeadingRef}
+          title={title}
+          onTitleChange={setTitle}
+          projectId={projectId}
+          projects={projects}
+          onProjectChange={(id) => {
+            setProjectId(id)
+            setActivityId('')
+          }}
+          activityId={activityId}
+          activities={activities}
+          onActivityChange={setActivityId}
+          notes={notes}
+          onNotesChange={setNotes}
+          coordinates={coordinates}
+          locating={locating}
+          onCaptureGps={captureGps}
+          birdnetInstalled={birdnetInstalled}
+          machineAllowed={machineAllowed}
+          onMachineAllowedChange={(allowed) => {
+            setMachineAllowed(allowed)
+            if (!allowed) setBirdnetResult(null)
+          }}
+          birdnetRunning={birdnetRunning}
+          birdnetResult={birdnetResult}
+          onRunBirdnet={() => void runBirdnetOnTake()}
+          saving={saving}
+          onDiscard={() => void discardTake()}
+          onSave={() => void saveTakeToLibrary()}
+          onUpdateMarkerLabel={(markerId, label) =>
+            setTake((current) =>
+              current
+                ? {
+                    ...current,
+                    markers: current.markers.map((entry) =>
+                      entry.id === markerId ? { ...entry, label } : entry,
+                    ),
+                  }
+                : current,
+            )
+          }
+          onRemoveMarker={(markerId) =>
+            setTake((current) =>
+              current
+                ? {
+                    ...current,
+                    markers: current.markers.filter((entry) => entry.id !== markerId),
+                  }
+                : current,
+            )
+          }
+        />
       )}
 
       {storageNotice && (

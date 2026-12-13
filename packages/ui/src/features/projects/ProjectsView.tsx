@@ -23,6 +23,7 @@ import type {
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
 import { useDraftDialog } from '../../components/draftGuard.js'
+import { slugify } from '../../utils.js'
 
 export interface NewProjectValue {
   title: Project['title']
@@ -786,13 +787,4 @@ function ProjectTemplateEditor({
       </aside>
     </div>
   )
-}
-
-function slugify(value: string): string {
-  return value
-    .toLocaleLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
 }

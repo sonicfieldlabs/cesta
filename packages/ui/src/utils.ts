@@ -1,5 +1,6 @@
 import type {
   Activity,
+  ActorKind,
   AudioAsset,
   Item,
   ListeningRecord,
@@ -8,7 +9,7 @@ import type {
   StableId,
   UserProfile,
 } from '@cesta/domain'
-import { getLocalizedText } from '@cesta/i18n'
+import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
 
 /** BCP-47 tags shared by every date and number rendering in the UI. */
 export const LOCALE_TAGS = { en: 'en-GB', es: 'es-CO' } as const
@@ -186,4 +187,25 @@ export function toLocalDateTimeValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
     date.getHours(),
   )}:${pad(date.getMinutes())}`
+}
+
+/** Lowercase ASCII kebab-case slug for filenames, anchors, and custom field keys. */
+export function slugify(value: string): string {
+  return value
+    .toLocaleLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+const ACTOR_KIND_KEYS: Record<ActorKind, MessageKey> = {
+  human: 'actorKindHuman',
+  collective: 'actorKindCollective',
+  agent: 'actorKindAgent',
+  hybrid: 'actorKindHybrid',
+}
+
+export function actorKindLabel(kind: ActorKind, locale: Locale): string {
+  return translate(locale, ACTOR_KIND_KEYS[kind])
 }

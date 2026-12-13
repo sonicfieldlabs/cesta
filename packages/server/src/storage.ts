@@ -230,7 +230,8 @@ export class LocalFilesystemObjectStore implements ObjectStore {
     await unlink(source)
     this.headCache.delete(temporaryKey)
     const destInfo = await stat(destination).catch(() => null)
-    if (destInfo) this.rememberHead(immutableKey, destInfo, sourceDigest.sizeBytes, sourceDigest.sha256)
+    if (destInfo)
+      this.rememberHead(immutableKey, destInfo, sourceDigest.sizeBytes, sourceDigest.sha256)
     return { key: immutableKey, ...sourceDigest }
   }
 
@@ -373,7 +374,9 @@ export function sniffAudioMime(prefix: Uint8Array): SupportedAudioMime | undefin
   if (
     bytes.length >= 12 &&
     bytes.subarray(4, 8).toString('ascii') === 'ftyp' &&
-    ['M4A ', 'M4B ', 'isom', 'mp41', 'mp42', 'mp4a'].includes(bytes.subarray(8, 12).toString('ascii'))
+    ['M4A ', 'M4B ', 'isom', 'mp41', 'mp42', 'mp4a'].includes(
+      bytes.subarray(8, 12).toString('ascii'),
+    )
   ) {
     return 'audio/mp4'
   }

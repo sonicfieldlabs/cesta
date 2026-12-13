@@ -12,7 +12,13 @@ import {
   type UserProfile,
 } from '@cesta/domain'
 import { useStableCallback } from '../../components/useStableCallback.js'
-import { currentListeningRecords, formatDate, localDateKey, projectName } from '../../utils.js'
+import {
+  actorKindLabel,
+  currentListeningRecords,
+  formatDate,
+  localDateKey,
+  projectName,
+} from '../../utils.js'
 import { translate, type MessageKey } from '@cesta/i18n'
 
 export type ListeningAuthorshipFilter = 'all' | 'human' | 'agentic'
@@ -371,17 +377,6 @@ const AUTHORSHIP_FILTER_KEYS: Record<ListeningAuthorshipFilter, MessageKey> = {
 
 function authorshipFilterLabel(value: ListeningAuthorshipFilter, locale: Locale): string {
   return translate(locale, AUTHORSHIP_FILTER_KEYS[value])
-}
-
-const ACTOR_KIND_KEYS: Record<ActorKind, MessageKey> = {
-  human: 'actorKindHuman',
-  collective: 'actorKindCollective',
-  agent: 'actorKindAgent',
-  hybrid: 'actorKindHybrid',
-}
-
-function actorKindLabel(kind: ActorKind, locale: Locale): string {
-  return translate(locale, ACTOR_KIND_KEYS[kind])
 }
 
 function authorshipLabel(record: ListeningRecord, locale: Locale): string {

@@ -21,11 +21,7 @@ export function openPooledDatabase(
 ): Promise<IDBDatabase> {
   const key = `${name}@${version}`
   const existing = pooledDatabases.get(key)
-  if (
-    existing &&
-    existing.factory === indexedDB &&
-    existing.openFn === indexedDB.open
-  ) {
+  if (existing && existing.factory === indexedDB && existing.openFn === indexedDB.open) {
     return existing.opening
   }
   if (existing) {

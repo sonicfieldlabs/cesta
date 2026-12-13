@@ -197,7 +197,9 @@ describe('hosted attachment cleaning', () => {
     vp8Riff.write('RIFF', 0, 'latin1')
     vp8Riff.writeUInt32LE(4 + vp8Header.length + vp8Payload.length, 4)
     vp8Riff.write('WEBP', 8, 'latin1')
-    expect(cleanAttachment(Buffer.concat([vp8Riff, vp8Header, vp8Payload]), 'image/webp')).toMatchObject({
+    expect(
+      cleanAttachment(Buffer.concat([vp8Riff, vp8Header, vp8Payload]), 'image/webp'),
+    ).toMatchObject({
       width: 320,
       height: 240,
       metadataStripped: true,

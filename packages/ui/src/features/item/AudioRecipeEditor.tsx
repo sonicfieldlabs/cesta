@@ -327,9 +327,7 @@ export function AudioRecipeEditor({
         }
       }
     } else {
-      const valid = selectedChannels
-        .map((ch) => ch - 1)
-        .filter((index) => index >= 0 && index < n)
+      const valid = selectedChannels.map((ch) => ch - 1).filter((index) => index >= 0 && index < n)
       const chosen = valid.length > 0 ? valid : Array.from({ length: n }, (_, index) => index)
       if (mono || chosen.length === 1) {
         const weight = 1 / chosen.length

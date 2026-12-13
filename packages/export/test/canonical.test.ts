@@ -74,7 +74,9 @@ describe('bounded Cesta ZIP handling', () => {
     const centralOffset = view.getUint32(eocd + 16, true)
     view.setUint32(centralOffset + 24, 10, true)
     // Preflight sees only 10 declared bytes, but streaming inflation catches the real 8192 bytes.
-    expect(estimateZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }).uncompressedBytes).toBe(10)
+    expect(
+      estimateZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }).uncompressedBytes,
+    ).toBe(10)
     await expect(
       readZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }),
     ).rejects.toThrow(/size limit/i)

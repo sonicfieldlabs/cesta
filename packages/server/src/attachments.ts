@@ -85,8 +85,10 @@ function readExifOrientation(segment: Buffer): number | undefined {
   const byteOrder = segment.subarray(tiffStart, tiffStart + 2).toString('latin1')
   const littleEndian = byteOrder === 'II'
   if (!littleEndian && byteOrder !== 'MM') return undefined
-  const readU16 = (pos: number) => (littleEndian ? segment.readUInt16LE(pos) : segment.readUInt16BE(pos))
-  const readU32 = (pos: number) => (littleEndian ? segment.readUInt32LE(pos) : segment.readUInt32BE(pos))
+  const readU16 = (pos: number) =>
+    littleEndian ? segment.readUInt16LE(pos) : segment.readUInt16BE(pos)
+  const readU32 = (pos: number) =>
+    littleEndian ? segment.readUInt32LE(pos) : segment.readUInt32BE(pos)
   if (readU16(tiffStart + 2) !== 0x002a) return undefined
   const ifdOffset = readU32(tiffStart + 4)
   const ifdStart = tiffStart + ifdOffset
@@ -188,8 +190,7 @@ function stripJpeg(input: Buffer): CleanedAttachment {
   if (!ended) throw malformed('JPEG has no end-of-image marker.')
   if (orientation !== undefined && orientation >= 2 && orientation <= 8) {
     // Insert right after SOI (and after APP0 JFIF if present) so decoders see orientation first.
-    const insertAt =
-      output.length > 1 && output[1]![0] === 0xff && output[1]![1] === 0xe0 ? 2 : 1
+    const insertAt = output.length > 1 && output[1]![0] === 0xff && output[1]![1] === 0xe0 ? 2 : 1
     output.splice(insertAt, 0, buildOrientationExifApp1(orientation))
   }
   if (orientation !== undefined && orientation >= 5 && orientation <= 8 && width && height) {

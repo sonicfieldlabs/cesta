@@ -27,7 +27,7 @@ import {
   ScoreCapacityError,
   ScoreSourceError,
 } from './scoreClock.js'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaSources } from '@cesta/client'
 import {
   createStableId,
@@ -37,43 +37,33 @@ import {
   type AudioAsset,
   type CodedSilence,
   type Item,
-  type ListeningRecord,
   type ListeningScore,
-  type ListeningTrackCue,
   type Locale,
   type Project,
   type SoundAutomationLane,
   type SoundAutomationParameter,
   type SoundAutomationPoint,
   type SoundTrack,
-  type SoundTrackCue,
   type StableId,
-  type TextTrackCue,
-  type UserProfile,
-  type Workspace,
   type WorkstationCue,
   type WorkstationNote,
   type WorkstationTrack,
   type WorkstationTrackKind,
 } from '@cesta/domain'
-import { getLocalizedText, localizedMessage, translate } from '@cesta/i18n'
+import { getLocalizedText, translate } from '@cesta/i18n'
 import { serializeAttributionProfiles, type PortableAttributionProfile } from '@cesta/export'
 import {
-  loadWorkstationState,
   defaultSoundAutomationLanes,
   defaultSoundTrackMixer,
-  deriveStableId,
   saveListeningScores,
   saveWorkstationState,
   saveWorkstationNotes,
-  seedWorkstationState,
   type ListeningScoreRuntime,
   type SoundCueRuntime,
   type WorkstationState,
 } from '../workstation/store.js'
 import {
   automationLane,
-  automationValueFromVerticalRatio,
   automationValueLabel,
   automationValueToVerticalPercent,
   sortAutomationPoints,
@@ -87,27 +77,58 @@ import {
 } from './playback.js'
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 import { useStableCallback } from '../../components/useStableCallback.js'
-import { formatDuration } from '../../utils.js'
+import { currentListeningRecords, formatDuration, slugify } from '../../utils.js'
+import {
+  activeMomentKey,
+  archiveTabLabel,
+  automationParameterLabel,
+  clampNumber,
+  clampSoundCueSource,
+  createEmptyScore,
+  createLocalNote,
+  cueLabel,
+  DEFAULT_LISTENING_DURATION_MS,
+  DEFAULT_SCORE_DURATION_MS,
+  DEFAULT_SILENCE_DURATION_MS,
+  DEFAULT_TEXT_DURATION_MS,
+  defaultCueRuntime,
+  ensureScoreDuration,
+  ensureSemanticTracks,
+  getLocalStorage,
+  latestListeningRevision,
+  listeningFilterLabel,
+  loadStandaloneState,
+  matchesQuery,
+  positiveAssetDuration,
+  quantizeMs,
+  resolveUniqueAutomationTime,
+  runtimeForCue,
+  safeSoundFades,
+  scoreCues,
+  TRACK_COLORS,
+  trackFor,
+  tracksFor,
+  truncate,
+  upsertCueRuntime,
+  type ArchiveTab,
+  type AudioEntry,
+  type ComposerNoteInput,
+  type ListeningEntry,
+  type ListeningFilter,
+} from './composerHelpers.js'
+import {
+  ArchiveEntryButton,
+  AutomationLaneEditor,
+  DawTimeBands,
+  DawTimelineTicks,
+  NumberField,
+  ScoreTitleInput,
+  SemanticCueClip,
+  SemanticTrackHeader,
+} from './ComposerSubcomponents.js'
+import { ComposerShowcase } from './ComposerShowcase.js'
 
-const TRACK_KINDS = ['text', 'listening', 'sound'] as const
-const TRACK_COLORS: Record<WorkstationTrackKind, string> = {
-  text: '#b86754',
-  listening: '#4f8d78',
-  sound: '#c39138',
-}
-const DEFAULT_SCORE_DURATION_MS = 60_000
-const DEFAULT_TEXT_DURATION_MS = 10_000
-const DEFAULT_LISTENING_DURATION_MS = 12_000
-const DEFAULT_SILENCE_DURATION_MS = 6_000
-const FALLBACK_WORKSPACE_ID = 'urn:uuid:019c0000-0000-7000-8000-000000000001' as StableId
-const FALLBACK_USER_ID = 'urn:uuid:019c0000-0000-7000-8000-000000000002' as StableId
-const FALLBACK_ACTOR_ID = 'urn:uuid:019c0000-0000-7000-8000-000000000003' as StableId
-
-export interface ComposerNoteInput {
-  title?: string
-  body?: string
-  projectId?: StableId
-}
+export type { ComposerNoteInput }
 
 export interface ComposerViewProps {
   onPackage?: (score: ListeningScore, runtime?: ListeningScoreRuntime) => Promise<Uint8Array>
@@ -128,28 +149,22 @@ export interface ComposerViewProps {
 }
 
 type ComposerMode = 'edit' | 'showcase'
-type ArchiveTab = 'sounds' | 'listening' | 'notes'
-type ListeningFilter = 'all' | 'human' | 'agentic'
 type Selection =
   | { type: 'cue'; id: StableId }
   | { type: 'silence'; id: StableId }
   | { type: 'automation'; trackId: StableId; laneId: StableId; pointId: StableId }
   | undefined
 
-interface AudioEntry {
-  item: Item
-  asset: AudioAsset
-}
-
-interface ListeningEntry {
-  item: Item
-  record: ListeningRecord
-}
-
 type AudioContextWindow = Window &
   typeof globalThis & {
     webkitAudioContext?: typeof AudioContext
   }
+
+function archiveTabIcon(tab: ArchiveTab) {
+  if (tab === 'sounds') return <Volume2 aria-hidden="true" />
+  if (tab === 'listening') return <Headphones aria-hidden="true" />
+  return <FileText aria-hidden="true" />
+}
 
 export function ComposerView({
   items,
@@ -2195,1267 +2210,30 @@ export function ComposerView({
             </div>
           </div>
         ) : (
-          <div className="composer-showcase workstation-showcase">
-            <div className="showcase-heading">
-              <div>
-                <Layers3 aria-hidden="true" />
-                <h2>{active.title}</h2>
-              </div>
-              <p>{translate(locale, 'theScoreHoldsTextListeningSound')}</p>
-            </div>
-
-            <div className="showcase-live-state" data-state={showcaseState}>
-              <span>{showcaseStateLabel(showcaseState, locale)}</span>
-              <time ref={showcaseTimeRef}>{formatDuration(playheadMs)}</time>
-            </div>
-
-            <div className="showcase-mix-state" aria-label={translate(locale, 'activeMix')}>
-              <span>
-                {showcaseAudibleSoundCues.length}{' '}
-                {showcaseAudibleSoundCues.length === 1
-                  ? translate(locale, 'audibleSource')
-                  : translate(locale, 'audibleSources')}
-              </span>
-              <span>
-                {activeMixerChannelCount}{' '}
-                {activeMixerChannelCount === 1
-                  ? translate(locale, 'openChannel')
-                  : translate(locale, 'openChannels')}
-              </span>
-              <span>{translate(locale, 'automatedStereoField')}</span>
-            </div>
-
-            <div className="showcase-active-content" aria-live="polite" aria-atomic="true">
-              {activeTextCues.map((cue) => {
-                const note = noteById.get(cue.noteId)
-                return note ? (
-                  <article className="showcase-text-cue" key={cue.id}>
-                    {note.title ? <h3>{note.title}</h3> : null}
-                    <p>{note.body}</p>
-                  </article>
-                ) : null
-              })}
-              {activeListeningCues.map((cue) => {
-                const entry = listeningById.get(cue.listeningRecordId)
-                return entry ? (
-                  <button
-                    className="showcase-listening-cue"
-                    type="button"
-                    key={cue.id}
-                    onClick={() => onOpenItem(entry.item.id)}
-                  >
-                    <Headphones aria-hidden="true" />
-                    <span>
-                      <strong>{entry.record.title ?? entry.item.title}</strong>
-                      <small>{entry.record.body}</small>
-                    </span>
-                  </button>
-                ) : null
-              })}
-              {activeSilences.map((silence) => (
-                <article className="showcase-coded-silence" key={silence.id}>
-                  <strong>{silence.label}</strong>
-                  {silence.description ? <p>{silence.description}</p> : null}
-                </article>
-              ))}
-              {activeTextCues.length === 0 &&
-              activeListeningCues.length === 0 &&
-              activeSilences.length === 0 ? (
-                <p className="showcase-empty-moment">
-                  {showcaseState === 'sound-active'
-                    ? translate(locale, 'soundOccupiesThisMomentWithoutOverlaid')
-                    : translate(locale, 'theTimelineContinuesInNaturalSilence')}
-                </p>
-              ) : null}
-            </div>
-
-            {Object.values(mediaErrors).length > 0 ? (
-              <div className="showcase-media-warning" role="status">
-                <strong>{translate(locale, 'unavailableSources')}</strong>
-                <span>{[...new Set(Object.values(mediaErrors))].join(' ')}</span>
-              </div>
-            ) : null}
-
-            <button
-              className="showcase-canvas"
-              type="button"
-              onClick={seek}
-              aria-label={translate(locale, 'combinedTimeline')}
-            >
-              {allCues.map((cue, index) => (
-                <span
-                  className="showcase-layer"
-                  data-kind={cue.kind}
-                  key={cue.id}
-                  style={{
-                    left: `${(cue.startMs / durationMs) * 100}%`,
-                    width: `${(cue.durationMs / durationMs) * 100}%`,
-                    color: TRACK_COLORS[cue.kind],
-                  }}
-                >
-                  {cue.kind === 'sound' ? <WaveformGlyph seed={index} /> : null}
-                </span>
-              ))}
-              {active.codedSilences.map((silence) => (
-                <span
-                  className="showcase-silence-marker"
-                  key={silence.id}
-                  style={{
-                    left: `${(silence.startMs / durationMs) * 100}%`,
-                    width: `${(silence.durationMs / durationMs) * 100}%`,
-                  }}
-                />
-              ))}
-              <span
-                ref={showcasePlayheadRef}
-                className="composer-playhead"
-                style={{ left: `${(playheadMs / durationMs) * 100}%` }}
-              />
-            </button>
-
-            <div className="showcase-cues">
-              {allCues.map((cue) => {
-                return (
-                  <button type="button" key={cue.id} onClick={() => seekTo(cue.startMs)}>
-                    <span style={{ background: TRACK_COLORS[cue.kind] }} />
-                    <strong>{cueLabel(cue, noteById, listeningById, audioById, locale)}</strong>
-                    <small>
-                      {formatDuration(cue.startMs)}–{formatDuration(cue.startMs + cue.durationMs)}
-                    </small>
-                  </button>
-                )
-              })}
-            </div>
-            <p className="showcase-note">
-              <AudioLines aria-hidden="true" />
-              {translate(locale, 'liveViewCestaPlaysTheSources')}
-            </p>
-          </div>
+          <ComposerShowcase
+            active={active}
+            locale={locale}
+            durationMs={durationMs}
+            playheadMs={playheadMs}
+            showcaseState={showcaseState}
+            showcaseAudibleSoundCues={showcaseAudibleSoundCues}
+            activeMixerChannelCount={activeMixerChannelCount}
+            activeTextCues={activeTextCues}
+            activeListeningCues={activeListeningCues}
+            activeSilences={activeSilences}
+            allCues={allCues}
+            noteById={noteById}
+            listeningById={listeningById}
+            audioById={audioById}
+            mediaErrors={mediaErrors}
+            showcaseTimeRef={showcaseTimeRef}
+            showcasePlayheadRef={showcasePlayheadRef}
+            onOpenItem={onOpenItem}
+            onSeek={seek}
+            onSeekTo={seekTo}
+          />
         )}
       </div>
     </section>
   )
-}
-
-function ScoreTitleInput({
-  title,
-  locale,
-  onCommit,
-}: {
-  title: string
-  locale: Locale
-  onCommit: (title: string) => void
-}) {
-  const [draft, setDraft] = useState(title)
-  const commit = () => {
-    const next = draft.trim()
-    if (!next) setDraft(title)
-    else if (next !== title) onCommit(next)
-  }
-  return (
-    <input
-      aria-label={translate(locale, 'compositionTitle')}
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
-        if (event.key === 'Escape') {
-          setDraft(title)
-          event.currentTarget.blur()
-        }
-      }}
-    />
-  )
-}
-
-const SemanticTrackHeader = memo(function SemanticTrackHeader({
-  track,
-  index,
-  locale,
-  selectedCue,
-  selectedTrack,
-  playing,
-  trackSoloActive,
-  noteById,
-  listeningById,
-  audioById,
-  onSelect,
-  onSelectTrack,
-  onOpenItem,
-  onUpdateMixer,
-  onAddAutomationPoint,
-  onRemoveTrack,
-}: {
-  track: WorkstationTrack
-  index: number
-  locale: Locale
-  selectedCue?: WorkstationCue
-  selectedTrack: boolean
-  playing: boolean
-  trackSoloActive: boolean
-  noteById: Map<StableId, WorkstationNote>
-  listeningById: Map<StableId, ListeningEntry>
-  audioById: Map<StableId, AudioEntry>
-  onSelect: (cue: WorkstationCue) => void
-  onSelectTrack: (trackId: StableId) => void
-  onOpenItem: (id: StableId) => void
-  onUpdateMixer: (trackId: StableId, update: Partial<SoundTrack['mixer']>) => void
-  onAddAutomationPoint: (trackId: StableId, parameter: SoundAutomationParameter) => void
-  onRemoveTrack: (trackId: StableId) => void
-}) {
-  const selectedInTrack = selectedTrack || selectedCue?.trackId === track.id
-  const trackAudible = track.kind === 'sound' && trackIsAudible(track, trackSoloActive)
-  return (
-    <article
-      className="daw-track-header semantic-track-header"
-      data-selected={selectedInTrack}
-      data-track-kind={track.kind}
-      data-muted={track.kind === 'sound' && track.mixer.muted}
-      style={{ '--track-color': TRACK_COLORS[track.kind] } as React.CSSProperties}
-    >
-      <button
-        className="daw-track-title"
-        type="button"
-        onClick={() => {
-          if (track.kind === 'sound') onSelectTrack(track.id)
-          else if (track.cues[0]) onSelect(track.cues[0])
-        }}
-      >
-        <span>{String(index + 1).padStart(2, '0')}</span>
-        <strong>{track.name}</strong>
-      </button>
-      <span className="semantic-track-kind">{trackKindLabel(track.kind, locale)}</span>
-      {track.kind === 'sound' ? (
-        <div
-          className="daw-track-mixer"
-          aria-label={`${track.name} ${translate(locale, 'mixerChannel')}`}
-        >
-          <div className="daw-mixer-switches">
-            <button
-              type="button"
-              aria-label={`${translate(locale, 'mute')} ${track.name}`}
-              aria-pressed={track.mixer.muted}
-              data-active={track.mixer.muted}
-              onClick={() => onUpdateMixer(track.id, { muted: !track.mixer.muted })}
-            >
-              M
-            </button>
-            <button
-              type="button"
-              aria-label={`Solo ${track.name}`}
-              aria-pressed={track.mixer.solo}
-              data-active={track.mixer.solo}
-              onClick={() => onUpdateMixer(track.id, { solo: !track.mixer.solo })}
-            >
-              S
-            </button>
-            <span className="daw-meter" data-active={playing && trackAudible} aria-hidden="true">
-              {Array.from({ length: 5 }, (_, meterIndex) => (
-                <i key={meterIndex} />
-              ))}
-            </span>
-          </div>
-          <label className="daw-mixer-control">
-            <span>{translate(locale, 'volume')}</span>
-            <input
-              type="range"
-              min={SOUND_AUTOMATION_LIMITS.volume.min}
-              max={SOUND_AUTOMATION_LIMITS.volume.max}
-              step="0.5"
-              value={track.mixer.gainDb}
-              aria-label={`${translate(locale, 'volume')} ${track.name}`}
-              onChange={(event) => onUpdateMixer(track.id, { gainDb: Number(event.target.value) })}
-            />
-            <output>{formatSignedDb(track.mixer.gainDb)}</output>
-          </label>
-          <label className="daw-mixer-control">
-            <span>{translate(locale, 'pan')}</span>
-            <input
-              type="range"
-              min={SOUND_AUTOMATION_LIMITS.pan.min}
-              max={SOUND_AUTOMATION_LIMITS.pan.max}
-              step="0.01"
-              value={track.mixer.pan}
-              aria-label={`${translate(locale, 'pan')} ${track.name}`}
-              onChange={(event) => onUpdateMixer(track.id, { pan: Number(event.target.value) })}
-            />
-            <output>{automationValueLabel('pan', track.mixer.pan)}</output>
-          </label>
-          <div className="daw-automation-actions">
-            <button
-              type="button"
-              onClick={() => onAddAutomationPoint(track.id, 'volume')}
-              aria-label={`+ Vol · ${translate(locale, 'addVolumePointTo')} ${track.name}`}
-            >
-              + Vol
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddAutomationPoint(track.id, 'pan')}
-              aria-label={`+ Pan · ${translate(locale, 'addPanPointTo')} ${track.name}`}
-            >
-              + Pan
-            </button>
-            <span>
-              {track.cues.length}{' '}
-              {translate(locale, track.cues.length === 1 ? 'cueWord' : 'cueWords')}
-            </span>
-            {track.cues.length === 0 ? (
-              <button
-                type="button"
-                className="daw-remove-track"
-                onClick={() => onRemoveTrack(track.id)}
-                aria-label={`${translate(locale, 'removeEmptyTrack')} ${track.name}`}
-              >
-                <Trash2 aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : (
-        <div className="semantic-track-summary">
-          {track.kind === 'text' ? (
-            <FileText aria-hidden="true" />
-          ) : (
-            <Headphones aria-hidden="true" />
-          )}
-          <span>
-            {track.cues.length} {translate(locale, 'timedCues')}
-          </span>
-          {track.cues.slice(0, 2).map((cue) => {
-            const itemId = cueItemId(cue, listeningById, audioById)
-            return (
-              <button
-                type="button"
-                key={cue.id}
-                onClick={() => onSelect(cue)}
-                onDoubleClick={() => itemId && onOpenItem(itemId)}
-              >
-                {truncate(cueLabel(cue, noteById, listeningById, audioById, locale), 28)}
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </article>
-  )
-})
-
-const AutomationLaneEditor = memo(function AutomationLaneEditor({
-  track,
-  lane,
-  durationMs,
-  locale,
-  selectedPointId,
-  onAddPoint,
-  onSelectPoint,
-  onUpdatePoint,
-  onRemovePoint,
-  onBeginDrag,
-}: {
-  track: SoundTrack
-  lane: SoundAutomationLane
-  durationMs: number
-  locale: Locale
-  selectedPointId?: StableId
-  onAddPoint: (
-    trackId: StableId,
-    parameter: SoundAutomationParameter,
-    timeMs?: number,
-    value?: number,
-  ) => void
-  onSelectPoint: (trackId: StableId, laneId: StableId, point: SoundAutomationPoint) => void
-  onUpdatePoint: (
-    trackId: StableId,
-    laneId: StableId,
-    pointId: StableId,
-    values: { timeMs?: number; value?: number },
-  ) => void
-  onRemovePoint: (trackId: StableId, laneId: StableId, pointId: StableId) => void
-  onBeginDrag: (
-    event: React.PointerEvent<HTMLButtonElement>,
-    track: SoundTrack,
-    lane: SoundAutomationLane,
-    point: SoundAutomationPoint,
-  ) => void
-}) {
-  const label = automationParameterLabel(lane.parameter, locale)
-  const points = lane.points
-    .map(
-      (point) =>
-        `${(point.timeMs / durationMs) * 100},${automationValueToVerticalPercent(lane.parameter, point.value)}`,
-    )
-    .join(' ')
-  return (
-    <div
-      className="daw-automation-lane"
-      data-parameter={lane.parameter}
-      role="group"
-      aria-label={`${track.name} ${label}`}
-      onDoubleClick={(event) => {
-        if (event.target !== event.currentTarget) return
-        const bounds = event.currentTarget.getBoundingClientRect()
-        onAddPoint(
-          track.id,
-          lane.parameter,
-          ((event.clientX - bounds.left) / bounds.width) * durationMs,
-          automationValueFromVerticalRatio(
-            lane.parameter,
-            (event.clientY - bounds.top) / bounds.height,
-          ),
-        )
-      }}
-    >
-      <div className="daw-automation-lane-heading">
-        <span>{label}</span>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            onAddPoint(track.id, lane.parameter)
-          }}
-          aria-label={translate(locale, 'addPointAtThePlayhead')}
-        >
-          +
-        </button>
-      </div>
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {points ? (
-          <polyline points={points} vectorEffect="non-scaling-stroke" />
-        ) : (
-          <line x1="0" y1="50" x2="100" y2="50" />
-        )}
-      </svg>
-      {lane.points.map((point) => (
-        <button
-          type="button"
-          className="daw-automation-point"
-          key={point.id}
-          data-selected={point.id === selectedPointId}
-          style={{
-            left: `${(point.timeMs / durationMs) * 100}%`,
-            top: `${automationValueToVerticalPercent(lane.parameter, point.value)}%`,
-          }}
-          title={`${formatDuration(point.timeMs)} · ${automationValueLabel(lane.parameter, point.value)}`}
-          aria-label={`${label}, ${formatDuration(point.timeMs)}, ${automationValueLabel(lane.parameter, point.value)}`}
-          onClick={(event) => {
-            event.stopPropagation()
-            onSelectPoint(track.id, lane.id, point)
-          }}
-          onPointerDown={(event) => onBeginDrag(event, track, lane, point)}
-          onKeyDown={(event) => {
-            const timeStep = event.shiftKey ? 1_000 : 100
-            const valueStep = lane.parameter === 'volume' ? 0.5 : 0.05
-            if (event.key === 'Delete' || event.key === 'Backspace') {
-              event.preventDefault()
-              onRemovePoint(track.id, lane.id, point.id)
-            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-              event.preventDefault()
-              onUpdatePoint(track.id, lane.id, point.id, {
-                timeMs: point.timeMs + (event.key === 'ArrowLeft' ? -timeStep : timeStep),
-              })
-            } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-              event.preventDefault()
-              onUpdatePoint(track.id, lane.id, point.id, {
-                value: point.value + (event.key === 'ArrowUp' ? valueStep : -valueStep),
-              })
-            }
-          }}
-        />
-      ))}
-    </div>
-  )
-})
-
-const SemanticCueClip = memo(function SemanticCueClip({
-  cue,
-  index,
-  selected,
-  pixelsPerSecond,
-  visualMode,
-  locale,
-  noteById,
-  listeningById,
-  audioById,
-  mediaBaseUrl,
-  resolveMediaSources,
-  onPointerDown,
-  onSelect,
-}: {
-  cue: WorkstationCue
-  index: number
-  selected: boolean
-  pixelsPerSecond: number
-  visualMode: 'waveform' | 'spectrogram'
-  locale: Locale
-  noteById: Map<StableId, WorkstationNote>
-  listeningById: Map<StableId, ListeningEntry>
-  audioById: Map<StableId, AudioEntry>
-  mediaBaseUrl: string
-  resolveMediaSources?: (item: Item, asset: AudioAsset) => MediaSources
-  onPointerDown: (event: React.PointerEvent<HTMLElement>, cue: WorkstationCue) => void
-  onSelect: (cue: WorkstationCue) => void
-}) {
-  const label = cueLabel(cue, noteById, listeningById, audioById, locale)
-  const audioEntry = cue.kind === 'sound' ? audioById.get(cue.audioAssetId) : undefined
-  const media = audioEntry
-    ? resolveLayerMedia(audioEntry.item, audioEntry.asset, mediaBaseUrl, resolveMediaSources)
-    : undefined
-  const visualUrl =
-    visualMode === 'spectrogram'
-      ? (media?.spectrogramUrl ?? media?.waveformUrl)
-      : media?.waveformUrl
-  const fadeInPercent =
-    cue.kind === 'sound' && cue.fadeIn
-      ? Math.min(100, (cue.fadeIn.durationMs / cue.durationMs) * 100)
-      : 0
-  const fadeOutPercent =
-    cue.kind === 'sound' && cue.fadeOut
-      ? Math.min(100, (cue.fadeOut.durationMs / cue.durationMs) * 100)
-      : 0
-
-  return (
-    <div
-      className="daw-clip semantic-cue-clip"
-      role="button"
-      tabIndex={0}
-      data-selected={selected}
-      data-kind={cue.kind}
-      data-visual={visualMode}
-      style={
-        {
-          left: (cue.startMs / 1_000) * pixelsPerSecond,
-          width: Math.max(28, (cue.durationMs / 1_000) * pixelsPerSecond),
-          '--track-color': TRACK_COLORS[cue.kind],
-          '--fade-in': `${fadeInPercent}%`,
-          '--fade-out': `${fadeOutPercent}%`,
-        } as React.CSSProperties
-      }
-      aria-description={translate(locale, 'cueTimingHint')}
-      onPointerDown={(event) => onPointerDown(event, cue)}
-      onFocus={() => onSelect(cue)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          onSelect(cue)
-        }
-      }}
-    >
-      <div className="daw-clip-label">
-        <strong>{label}</strong>{' '}
-        <span>
-          {formatDuration(cue.startMs)} · {formatDuration(cue.durationMs)}
-        </span>
-      </div>
-      {cue.kind === 'sound' ? <WaveformGlyph seed={index} /> : null}
-      {cue.kind === 'text' ? (
-        <p className="semantic-cue-copy">{truncate(noteById.get(cue.noteId)?.body ?? '', 180)}</p>
-      ) : null}
-      {cue.kind === 'listening' ? (
-        <p className="semantic-cue-copy">
-          {truncate(listeningById.get(cue.listeningRecordId)?.record.body ?? '', 180)}
-        </p>
-      ) : null}
-      {visualUrl ? (
-        <img
-          className="daw-clip-visual"
-          src={visualUrl}
-          alt=""
-          draggable={false}
-          onError={(event) => {
-            event.currentTarget.hidden = true
-          }}
-        />
-      ) : null}
-      {cue.kind === 'sound' ? (
-        <svg
-          className="daw-fade-envelope"
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <polyline
-            points={`0,98 ${fadeInPercent},5 ${100 - fadeOutPercent},5 100,98`}
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
-      ) : null}
-    </div>
-  )
-})
-
-const ArchiveEntryButton = memo(function ArchiveEntryButton({
-  title,
-  meta,
-  badge,
-  ariaLabel,
-  kind,
-  referenceId,
-  onAdd,
-}: {
-  title: string
-  meta: string
-  badge: string
-  ariaLabel: string
-  kind: WorkstationTrackKind
-  referenceId: StableId
-  onAdd: (kind: WorkstationTrackKind, referenceId: StableId) => void
-}) {
-  return (
-    <button
-      type="button"
-      className="composer-archive-entry"
-      onClick={() => onAdd(kind, referenceId)}
-    >
-      <span>{badge}</span>
-      <strong>{title}</strong>
-      <small>{meta}</small>
-      <span className="sr-only">{ariaLabel}</span>
-      <Plus aria-hidden="true" />
-    </button>
-  )
-})
-
-const DawTimelineTicks = memo(function DawTimelineTicks({
-  duration,
-  zoom,
-}: {
-  duration: number
-  zoom: number
-}) {
-  const step = zoom >= 1.8 ? 5 : 10
-  const ticks = Array.from({ length: Math.floor(duration / step) + 1 }, (_, index) => index * step)
-  return (
-    <span className="daw-ruler-ticks" aria-hidden="true">
-      {ticks.map((seconds) => (
-        <i key={seconds} style={{ left: `${(seconds / duration) * 100}%` }}>
-          {formatDuration(seconds * 1_000)}
-        </i>
-      ))}
-    </span>
-  )
-})
-
-const DawTimeBands = memo(function DawTimeBands({
-  duration,
-  zoom,
-}: {
-  duration: number
-  zoom: number
-}) {
-  const step = zoom >= 1.8 ? 5 : 10
-  const count = Math.ceil(duration / step)
-  return (
-    <span className="daw-time-bands" aria-hidden="true">
-      {Array.from({ length: count }, (_, index) => (
-        <i
-          key={index}
-          style={{
-            left: `${((index * step) / duration) * 100}%`,
-            width: `${(step / duration) * 100}%`,
-          }}
-        />
-      ))}
-    </span>
-  )
-})
-
-const WaveformGlyph = memo(function WaveformGlyph({ seed }: { seed: number }) {
-  const points = Array.from({ length: 44 }, (_, index) => {
-    const x = (index / 43) * 100
-    const amplitude = 8 + ((index * 17 + seed * 13) % 23)
-    const direction = index % 2 ? 1 : -1
-    return `${x.toFixed(2)},${(50 + direction * amplitude).toFixed(2)}`
-  }).join(' ')
-  return (
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-      <polyline
-        points={points}
-        fill="none"
-        stroke="currentColor"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  )
-})
-
-function NumberField({
-  label,
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  label: string
-  value: number
-  min: number
-  max?: number
-  onChange: (value: number) => void
-}) {
-  // Clearing the input to retype must not immediately clamp the value to the
-  // minimum; the empty state lives locally and commits on blur.
-  const [draft, setDraft] = useState<string>()
-  return (
-    <label>
-      <span>{label}</span>
-      <input
-        type="number"
-        aria-label={label}
-        min={min}
-        {...(max === undefined ? {} : { max })}
-        step="0.1"
-        value={draft ?? round(value)}
-        onChange={(event) => {
-          const next = event.target.value
-          if (next === '' || Number.isNaN(Number(next))) {
-            setDraft(next)
-            return
-          }
-          setDraft(undefined)
-          onChange(clampNumber(Number(next), min, max))
-        }}
-        onBlur={() => setDraft(undefined)}
-      />
-    </label>
-  )
-}
-
-function loadStandaloneState(
-  items: Item[],
-  projects: Project[],
-  locale: Locale,
-  createdByUserId?: StableId,
-): WorkstationState {
-  const sources = fallbackSources(items, projects, locale)
-  const storage = getLocalStorage()
-  const loaded = storage ? loadWorkstationState(storage, sources) : seedWorkstationState(sources)
-  const scores = loaded.scores.length
-    ? loaded.scores.map((score) => ensureSemanticTracks(score, locale))
-    : [createEmptyScore(items, projects, locale, 1, createdByUserId)]
-  return { ...loaded, scores }
-}
-
-function fallbackSources(items: Item[], projects: Project[], locale: Locale) {
-  const now = new Date().toISOString()
-  const project = projects[0]
-  const workspaceId = project?.workspaceId ?? FALLBACK_WORKSPACE_ID
-  const createdByUserId = project?.createdByUserId ?? items[0]?.createdByUserId ?? FALLBACK_USER_ID
-  const createdAt = project?.createdAt ?? items[0]?.createdAt ?? now
-  const updatedAt = project?.updatedAt ?? items[0]?.updatedAt ?? createdAt
-  const workspace: Workspace = {
-    id: workspaceId,
-    name: localizedMessage(locale, 'localCestaWorkstation'),
-    defaultLanguage: locale,
-    createdAt,
-    updatedAt,
-  }
-  const user: UserProfile = {
-    id: createdByUserId,
-    workspaceId,
-    actorId: FALLBACK_ACTOR_ID,
-    displayName: translate(locale, 'localListener'),
-    locale,
-    status: 'active',
-    createdAt,
-    updatedAt,
-  }
-  return { items, users: [user], workspace }
-}
-
-function createEmptyScore(
-  items: Item[],
-  projects: Project[],
-  locale: Locale,
-  sequence: number,
-  creatorOverride?: StableId,
-): ListeningScore {
-  const now = new Date().toISOString()
-  const scoreId = createStableId()
-  const workspaceId = projects[0]?.workspaceId ?? FALLBACK_WORKSPACE_ID
-  const createdByUserId =
-    creatorOverride ?? projects[0]?.createdByUserId ?? items[0]?.createdByUserId ?? FALLBACK_USER_ID
-  const textTrackId = createStableId()
-  const listeningTrackId = createStableId()
-  const soundTrackId = createStableId()
-  const score: ListeningScore = {
-    id: scoreId,
-    workspaceId,
-    title: translate(locale, 'scoreSequence', { sequence }),
-    description: translate(locale, 'aListeningSituationComposedWithText'),
-    durationMs: DEFAULT_SCORE_DURATION_MS,
-    tracks: [
-      {
-        id: textTrackId,
-        scoreId,
-        kind: 'text',
-        name: trackKindLabel('text', locale),
-        order: 0,
-        cues: [],
-      },
-      {
-        id: listeningTrackId,
-        scoreId,
-        kind: 'listening',
-        name: trackKindLabel('listening', locale),
-        order: 1,
-        cues: [],
-      },
-      {
-        id: soundTrackId,
-        scoreId,
-        kind: 'sound',
-        name: trackKindLabel('sound', locale),
-        order: 2,
-        mixer: defaultSoundTrackMixer(),
-        automationLanes: defaultSoundAutomationLanes(soundTrackId, () => createStableId()),
-        cues: [],
-      },
-    ],
-    codedSilences: [],
-    createdByUserId,
-    createdAt: now,
-    updatedAt: now,
-    revision: 1,
-  }
-  return score
-}
-
-function activeMomentKey(score: ListeningScore, ms: number): string {
-  const parts: string[] = []
-  for (const track of score.tracks) {
-    for (const cue of track.cues) {
-      if (isCueActive(cue, ms)) parts.push(cue.id)
-    }
-  }
-  for (const silence of score.codedSilences) {
-    if (isCueActive(silence, ms)) parts.push(silence.id)
-  }
-  return parts.join(',')
-}
-
-function ensureSemanticTracks(score: ListeningScore, locale: Locale): ListeningScore {
-  let changed = false
-  const tracks = score.tracks.map((track) => {
-    const normalized = normalizeComposerTrack(track, score.id, locale)
-    if (normalized !== track) changed = true
-    return normalized
-  })
-  for (const kind of TRACK_KINDS) {
-    if (tracks.some((track) => track.kind === kind)) continue
-    changed = true
-    const trackId = deriveStableId(score.id, `composer-${kind}-track`)
-    tracks.push(
-      kind === 'sound'
-        ? {
-            id: trackId,
-            scoreId: score.id,
-            kind,
-            name: trackKindLabel(kind, locale),
-            order: tracks.length,
-            mixer: defaultSoundTrackMixer(),
-            automationLanes: defaultSoundAutomationLanes(trackId, (parameter) =>
-              deriveStableId(trackId, `${parameter}-automation`),
-            ),
-            cues: [],
-          }
-        : {
-            id: trackId,
-            scoreId: score.id,
-            kind,
-            name: trackKindLabel(kind, locale),
-            order: tracks.length,
-            cues: [],
-          },
-    )
-  }
-  const orderedTracks = tracks.map((track, order) => {
-    if (track.order === order) return track
-    changed = true
-    return { ...track, order }
-  }) as WorkstationTrack[]
-  const base = changed ? { ...score, tracks: orderedTracks } : score
-  return ensureScoreDuration(base, score.durationMs)
-}
-
-function normalizeComposerTrack(
-  track: WorkstationTrack,
-  scoreId: StableId,
-  locale: Locale,
-): WorkstationTrack {
-  const name = track.name.trim() || trackKindLabel(track.kind, locale)
-  let cuesChanged = false
-  const cues = track.cues.map((cue, order) => {
-    if (cue.trackId === track.id && cue.order === order) return cue
-    cuesChanged = true
-    return { ...cue, trackId: track.id, order }
-  })
-  if (track.kind === 'text') {
-    if (!cuesChanged && track.scoreId === scoreId && track.name === name) return track
-    return { ...track, scoreId, name, cues: cues as TextTrackCue[] }
-  }
-  if (track.kind === 'listening') {
-    if (!cuesChanged && track.scoreId === scoreId && track.name === name) return track
-    return { ...track, scoreId, name, cues: cues as ListeningTrackCue[] }
-  }
-  let lanesChanged = false
-  const automationLanes = track.automationLanes.map((lane, order) => {
-    const sorted = sortAutomationPoints(lane.points)
-    const pointsSame =
-      sorted.length === lane.points.length &&
-      sorted.every((point, index) => point === lane.points[index] && point.laneId === lane.id)
-    if (pointsSame && lane.trackId === track.id && lane.order === order) return lane
-    lanesChanged = true
-    return {
-      ...lane,
-      trackId: track.id,
-      order,
-      points: sorted.map((point) =>
-        point.laneId === lane.id ? point : { ...point, laneId: lane.id },
-      ),
-    }
-  })
-  if (!cuesChanged && !lanesChanged && track.scoreId === scoreId && track.name === name) {
-    return track
-  }
-  return {
-    ...track,
-    scoreId,
-    name,
-    cues: cues as SoundTrackCue[],
-    automationLanes,
-  }
-}
-
-function ensureScoreDuration(score: ListeningScore, requestedDurationMs: number): ListeningScore {
-  const latestCueEnd = score.tracks.reduce(
-    (latest, track) =>
-      track.cues.reduce(
-        (trackLatest, cue) => Math.max(trackLatest, cue.startMs + cue.durationMs),
-        latest,
-      ),
-    0,
-  )
-  const latestSilenceEnd = score.codedSilences.reduce(
-    (latest, silence) => Math.max(latest, silence.startMs + silence.durationMs),
-    0,
-  )
-  const durationMs = Math.max(1, Math.round(requestedDurationMs), latestCueEnd, latestSilenceEnd)
-  if (score.durationMs === durationMs) return score
-  return {
-    ...score,
-    durationMs,
-  }
-}
-
-function trackFor<Kind extends WorkstationTrackKind>(
-  score: ListeningScore,
-  kind: Kind,
-): Extract<WorkstationTrack, { kind: Kind }> {
-  return score.tracks.find(
-    (track): track is Extract<WorkstationTrack, { kind: Kind }> => track.kind === kind,
-  )!
-}
-
-function tracksFor<Kind extends WorkstationTrackKind>(
-  score: ListeningScore,
-  kind: Kind,
-): Array<Extract<WorkstationTrack, { kind: Kind }>> {
-  return score.tracks.filter(
-    (track): track is Extract<WorkstationTrack, { kind: Kind }> => track.kind === kind,
-  )
-}
-
-function cuesForTrack(track: WorkstationTrack): WorkstationCue[] {
-  return track.cues as WorkstationCue[]
-}
-
-function scoreCues(score: ListeningScore): WorkstationCue[] {
-  return score.tracks.reduce<WorkstationCue[]>(
-    (cues, track) => [...cues, ...cuesForTrack(track)],
-    [],
-  )
-}
-
-function createLocalNote(
-  input: ComposerNoteInput,
-  score: ListeningScore | undefined,
-  items: Item[],
-  projects: Project[],
-  locale: Locale,
-  creatorOverride?: StableId,
-): WorkstationNote {
-  const now = new Date().toISOString()
-  return {
-    id: createStableId(),
-    workspaceId: score?.workspaceId ?? projects[0]?.workspaceId ?? FALLBACK_WORKSPACE_ID,
-    projectId: input.projectId,
-    title: input.title,
-    body: input.body?.trim() || translate(locale, 'listeningNote'),
-    language: locale,
-    tags: [],
-    createdByUserId:
-      creatorOverride ??
-      score?.createdByUserId ??
-      projects[0]?.createdByUserId ??
-      items[0]?.createdByUserId ??
-      FALLBACK_USER_ID,
-    createdAt: now,
-    updatedAt: now,
-    revision: 1,
-  }
-}
-
-function defaultCueRuntime(cueId: StableId): SoundCueRuntime {
-  return {
-    cueId,
-    gainDb: 0,
-    muted: false,
-    solo: false,
-    normalized: false,
-    color: TRACK_COLORS.sound,
-  }
-}
-
-function runtimeForCue(
-  cueId: StableId,
-  runtime: ListeningScoreRuntime | undefined,
-): SoundCueRuntime {
-  return runtime?.soundCues.find((entry) => entry.cueId === cueId) ?? defaultCueRuntime(cueId)
-}
-
-function upsertCueRuntime(
-  runtimes: ListeningScoreRuntime[],
-  scoreId: StableId,
-  cueRuntime: SoundCueRuntime,
-): ListeningScoreRuntime[] {
-  const scoreRuntime = runtimes.find((runtime) => runtime.scoreId === scoreId)
-  if (!scoreRuntime) return [...runtimes, { scoreId, soundCues: [cueRuntime] }]
-  const exists = scoreRuntime.soundCues.some((entry) => entry.cueId === cueRuntime.cueId)
-  return runtimes.map((runtime) =>
-    runtime.scoreId === scoreId
-      ? {
-          ...runtime,
-          soundCues: exists
-            ? runtime.soundCues.map((entry) =>
-                entry.cueId === cueRuntime.cueId ? cueRuntime : entry,
-              )
-            : [...runtime.soundCues, cueRuntime],
-        }
-      : runtime,
-  )
-}
-
-function safeSoundFades(cue: SoundTrackCue, durationMs: number) {
-  let fadeInMs = Math.min(cue.fadeIn?.durationMs ?? 0, durationMs)
-  let fadeOutMs = Math.min(cue.fadeOut?.durationMs ?? 0, durationMs)
-  if (fadeInMs + fadeOutMs > durationMs) {
-    fadeInMs = Math.min(fadeInMs, Math.floor(durationMs / 2))
-    fadeOutMs = Math.min(fadeOutMs, durationMs - fadeInMs)
-  }
-  return {
-    fadeIn:
-      fadeInMs > 0
-        ? { durationMs: fadeInMs, curve: cue.fadeIn?.curve ?? ('linear' as const) }
-        : undefined,
-    fadeOut:
-      fadeOutMs > 0
-        ? { durationMs: fadeOutMs, curve: cue.fadeOut?.curve ?? ('linear' as const) }
-        : undefined,
-  }
-}
-
-function clampSoundCueSource(
-  cue: SoundTrackCue,
-  requestedSourceStartMs: number,
-  sourceDurationMs: number | undefined,
-): SoundTrackCue {
-  const sourceStartMs =
-    sourceDurationMs === undefined
-      ? Math.max(0, requestedSourceStartMs)
-      : Math.min(Math.max(0, requestedSourceStartMs), Math.max(0, sourceDurationMs - 1))
-  const durationMs =
-    sourceDurationMs === undefined
-      ? cue.durationMs
-      : Math.min(cue.durationMs, Math.max(1, sourceDurationMs - sourceStartMs))
-  return {
-    ...cue,
-    sourceStartMs,
-    sourceEndMs: sourceStartMs + durationMs,
-    durationMs,
-    ...safeSoundFades(cue, durationMs),
-  }
-}
-
-function positiveAssetDuration(asset: AudioAsset): number {
-  const durationMs = asset.durationMs
-  if (durationMs !== undefined && Number.isSafeInteger(durationMs) && durationMs > 0) {
-    return durationMs
-  }
-  return 30_000
-}
-
-function currentListeningRecords(item: Item): ListeningRecord[] {
-  const revisedIds = new Set(
-    item.listeningRecords.flatMap((record) =>
-      record.revisesRecordId ? [record.revisesRecordId] : [],
-    ),
-  )
-  return item.listeningRecords.filter((record) => !revisedIds.has(record.id))
-}
-
-function latestListeningRevision(item: Item, recordId: StableId): ListeningRecord | undefined {
-  let current = item.listeningRecords.find((record) => record.id === recordId)
-  const visited = new Set<StableId>()
-  while (current && !visited.has(current.id)) {
-    visited.add(current.id)
-    const next = item.listeningRecords.find((record) => record.revisesRecordId === current?.id)
-    if (!next) return current
-    current = next
-  }
-  return current
-}
-
-function cueLabel(
-  cue: WorkstationCue | CodedSilence,
-  noteById: Map<StableId, WorkstationNote>,
-  listeningById: Map<StableId, ListeningEntry>,
-  audioById: Map<StableId, AudioEntry>,
-  locale: Locale,
-): string {
-  if (cue.kind === 'coded_silence') return cue.label
-  if (cue.kind === 'text') {
-    const note = noteById.get(cue.noteId)
-    return (note?.title ?? truncate(note?.body ?? '', 36)) || translate(locale, 'missingNote')
-  }
-  if (cue.kind === 'listening') {
-    const entry = listeningById.get(cue.listeningRecordId)
-    return entry?.record.title ?? entry?.item.title ?? translate(locale, 'missingListeningRecord')
-  }
-  return audioById.get(cue.audioAssetId)?.item.title ?? translate(locale, 'missingSound')
-}
-
-function cueItemId(
-  cue: WorkstationCue,
-  listeningById: Map<StableId, ListeningEntry>,
-  audioById: Map<StableId, AudioEntry>,
-): StableId | undefined {
-  if (cue.kind === 'listening') return listeningById.get(cue.listeningRecordId)?.item.id
-  if (cue.kind === 'sound') return audioById.get(cue.audioAssetId)?.item.id
-  return undefined
-}
-
-function trackKindLabel(kind: WorkstationTrackKind, locale: Locale): string {
-  if (kind === 'text') return translate(locale, 'text')
-  if (kind === 'listening') return translate(locale, 'listening')
-  return translate(locale, 'sound')
-}
-
-function archiveTabLabel(tab: ArchiveTab, locale: Locale): string {
-  if (tab === 'sounds') return translate(locale, 'sounds')
-  if (tab === 'listening') return translate(locale, 'listening')
-  return translate(locale, 'notes')
-}
-
-function archiveTabIcon(tab: ArchiveTab) {
-  if (tab === 'sounds') return <Volume2 aria-hidden="true" />
-  if (tab === 'listening') return <Headphones aria-hidden="true" />
-  return <FileText aria-hidden="true" />
-}
-
-function listeningFilterLabel(filter: ListeningFilter, locale: Locale): string {
-  if (filter === 'human') return translate(locale, 'composerHuman')
-  if (filter === 'agentic') return translate(locale, 'composerAgentic')
-  return translate(locale, 'all')
-}
-
-function automationParameterLabel(parameter: SoundAutomationParameter, locale: Locale): string {
-  if (parameter === 'volume') return translate(locale, 'volumeAutomation')
-  return translate(locale, 'panAutomation')
-}
-
-function resolveUniqueAutomationTime(
-  points: readonly SoundAutomationPoint[],
-  pointId: StableId,
-  requestedTimeMs: number,
-  durationMs: number,
-): number {
-  const occupied = new Set(
-    points.filter((point) => point.id !== pointId).map((point) => point.timeMs),
-  )
-  const bounded = Math.min(durationMs, Math.max(0, Math.round(requestedTimeMs)))
-  if (!occupied.has(bounded)) return bounded
-  for (let offset = 1; offset <= occupied.size + 1; offset += 1) {
-    const after = bounded + offset
-    if (after <= durationMs && !occupied.has(after)) return after
-    const before = bounded - offset
-    if (before >= 0 && !occupied.has(before)) return before
-  }
-  return bounded
-}
-
-function showcaseStateLabel(
-  state: 'coded-silence' | 'sound-active' | 'natural-silence',
-  locale: Locale,
-) {
-  if (state === 'coded-silence') return translate(locale, 'codedSilence')
-  if (state === 'sound-active') return translate(locale, 'soundActive')
-  return translate(locale, 'naturalSilence')
-}
-
-function matchesQuery(values: Array<string | undefined>, query: string): boolean {
-  if (!query) return true
-  return values.filter(Boolean).join(' ').toLocaleLowerCase().includes(query)
-}
-
-function quantizeMs(value: number, snapSeconds: number): number {
-  const stepMs = snapSeconds * 1_000
-  const quantized = stepMs > 0 ? Math.round(value / stepMs) * stepMs : value
-  return Math.max(0, Math.round(quantized))
-}
-
-function resolveLayerMedia(
-  item: Item,
-  asset: AudioAsset,
-  _mediaBaseUrl: string,
-  resolveMediaSources?: (item: Item, asset: AudioAsset) => MediaSources,
-): MediaSources {
-  return resolveMediaSources?.(item, asset) ?? {}
-}
-
-function formatSignedDb(value: number): string {
-  const rounded = Math.round(value * 10) / 10
-  return `${rounded >= 0 ? '+' : ''}${rounded} dB`
-}
-
-function clampNumber(value: number, min: number, max?: number): number {
-  if (!Number.isFinite(value)) return min
-  return Math.max(min, max === undefined ? value : Math.min(max, value))
-}
-
-function round(value: number): number {
-  return Math.round(value * 10) / 10
-}
-
-function truncate(value: string, length: number): string {
-  const compact = value.replace(/\s+/g, ' ').trim()
-  return compact.length > length ? `${compact.slice(0, Math.max(0, length - 1))}…` : compact
-}
-
-function getLocalStorage(): Storage | undefined {
-  if (typeof window === 'undefined') return undefined
-  try {
-    return window.localStorage ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-function slugify(value: string): string {
-  return value
-    .toLocaleLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
 }

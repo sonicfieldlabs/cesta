@@ -78,10 +78,7 @@ export function PublicProjectMap({
   )?.id
 
   const handleBoundsChange = useCallback(() => setReady(true), [])
-  const handleSelect = useCallback(
-    (itemId: string) => onSelect?.(itemId as StableId),
-    [onSelect],
-  )
+  const handleSelect = useCallback((itemId: string) => onSelect?.(itemId as StableId), [onSelect])
 
   const focusTarget = useMemo<MapFocusTarget | undefined>(() => {
     if (!selectedLocation) return undefined

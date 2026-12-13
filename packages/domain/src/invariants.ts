@@ -1436,7 +1436,9 @@ export function applyBulkMetadata(
     }
   }
   if (Object.keys(patch).length === 0) return next
-  next = assertValidItem(revise({ ...next, revision: item.revision }, { ...patch, provenance }, now))
+  next = assertValidItem(
+    revise({ ...next, revision: item.revision }, { ...patch, provenance }, now),
+  )
   return next
 }
 

@@ -162,10 +162,7 @@ export function PublicPlayer({
         </div>
       )}
       {item.attachments && item.attachments.length > 0 && (
-        <div
-          className="public-player__attachments"
-          aria-label={translate(locale, 'attachments')}
-        >
+        <div className="public-player__attachments" aria-label={translate(locale, 'attachments')}>
           {item.attachments
             .slice()
             .sort((a, b) => a.order - b.order)
@@ -225,11 +222,7 @@ export function PublicPlayer({
                     {publicActorKindLabel(record.actorKind, locale)}
                   </span>
                   {record.epistemicSummary?.map((status) => (
-                    <span
-                      key={status}
-                      className="public-player__epistemic"
-                      data-epistemic={status}
-                    >
+                    <span key={status} className="public-player__epistemic" data-epistemic={status}>
                       {publicEpistemicLabel(status, locale)}
                     </span>
                   ))}

@@ -23,7 +23,8 @@ export function captureLocations(
           ...picker,
           role,
           label: value.place || picker.label || translate(locale, 'capturedLocation'),
-          privacy: value.visibility === 'private' ? 'hidden' : (value.locationPrivacy ?? picker.privacy),
+          privacy:
+            value.visibility === 'private' ? 'hidden' : (value.locationPrivacy ?? picker.privacy),
         },
         undefined,
         now,

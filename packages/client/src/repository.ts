@@ -612,7 +612,8 @@ function probeWavAudioMetadata(bytes: ArrayBuffer): ProbedBrowserAudioMetadata |
     const size = view.getUint32(offset + 4, true)
     const body = offset + 8
     if (riff === 'RF64' && id === 'ds64' && size >= 28 && body + 28 <= bytes.byteLength) {
-      rf64DataSize = view.getUint32(body + 12, true) * 4_294_967_296 + view.getUint32(body + 8, true)
+      rf64DataSize =
+        view.getUint32(body + 12, true) * 4_294_967_296 + view.getUint32(body + 8, true)
     } else if (id === 'fmt ' && size >= 16 && body + 16 <= bytes.byteLength) {
       let tag = view.getUint16(body, true)
       channels = view.getUint16(body + 2, true)

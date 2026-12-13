@@ -79,9 +79,7 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       requestValue<StoredState | undefined>(transaction.objectStore('state').get('archive')),
       completed,
     ])
-    return stored
-      ? { format: stored.format, revision: stored.revision, value: stored.value }
-      : null
+    return stored ? { format: stored.format, revision: stored.revision, value: stored.value } : null
   }
 
   async save(

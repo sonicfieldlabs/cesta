@@ -24,7 +24,7 @@ import { SharedPoolSection } from '../pool/SharedPoolSection.js'
 import type { AvailableDesktopUpdate, DesktopUpdater } from '../../types.js'
 import { DesktopUpdateSection } from './DesktopUpdateSection.js'
 import { PlaceSearchSection } from './PlaceSearchSection.js'
-import { localeTag } from '../../utils.js'
+import { formatBytes as formatHumanBytes, localeTag } from '../../utils.js'
 
 export type SettingsRuntimeProfile =
   'browser-local' | 'desktop-preview' | 'desktop-local' | 'local-server' | 'hosted-server'
@@ -654,13 +654,7 @@ function formatBytes(
 ): string {
   if (value === undefined || !Number.isSafeInteger(value) || value < 0) return unavailable
   if (value === 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
-  const amount = value / 1024 ** index
-  const readable = new Intl.NumberFormat(localeTag(locale), {
-    maximumFractionDigits: index === 0 ? 0 : 1,
-  }).format(amount)
-  return `${readable} ${units[index]} · ${number.format(value)} B`
+  return `${formatHumanBytes(value, locale)} · ${number.format(value)} B`
 }
 
 function nonBlank(value: string, unavailable: string): string {

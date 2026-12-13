@@ -15,12 +15,7 @@ export function CestaApp(props: CestaAppProps) {
       localStateConflict: archive.localStateConflict,
       workstationStorageStatus: archive.workstationStorageStatus,
     }),
-    [
-      archive.toast,
-      archive.error,
-      archive.localStateConflict,
-      archive.workstationStorageStatus,
-    ],
+    [archive.toast, archive.error, archive.localStateConflict, archive.workstationStorageStatus],
   )
   const openArchive = useMemo(
     () => (workstationState ? { ...archive, workstationState } : null),

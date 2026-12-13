@@ -8,14 +8,10 @@ import {
   FileAudio,
   FileJson,
   HardDrive,
-  LockKeyhole,
-  MapPin,
   Play,
   Plus,
-  ShieldCheck,
   Tag,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
@@ -46,9 +42,7 @@ import {
   collectItemReadinessIssues,
   DomainInvariantError,
   DEFAULT_LICENSE,
-  LICENSE_IDS,
   isLicenseId,
-  licenseLabel,
   normalizeLicense,
   type AcousticEnvironment,
   type CaptureEvent,
@@ -67,41 +61,43 @@ import {
   type Sensitivity,
   type StableId,
   type UserProfile,
-  RevisionConflictError,
   resolveTimeZone,
 } from '@cesta/domain'
 import { stringField, captureHasChanges, capturePatch, editorDirty } from './captureDraft.js'
-import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
+import { getLocalizedText, translate } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { MediaSurface } from '../../components/MediaSurface.js'
 import { StatusLabel } from '../../components/StatusLabel.js'
-import {
-  activityName,
-  currentListeningRecords,
-  formatBytes,
-  formatDate,
-  primaryAudioAsset,
-  primaryPlace,
-  projectName,
-  userName,
-} from '../../utils.js'
+import { currentListeningRecords, formatBytes, primaryAudioAsset, userName } from '../../utils.js'
 import { AddListeningDialog, type ListeningRecordSubmission } from './AddListeningDialog.js'
-import { AttachmentsPanel } from './AttachmentsPanel.js'
 import { formatItemCredit } from './itemCredit.js'
 import { ListeningRecords } from './ListeningRecords.js'
+import { ItemContextRail } from './ItemContextRail.js'
+import { ItemFilesTab, ItemHistoryTab } from './ItemFilesAndHistoryTabs.js'
+import { ItemMapTab } from './ItemMapTab.js'
+import { ItemRightsTab } from './ItemRightsTab.js'
+import {
+  ACOUSTIC_ENVIRONMENTS,
+  acousticEnvironmentText,
+  editorErrorMessage,
+  formatMilliseconds,
+  isRecord,
+  ItemChangedElsewhereError,
+  RECORDING_CATEGORIES,
+  recordActorId,
+  recordingCategoryText,
+} from './itemEditorLabels.js'
 import { loadBirdnetConfig } from '../bioacoustics/birdnetConfig.js'
 import { birdnetAnalysisAvailable } from '../bioacoustics/birdnetManifest.js'
 import { buildBirdnetListeningRecord } from '../bioacoustics/birdnetLogic.js'
 import { decodeAudioUrlToPcm, runBirdnetAnalysis } from '../bioacoustics/birdnetRunner.js'
-import { MapPicker } from '../map/MapPicker.js'
 import {
   buildLocationFromPicker,
+  incompletePicker,
   pickerValueFromLocation,
   type MapPickerValue,
 } from '../map/mapPickerUtils.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
-import { incompletePicker } from '../map/mapPickerUtils.js'
-import { formatCoordinates } from '../map/placeSearch.js'
 
 const AudioRecipeEditor = lazy(() =>
   import('./AudioRecipeEditor.js').then((module) => ({ default: module.AudioRecipeEditor })),
@@ -1516,375 +1512,71 @@ export function ItemEditor({
           )}
 
           {tab === 'map' && (
-            <section className="editor-section">
-              <div className="section-heading">
-                <div>
-                  <h2>{translate(locale, 'map')}</h2>
-                  <span>{translate(locale, 'exactLocationProtected')}</span>
-                </div>
-                <button className="button button--quiet" type="button" onClick={startAddLocation}>
-                  <Plus aria-hidden="true" />
-                  {translate(locale, 'addLocation')}
-                </button>
-              </div>
-
-              {editingLocationId && locationDraft && (
-                <div className="location-editor-panel">
-                  <MapPicker
-                    key={editingLocationId}
-                    value={locationDraft}
-                    locale={locale}
-                    archiveItems={archiveItems ?? [item]}
-                    publicOnly={item.locations.some(
-                      (location) =>
-                        location.id === editingLocationId &&
-                        !location.geometry &&
-                        location.publicGeometry !== undefined,
-                    )}
-                    onChange={setLocationDraft}
-                  />
-                  <div className="location-editor-panel__actions">
-                    <button
-                      className="button button--quiet"
-                      type="button"
-                      onClick={() => {
-                        if (!canDiscard(locationDirty)) return
-                        setEditingLocationId(null)
-                        setLocationDraft(null)
-                      }}
-                    >
-                      {translate(locale, 'cancel')}
-                    </button>
-                    <button
-                      className="button button--primary"
-                      type="button"
-                      disabled={savingLocation}
-                      onClick={() => void saveLocationDraft()}
-                    >
-                      {savingLocation
-                        ? translate(locale, 'saving')
-                        : translate(locale, 'saveLocation')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {locationNotice && (
-                <p className="boundary-note" role="status">
-                  {locationNotice}
-                </p>
-              )}
-              <div className="location-comparison">
-                {item.locations.length === 0 ? (
-                  <p>{translate(locale, 'noLocationAsserted')}</p>
-                ) : (
-                  item.locations.map((location) => (
-                    <article key={location.id}>
-                      <MapPin aria-hidden="true" />
-                      <div>
-                        <h3>{location.label}</h3>
-                        <p>
-                          {locationRoleText(location.role, locale)} ·{' '}
-                          {locationSourceText(location.source, locale)} ·{' '}
-                          {locationPrivacyText(location.privacy, locale)}
-                          {location.municipality ? ` · ${location.municipality}` : ''}
-                        </p>
-                        <div className="location-card-actions">
-                          <button
-                            className="text-button"
-                            type="button"
-                            onClick={() => startEditLocation(location)}
-                          >
-                            {translate(locale, 'editOnMap')}
-                          </button>
-                          <button
-                            className="text-button"
-                            type="button"
-                            onClick={() => void removeLocation(location.id)}
-                          >
-                            {translate(locale, 'remove')}
-                          </button>
-                        </div>
-                      </div>
-                      <dl>
-                        <div>
-                          <dt>{translate(locale, 'exactGeometry')}</dt>
-                          <dd>
-                            {location.geometry?.type === 'Point'
-                              ? formatCoordinates(
-                                  location.geometry.coordinates[1],
-                                  location.geometry.coordinates[0],
-                                )
-                              : location.geometry
-                                ? location.geometry.type
-                                : translate(locale, 'none')}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>{translate(locale, 'publicGeometry')}</dt>
-                          <dd>
-                            {location.publicGeometry?.type === 'Point'
-                              ? formatCoordinates(
-                                  location.publicGeometry.coordinates[1],
-                                  location.publicGeometry.coordinates[0],
-                                )
-                              : location.publicGeometry
-                                ? `${location.publicGeometry.type} (${locationPrivacyText(location.privacy, locale)})`
-                                : translate(locale, 'hidden')}
-                          </dd>
-                        </div>
-                      </dl>
-                    </article>
-                  ))
-                )}
-              </div>
-            </section>
+            <ItemMapTab
+              item={item}
+              archiveItems={archiveItems}
+              locale={locale}
+              editingLocationId={editingLocationId}
+              locationDraft={locationDraft}
+              savingLocation={savingLocation}
+              locationNotice={locationNotice}
+              onStartAdd={startAddLocation}
+              onStartEdit={startEditLocation}
+              onRemove={(locationId) => void removeLocation(locationId)}
+              onChangeDraft={setLocationDraft}
+              onCancelDraft={() => {
+                if (!canDiscard(locationDirty)) return
+                setEditingLocationId(null)
+                setLocationDraft(null)
+              }}
+              onSaveDraft={() => void saveLocationDraft()}
+            />
           )}
 
           {tab === 'files' && (
-            <section className="editor-section">
-              <div className="section-heading">
-                <h2>{translate(locale, 'files')}</h2>
-                <input
-                  ref={audioInput}
-                  className="sr-only"
-                  type="file"
-                  accept="audio/*"
-                  onChange={async (event) => {
-                    const file = event.target.files?.[0]
-                    if (file) await attachFile(file)
-                    event.target.value = ''
-                  }}
-                />
-                <button
-                  className="button button--quiet"
-                  type="button"
-                  onClick={() => audioInput.current?.click()}
-                >
-                  <Upload aria-hidden="true" /> {translate(locale, 'addAudioReference')}
-                </button>
-              </div>
-              <p className="boundary-note">{translate(locale, 'audioReferenceWarning')}</p>
-              <div className="file-list">
-                {item.audioAssets.map((asset) => (
-                  <article key={asset.id}>
-                    <FileAudio aria-hidden="true" />
-                    <div>
-                      <h3>{asset.originalFilename}</h3>
-                      <p>
-                        {assetRoleText(asset.role, locale)} · {asset.mimeType} ·{' '}
-                        {formatBytes(asset.fileSizeBytes, locale)}
-                      </p>
-                      <code>{asset.sha256}</code>
-                    </div>
-                    {asset.role === 'original' || asset.role === 'preservation_master' ? (
-                      <small>{translate(locale, 'preservedOriginal')}</small>
-                    ) : referencedAssets?.has(asset.id) ||
-                      item.listeningRecords.some(
-                        (r) =>
-                          r.target.assetId === asset.id ||
-                          r.annotations.some((a) => a.targetAssetId === asset.id),
-                      ) ||
-                      item.editRecipes?.some((recipe) => recipe.sourceAssetId === asset.id) ||
-                      item.audioAssets.some((a) => a.sourceAssetId === asset.id) ? (
-                      <small>{translate(locale, 'linkedAudio')}</small>
-                    ) : (
-                      <ConfirmDeleteButton
-                        className="icon-button danger-button"
-                        locale={locale}
-                        label={`${translate(locale, 'remove')} ${asset.originalFilename}`}
-                        onConfirm={() => void removeAsset(asset.id)}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </ConfirmDeleteButton>
-                    )}
-                  </article>
-                ))}
-              </div>
-              <AttachmentsPanel
-                attachments={item.attachments ?? []}
-                locale={locale}
-                resolveUrl={
-                  resolveAttachmentUrl
-                    ? (attachment) => resolveAttachmentUrl(item, attachment)
-                    : undefined
-                }
-                onAddFiles={addAttachmentFiles}
-                onUpdate={editAttachment}
-                onRemove={deleteAttachment}
-                onReorder={reorderAttachments}
-              />
-            </section>
+            <ItemFilesTab
+              item={item}
+              locale={locale}
+              audioInputRef={audioInput}
+              referencedAssets={referencedAssets}
+              resolveAttachmentUrl={resolveAttachmentUrl}
+              onAttachAudio={attachFile}
+              onRemoveAsset={removeAsset}
+              onAddAttachmentFiles={addAttachmentFiles}
+              onUpdateAttachment={editAttachment}
+              onRemoveAttachment={deleteAttachment}
+              onReorderAttachments={reorderAttachments}
+            />
           )}
 
           {tab === 'rights' && (
-            <section className="editor-section rights-sheet">
-              <div className="section-heading">
-                <h2>{translate(locale, 'rights')}</h2>
-                <button
-                  className="button button--quiet"
-                  type="button"
-                  onClick={() => void copyCredit()}
-                >
-                  <Copy aria-hidden="true" /> {translate(locale, 'copyCredit')}
-                </button>
-              </div>
-              <div className="rights-summary">
-                <ShieldCheck aria-hidden="true" />
-                <div>
-                  <strong>{translate(locale, 'reviewRequired')}</strong>
-                  <p>{translate(locale, 'rightsReviewNote')}</p>
-                </div>
-              </div>
-              <div className="rights-edit-grid">
-                <label className="field">
-                  <span>{translate(locale, 'rightsHolder')}</span>
-                  <input
-                    value={rightsHolder}
-                    onChange={(event) => setRightsHolder(event.target.value)}
-                    placeholder={translate(locale, 'rightsHolderPlaceholder')}
-                  />
-                </label>
-                <label className="field">
-                  <span>{translate(locale, 'license')}</span>
-                  <select
-                    value={!customLicenseOpen && isLicenseId(license) ? license : '__custom__'}
-                    onChange={(event) => {
-                      if (event.target.value === '__custom__') {
-                        setCustomLicenseOpen(true)
-                        if (isLicenseId(license)) setLicense('')
-                      } else {
-                        setCustomLicenseOpen(false)
-                        setLicense(event.target.value)
-                      }
-                    }}
-                  >
-                    {LICENSE_IDS.map((id) => (
-                      <option key={id} value={id}>
-                        {licenseLabel(id, locale)}
-                      </option>
-                    ))}
-                    <option value="__custom__">{translate(locale, 'customLicense')}</option>
-                  </select>
-                </label>
-                {(customLicenseOpen || !isLicenseId(license)) && (
-                  <label className="field">
-                    <span>{translate(locale, 'itemCustomLicense')}</span>
-                    <input value={license} onChange={(event) => setLicense(event.target.value)} />
-                  </label>
-                )}
-                <label className="field">
-                  <span>{translate(locale, 'consentStatus')}</span>
-                  <select
-                    value={consentStatus}
-                    onChange={(event) =>
-                      setConsentStatus(event.target.value as typeof consentStatus)
-                    }
-                  >
-                    <option value="pending">{translate(locale, 'pending')}</option>
-                    <option value="granted">{translate(locale, 'granted')}</option>
-                    <option value="restricted">{translate(locale, 'restricted')}</option>
-                    <option value="withdrawn">{translate(locale, 'withdrawn')}</option>
-                    <option value="unknown">{translate(locale, 'unknown')}</option>
-                    <option value="not_required">{translate(locale, 'notRequired')}</option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>{translate(locale, 'sensitivity')}</span>
-                  <select
-                    value={sensitivity}
-                    onChange={(event) => setSensitivity(event.target.value as Sensitivity)}
-                  >
-                    <option value="normal">{translate(locale, 'sensitivityNormal')}</option>
-                    <option value="personal">{translate(locale, 'sensitivityPersonal')}</option>
-                    <option value="community">{translate(locale, 'sensitivityCommunity')}</option>
-                    <option value="ecological">{translate(locale, 'sensitivityEcological')}</option>
-                    <option value="confidential">
-                      {translate(locale, 'sensitivityConfidential')}
-                    </option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>{translate(locale, 'publicLocation')}</span>
-                  <select
-                    value={publicLocationPolicy}
-                    onChange={(event) =>
-                      setPublicLocationPolicy(event.target.value as LocationPrivacy)
-                    }
-                  >
-                    <option value="hidden">{locationPrivacyText('hidden', locale)}</option>
-                    <option value="area_only">{locationPrivacyText('area_only', locale)}</option>
-                    <option value="blurred">{locationPrivacyText('blurred', locale)}</option>
-                    <option value="exact">{locationPrivacyText('exact', locale)}</option>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>{translate(locale, 'downloadPolicy')}</span>
-                  <select
-                    value={downloadPolicy}
-                    onChange={(event) =>
-                      setDownloadPolicy(event.target.value as DownloadPolicy | '')
-                    }
-                  >
-                    <option value="">{translate(locale, 'unspecified')}</option>
-                    <option value="public_original">
-                      {translate(locale, 'downloadPublicOriginal')}
-                    </option>
-                    <option value="pool_only">{translate(locale, 'downloadPoolOnly')}</option>
-                    <option value="preview_only">{translate(locale, 'downloadPreviewOnly')}</option>
-                    <option value="none">{translate(locale, 'downloadNone')}</option>
-                  </select>
-                </label>
-              </div>
-              <div className="rights-toggles">
-                <label className="rights-toggle">
-                  <input
-                    type="checkbox"
-                    checked={publicationAllowed}
-                    onChange={(event) => setPublicationAllowed(event.target.checked)}
-                  />
-                  <span>{translate(locale, 'publicationAllowed')}</span>
-                </label>
-                <label className="rights-toggle">
-                  <input
-                    type="checkbox"
-                    checked={machineProcessingAllowed}
-                    onChange={(event) => setMachineProcessingAllowed(event.target.checked)}
-                  />
-                  <span>{translate(locale, 'machineProcessing')}</span>
-                </label>
-              </div>
-              <label className="field field--wide">
-                <span>{translate(locale, 'rightsNotes')}</span>
-                <textarea
-                  rows={3}
-                  value={rightsNotes}
-                  onChange={(event) => setRightsNotes(event.target.value)}
-                />
-              </label>
-            </section>
+            <ItemRightsTab
+              locale={locale}
+              rightsHolder={rightsHolder}
+              onRightsHolderChange={setRightsHolder}
+              license={license}
+              onLicenseChange={setLicense}
+              customLicenseOpen={customLicenseOpen}
+              onCustomLicenseOpenChange={setCustomLicenseOpen}
+              consentStatus={consentStatus}
+              onConsentStatusChange={setConsentStatus}
+              sensitivity={sensitivity}
+              onSensitivityChange={setSensitivity}
+              publicLocationPolicy={publicLocationPolicy}
+              onPublicLocationPolicyChange={setPublicLocationPolicy}
+              downloadPolicy={downloadPolicy}
+              onDownloadPolicyChange={setDownloadPolicy}
+              publicationAllowed={publicationAllowed}
+              onPublicationAllowedChange={setPublicationAllowed}
+              machineProcessingAllowed={machineProcessingAllowed}
+              onMachineProcessingAllowedChange={setMachineProcessingAllowed}
+              rightsNotes={rightsNotes}
+              onRightsNotesChange={setRightsNotes}
+              onCopyCredit={() => void copyCredit()}
+            />
           )}
 
-          {tab === 'history' && (
-            <section className="editor-section">
-              <h2>{translate(locale, 'history')}</h2>
-              <div className="history-list">
-                {Object.entries(item.provenance).map(([path, provenance]) => (
-                  <article key={path}>
-                    <span>{provenance.source}</span>
-                    <div>
-                      <strong>{path}</strong>
-                      <p>
-                        {formatDate(provenance.updatedAt, locale)} ·{' '}
-                        {provenance.extractor ??
-                          userName(users, provenance.actorId ?? item.createdByUserId)}
-                      </p>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </section>
-          )}
+          {tab === 'history' && <ItemHistoryTab item={item} users={users} locale={locale} />}
         </div>
 
         <footer className="editor-status-line">
@@ -1902,151 +1594,34 @@ export function ItemEditor({
         </footer>
       </section>
 
-      <aside className="context-rail">
-        <h2>{translate(locale, 'context')}</h2>
-        <ContextField label={translate(locale, 'project')} source={translate(locale, 'entered')}>
-          <select
-            value={projectId}
-            onChange={(event) => {
-              const nextProjectId = event.target.value as typeof projectId
-              setProjectId(nextProjectId)
-              // Activities belong to a Project; keeping the old Activity when
-              // the Project changes would persist a cross-project reference.
-              if (nextProjectId !== projectId) setActivityId('')
-            }}
-          >
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {projectName(projects, project.id, locale)}
-              </option>
-            ))}
-          </select>
-        </ContextField>
-        <ContextField label={translate(locale, 'activity')} source={translate(locale, 'inherited')}>
-          <select value={activityId} onChange={(event) => setActivityId(event.target.value)}>
-            <option value="">—</option>
-            {activities
-              .filter((activity) => activity.projectId === projectId)
-              .map((activity) => (
-                <option key={activity.id} value={activity.id}>
-                  {activityName(activities, activity.id, locale)}
-                </option>
-              ))}
-          </select>
-        </ContextField>
-        <ContextField label={translate(locale, 'owner')} source={translate(locale, 'entered')}>
-          <select
-            value={ownerUserId}
-            onChange={(event) => setOwnerUserId(event.target.value as typeof ownerUserId)}
-          >
-            {users.map((user) => (
-              <option key={user.id} value={user.id}>
-                {user.displayName}
-              </option>
-            ))}
-          </select>
-        </ContextField>
-        <ContextField
-          label={translate(locale, 'captureDate')}
-          source={
-            captureEvent?.startedAt ? translate(locale, 'entered') : translate(locale, 'detected')
-          }
-        >
-          <input readOnly value={recordedAt ? formatDate(recordedAt, locale) : '—'} />
-        </ContextField>
-        <ContextField
-          label={translate(locale, 'capturePlace')}
-          source={
-            capture?.source === 'embedded'
-              ? translate(locale, 'detected')
-              : translate(locale, 'entered')
-          }
-        >
-          <input readOnly value={primaryPlace(item, 'capture')} />
-        </ContextField>
-        <ContextField
-          label={translate(locale, 'listeningPlace')}
-          source={
-            listening?.source === 'inherited'
-              ? translate(locale, 'inherited')
-              : translate(locale, 'entered')
-          }
-        >
-          <input readOnly value={primaryPlace(item, 'listening')} />
-        </ContextField>
-        <ContextField
-          label={translate(locale, 'visibility')}
-          source={translate(
-            locale,
-            item.provenance['/visibility']?.source === 'user'
-              ? 'entered'
-              : item.provenance['/visibility']?.source === 'detected'
-                ? 'detected'
-                : 'inherited',
-          )}
-        >
-          <select
-            value={visibility}
-            onChange={(event) => setVisibility(event.target.value as typeof visibility)}
-          >
-            <option value="private">{translate(locale, 'private')}</option>
-            <option value="project">{translate(locale, 'project')}</option>
-            <option value="restricted">{translate(locale, 'restricted')}</option>
-            <option value="link">{translate(locale, 'link')}</option>
-            <option value="public">{translate(locale, 'public')}</option>
-          </select>
-        </ContextField>
-        <ContextField
-          label={translate(locale, 'rights')}
-          source={translate(
-            locale,
-            (item.provenance['/rights/consentStatus'] ?? item.provenance['/rights'])?.source ===
-              'user'
-              ? 'entered'
-              : 'inherited',
-          )}
-          warning={consentStatus !== 'granted' && consentStatus !== 'not_required'}
-        >
-          <select
-            value={consentStatus}
-            onChange={(event) => setConsentStatus(event.target.value as typeof consentStatus)}
-          >
-            <option value="pending">{translate(locale, 'reviewRequired')}</option>
-            <option value="granted">{translate(locale, 'granted')}</option>
-            <option value="restricted">{translate(locale, 'restricted')}</option>
-            <option value="withdrawn">{translate(locale, 'withdrawn')}</option>
-            <option value="unknown">{translate(locale, 'unknown')}</option>
-            <option value="not_required">{translate(locale, 'notRequired')}</option>
-          </select>
-        </ContextField>
-        {item.status === 'draft' && template && (
-          <section className="readiness-card" aria-label={translate(locale, 'submissionReadiness')}>
-            <div>
-              <ClipboardCheck aria-hidden="true" />
-              <strong>
-                {readinessIssues.length === 0
-                  ? translate(locale, 'readyToSubmit')
-                  : translate(locale, 'readinessIssueCountRemaining', {
-                      readinessIssueCount: readinessIssues.length,
-                    })}
-              </strong>
-            </div>
-            {readinessIssues.length > 0 && (
-              <ul>
-                {readinessIssues.slice(0, 4).map((issue) => (
-                  <li key={`${issue.code}:${issue.field}`}>
-                    {getLocalizedText(issue.label, locale)}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-        <div className="context-security">
-          <LockKeyhole aria-hidden="true" />
-          <span>{translate(locale, 'exactLocationProtected')}</span>
-        </div>
-      </aside>
+      <ItemContextRail
+        item={item}
+        locale={locale}
+        projects={projects}
+        activities={activities}
+        users={users}
+        template={template}
+        readinessIssues={readinessIssues}
+        projectId={projectId}
+        onProjectChange={(nextProjectId) => {
+          setProjectId(nextProjectId)
+          // Activities belong to a Project; keeping the old Activity when
+          // the Project changes would persist a cross-project reference.
+          if (nextProjectId !== projectId) setActivityId('')
+        }}
+        activityId={activityId}
+        onActivityChange={setActivityId}
+        ownerUserId={ownerUserId}
+        onOwnerChange={setOwnerUserId}
+        visibility={visibility}
+        onVisibilityChange={setVisibility}
+        consentStatus={consentStatus}
+        onConsentStatusChange={setConsentStatus}
+        captureEvent={captureEvent}
+        recordedAt={recordedAt}
+        capture={capture}
+        listening={listening}
+      />
 
       {addingListening && (
         <AddListeningDialog
@@ -2062,28 +1637,6 @@ export function ItemEditor({
         />
       )}
     </div>
-  )
-}
-
-function ContextField({
-  label,
-  source,
-  warning = false,
-  children,
-}: {
-  label: string
-  source: string
-  warning?: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <label className="context-field" data-warning={warning}>
-      <span>{label}</span>
-      <div>
-        {children}
-        <small>{source}</small>
-      </div>
-    </label>
   )
 }
 
@@ -2104,137 +1657,4 @@ function RawReport({ name, value, locale }: { name: string; value: unknown; loca
       <pre>{JSON.stringify(value ?? { status: 'unavailable' }, null, 2)}</pre>
     </details>
   )
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function recordActorId(record: ListeningRecord, currentUser: UserProfile): StableId {
-  // Older local fixtures used the user ID as the listening identity. Preserve
-  // their editability while all new records use the distinct actor ID.
-  return record.authorIdentityId === currentUser.id ? currentUser.id : currentUser.actorId
-}
-
-function formatMilliseconds(value: number): string {
-  const minutes = Math.floor(value / 60_000)
-  const seconds = ((value % 60_000) / 1000).toFixed(3).padStart(6, '0')
-  return `${minutes}:${seconds}`
-}
-
-function locationRoleText(role: Location['role'], locale: Locale): string {
-  const labels: Record<Location['role'], MessageKey> = {
-    capture: 'locationRoleCapture',
-    listening: 'locationRoleListening',
-    activity_route: 'locationRoleActivityRoute',
-    representative: 'locationRoleRepresentative',
-    publication: 'locationRolePublication',
-    source_described: 'locationRoleSourceDescribed',
-    other: 'locationRoleOther',
-  }
-  return translate(locale, labels[role])
-}
-
-function locationSourceText(source: Location['source'], locale: Locale): string {
-  const labels: Record<Location['source'], MessageKey> = {
-    manual: 'locationSourceManual',
-    device: 'locationSourceDevice',
-    embedded: 'locationSourceEmbedded',
-    import: 'locationSourceImport',
-    inherited: 'locationSourceInherited',
-  }
-  return translate(locale, labels[source])
-}
-
-function locationPrivacyText(privacy: Location['privacy'], locale: Locale): string {
-  const labels: Record<Location['privacy'], MessageKey> = {
-    exact: 'locationPrivacyExact',
-    blurred: 'locationPrivacyBlurred',
-    area_only: 'locationPrivacyAreaOnly',
-    hidden: 'locationPrivacyHidden',
-  }
-  return translate(locale, labels[privacy])
-}
-
-const RECORDING_CATEGORIES: readonly RecordingCategory[] = [
-  'soundscape',
-  'bioacoustics',
-  'testimony',
-  'interview',
-  'traditional_music',
-  'craft_work',
-  'public_space',
-  'water_weather',
-  'experiment',
-  'other',
-]
-
-const ACOUSTIC_ENVIRONMENTS: readonly AcousticEnvironment[] = [
-  'natural',
-  'rural',
-  'urban',
-  'indoor',
-  'mixed',
-]
-
-function recordingCategoryText(category: RecordingCategory, locale: Locale): string {
-  const labels: Record<RecordingCategory, MessageKey> = {
-    soundscape: 'recordingCategorySoundscape',
-    bioacoustics: 'recordingCategoryBioacoustics',
-    testimony: 'recordingCategoryTestimony',
-    interview: 'recordingCategoryInterview',
-    traditional_music: 'recordingCategoryTraditionalMusic',
-    craft_work: 'recordingCategoryCraftWork',
-    public_space: 'recordingCategoryPublicSpace',
-    water_weather: 'recordingCategoryWaterWeather',
-    experiment: 'recordingCategoryExperiment',
-    other: 'recordingCategoryOther',
-  }
-  return translate(locale, labels[category])
-}
-
-function acousticEnvironmentText(env: AcousticEnvironment, locale: Locale): string {
-  const labels: Record<AcousticEnvironment, MessageKey> = {
-    natural: 'acousticEnvironmentNatural',
-    rural: 'acousticEnvironmentRural',
-    urban: 'acousticEnvironmentUrban',
-    indoor: 'acousticEnvironmentIndoor',
-    mixed: 'acousticEnvironmentMixed',
-  }
-  return translate(locale, labels[env])
-}
-
-function assetRoleText(role: AudioAsset['role'], locale: Locale): string {
-  const labels: Record<AudioAsset['role'], MessageKey> = {
-    original: 'assetRoleOriginal',
-    preservation_master: 'assetRolePreservationMaster',
-    alternate: 'assetRoleAlternate',
-    attachment: 'assetRoleAttachment',
-    edited_derivative: 'assetRoleEditedDerivative',
-    web_preview: 'assetRoleWebPreview',
-    channel_preview: 'assetRoleChannelPreview',
-    excerpt: 'assetRoleExcerpt',
-    external_reference: 'assetRoleExternalReference',
-  }
-  return translate(locale, labels[role])
-}
-
-/** The Item was saved somewhere else after this editor loaded it. */
-class ItemChangedElsewhereError extends Error {
-  override readonly name = 'ItemChangedElsewhereError'
-  constructor() {
-    super('This Item was saved elsewhere after it was opened.')
-  }
-}
-
-/** One message per cause: a conflict with a save made elsewhere reads the same however found. */
-function editorErrorMessage(
-  caught: unknown,
-  locale: Locale,
-  fallback: MessageKey = 'unableToSaveItem',
-): string {
-  if (caught instanceof ItemChangedElsewhereError || caught instanceof RevisionConflictError) {
-    return translate(locale, 'itemChangedElsewhere')
-  }
-  return caught instanceof Error ? caught.message : translate(locale, fallback)
 }

@@ -1,10 +1,10 @@
 import { Columns3, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { canReviseListeningRecord, listeningRecordAuthorship } from '@cesta/domain'
-import type { ActorKind, Item, ListeningRecord, Locale, UserProfile } from '@cesta/domain'
+import type { Item, ListeningRecord, Locale, UserProfile } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
-import { currentListeningRecords, formatDate } from '../../utils.js'
+import { actorKindLabel, currentListeningRecords, formatDate } from '../../utils.js'
 import { formatTimecode } from './timecode.js'
 
 interface ListeningRecordsProps {
@@ -361,11 +361,6 @@ function ComparisonRow({
       ))}
     </tr>
   )
-}
-
-function actorKindLabel(kind: ActorKind, locale: Locale): string {
-  if (kind === 'agent') return translate(locale, 'machineAgent')
-  return translate(locale, kind)
 }
 
 function revisionDepth(item: Item, record: ListeningRecord): number {

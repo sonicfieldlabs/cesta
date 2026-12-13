@@ -1,11 +1,4 @@
-import {
-  Unzip,
-  UnzipInflate,
-  UnzipPassThrough,
-  zip,
-  type Unzipped,
-  type Zippable,
-} from 'fflate'
+import { Unzip, UnzipInflate, UnzipPassThrough, zip, type Unzipped, type Zippable } from 'fflate'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
