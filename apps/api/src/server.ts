@@ -124,13 +124,17 @@ function appOrigin(value: string | undefined): string | undefined {
   return url.origin
 }
 
+const MAX_LIMITER_ENTRIES = 10_000
+
 /**
- * Counts events per client address in a fixed window. Workshop joins count only failures, so a
- * class joining from one address is not blocked while guessing codes is; public dataset ZIPs
- * count every download.
+ * Counts events per client address in a fixed window. Workshop joins and auth endpoints count
+ * only failures, so a class joining from one address is not blocked while guessing codes/tokens
+ * is; public dataset ZIPs count every download. Bounded with periodic expiry pruning and LRU
+ * eviction so IP churn cannot cause unbounded memory growth or per-request O(N) scans.
  */
 class AddressWindowLimiter {
   private readonly failures = new Map<string, { count: number; resetAt: number }>()
+  private nextPruneAt = 0
 
   constructor(
     private readonly limit: { max: number; windowMs: number },
@@ -144,10 +148,27 @@ class AddressWindowLimiter {
   }
 
   record(address: string): void {
+    const now = this.now()
     const entry = this.current(address)
-    if (entry) entry.count += 1
-    else this.failures.set(address, { count: 1, resetAt: this.now() + this.limit.windowMs })
-    if (this.failures.size > 10_000) this.prune()
+    if (entry) {
+      entry.count += 1
+      // Refresh Map insertion order so active keys are not evicted first.
+      this.failures.delete(address)
+      this.failures.set(address, entry)
+    } else {
+      if (this.failures.size >= MAX_LIMITER_ENTRIES) {
+        if (now >= this.nextPruneAt) this.prune(now)
+        while (this.failures.size >= MAX_LIMITER_ENTRIES) {
+          const oldest = this.failures.keys().next().value
+          if (oldest === undefined) break
+          this.failures.delete(oldest)
+        }
+      }
+      this.failures.set(address, { count: 1, resetAt: now + this.limit.windowMs })
+    }
+    if (now >= this.nextPruneAt && this.failures.size > 0) {
+      this.prune(now)
+    }
   }
 
   private current(address: string) {
@@ -159,12 +180,32 @@ class AddressWindowLimiter {
     return entry
   }
 
-  private prune(): void {
-    const now = this.now()
+  private prune(now: number): void {
+    this.nextPruneAt = now + Math.max(1_000, Math.min(60_000, Math.floor(this.limit.windowMs / 2)))
     for (const [address, entry] of this.failures) {
       if (entry.resetAt <= now) this.failures.delete(address)
     }
   }
+}
+
+/** RFC 9110 §13.1.2 weak comparison supporting `*`, comma-separated lists, and `W/` tags. */
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header) return false
+  const normalize = (tag: string) => tag.trim().replace(/^W\//u, '')
+  const target = normalize(etag)
+  return header
+    .split(',')
+    .map((part) => part.trim())
+    .some((candidate) => candidate === '*' || normalize(candidate) === target)
+}
+
+function safeDownloadSlug(value: string): string {
+  return (
+    value
+      .replace(/[^a-zA-Z0-9._-]+/gu, '-')
+      .replace(/^-+|-+$/gu, '')
+      .slice(0, 100) || 'project'
+  )
 }
 
 function asBody<T>(value: unknown): T {
@@ -300,6 +341,10 @@ export function buildServer(options: BuildServerOptions) {
   const poolAppOrigin = appOrigin(options.poolAppOrigin)
   const joinLimit = options.poolJoinRateLimit ?? DEFAULT_POOL_JOIN_RATE_LIMIT
   const joinLimiter = new AddressWindowLimiter(
+    { max: joinLimit.maxFailures, windowMs: joinLimit.windowMs },
+    options.clock ?? Date.now,
+  )
+  const authLimiter = new AddressWindowLimiter(
     { max: joinLimit.maxFailures, windowMs: joinLimit.windowMs },
     options.clock ?? Date.now,
   )
@@ -548,14 +593,35 @@ export function buildServer(options: BuildServerOptions) {
     '/api/v1/auth/invitations/accept',
     { schema: { body: requestSchemas.acceptInvitation } },
     async (request, reply) => {
+      const retryAfter = authLimiter.retryAfterSeconds(request.ip)
+      if (retryAfter !== undefined) {
+        return reply
+          .code(429)
+          .header('retry-after', String(retryAfter))
+          .send({
+            error: {
+              code: 'rate_limited',
+              message: 'Too many failed authentication attempts. Try again later.',
+              details: { retryAfterSeconds: retryAfter },
+              requestId: request.id,
+            },
+          })
+      }
       const body = asBody<AcceptInvitationRequest>(request.body)
-      const accepted = await workflow.acceptInvitation(
-        body.token,
-        body.displayName,
-        body.locale,
-        body.deviceKey,
-      )
-      return reply.code(201).send({ data: accepted })
+      try {
+        const accepted = await workflow.acceptInvitation(
+          body.token,
+          body.displayName,
+          body.locale,
+          body.deviceKey,
+        )
+        return reply.code(201).send({ data: accepted })
+      } catch (error) {
+        if (error instanceof HostedError && error.statusCode < 500) {
+          authLimiter.record(request.ip)
+        }
+        throw error
+      }
     },
   )
 
@@ -563,9 +629,30 @@ export function buildServer(options: BuildServerOptions) {
     '/api/v1/auth/sessions/renew',
     { schema: { body: requestSchemas.renewSession } },
     async (request, reply) => {
+      const retryAfter = authLimiter.retryAfterSeconds(request.ip)
+      if (retryAfter !== undefined) {
+        return reply
+          .code(429)
+          .header('retry-after', String(retryAfter))
+          .send({
+            error: {
+              code: 'rate_limited',
+              message: 'Too many failed authentication attempts. Try again later.',
+              details: { retryAfterSeconds: retryAfter },
+              requestId: request.id,
+            },
+          })
+      }
       const body = asBody<RenewSessionRequest>(request.body)
-      const renewed = await workflow.renewSession(parseId(body.projectId), body.deviceKey)
-      return reply.code(201).send({ data: renewed })
+      try {
+        const renewed = await workflow.renewSession(parseId(body.projectId), body.deviceKey)
+        return reply.code(201).send({ data: renewed })
+      } catch (error) {
+        if (error instanceof HostedError && error.statusCode < 500) {
+          authLimiter.record(request.ip)
+        }
+        throw error
+      }
     },
   )
 
@@ -670,14 +757,27 @@ export function buildServer(options: BuildServerOptions) {
     },
   )
 
-  server.get<{ Params: { projectId: string } }>(
-    '/api/v1/projects/:projectId/audit-events',
-    async (request) => {
-      const principal = await principalFor(workflow, request)
-      const events = await workflow.listAuditEvents(principal, parseId(request.params.projectId))
-      return { data: events, total: events.length }
-    },
-  )
+  server.get<{
+    Params: { projectId: string }
+    Querystring: { limit?: string; before?: string }
+  }>('/api/v1/projects/:projectId/audit-events', async (request) => {
+    const principal = await principalFor(workflow, request)
+    const rawLimit = request.query.limit
+    let limit: number | undefined
+    if (rawLimit !== undefined) {
+      const parsed = Number(rawLimit)
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000) {
+        throw new HostedError(400, 'invalid_limit', 'Audit page limit must be between 1 and 1000.')
+      }
+      limit = parsed
+    }
+    const before = parseDateFilter(request.query.before, 'before')
+    const events = await workflow.listAuditEvents(principal, parseId(request.params.projectId), {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(before ? { before } : {}),
+    })
+    return { data: events, total: events.length }
+  })
 
   server.get<{ Querystring: ListItemsQuery }>('/api/v1/items', async (request) => {
     const principal = await principalFor(workflow, request)
@@ -770,7 +870,10 @@ export function buildServer(options: BuildServerOptions) {
       return reply
         .type('text/csv; charset=utf-8')
         .header('cache-control', 'public, no-cache')
-        .header('content-disposition', `attachment; filename="${dataset.project.slug}-items.csv"`)
+        .header(
+          'content-disposition',
+          `attachment; filename="${safeDownloadSlug(dataset.project.slug)}-items.csv"`,
+        )
         .send(publicItemsCsv(dataset.items))
     },
   )
@@ -784,7 +887,7 @@ export function buildServer(options: BuildServerOptions) {
         .header('cache-control', 'public, no-cache')
         .header(
           'content-disposition',
-          `attachment; filename="${dataset.project.slug}-locations.geojson"`,
+          `attachment; filename="${safeDownloadSlug(dataset.project.slug)}-locations.geojson"`,
         )
         .send(canonicalJson(publicLocationsGeoJson(dataset.items)))
     },
@@ -810,7 +913,7 @@ export function buildServer(options: BuildServerOptions) {
       exportLimiter.record(request.ip)
       const archive = await workflow.exportStaticPublicDataset(parseId(request.params.projectId))
       const etag = `"sha256-${archive.sha256}"`
-      if (singleHeader(request.headers['if-none-match']) === etag) {
+      if (matchesIfNoneMatch(singleHeader(request.headers['if-none-match']), etag)) {
         return reply
           .code(304)
           .header('etag', etag)
@@ -823,7 +926,7 @@ export function buildServer(options: BuildServerOptions) {
         .header('cache-control', 'public, no-cache')
         .header(
           'content-disposition',
-          `attachment; filename="${archive.dataset.project.slug}-public-dataset.zip"`,
+          `attachment; filename="${safeDownloadSlug(archive.dataset.project.slug)}-public-dataset.zip"`,
         )
         .send(Buffer.from(archive.bytes))
     },
@@ -840,7 +943,7 @@ export function buildServer(options: BuildServerOptions) {
         conditional,
       )
       const etag = `"sha256-${stream.access.asset.sha256}"`
-      if (conditional === etag) {
+      if (matchesIfNoneMatch(conditional, etag)) {
         stream.body.destroy()
         return reply
           .code(304)
@@ -862,6 +965,7 @@ export function buildServer(options: BuildServerOptions) {
         // The bytes are immutable, but publication and consent can change.
         .header('cache-control', 'public, no-cache')
         .header('etag', etag)
+        .header('x-content-type-options', 'nosniff')
       if (stream.range)
         reply
           .code(206)
@@ -1017,7 +1121,7 @@ export function buildServer(options: BuildServerOptions) {
         conditional,
       )
       const etag = `"sha256-${stream.access.asset.sha256}"`
-      if (conditional === etag) {
+      if (matchesIfNoneMatch(conditional, etag)) {
         stream.body.destroy()
         return reply
           .code(304)
@@ -1038,6 +1142,7 @@ export function buildServer(options: BuildServerOptions) {
         .header('accept-ranges', 'bytes')
         .header('cache-control', 'private, no-store')
         .header('etag', etag)
+        .header('x-content-type-options', 'nosniff')
         .header(
           'content-disposition',
           `inline; filename*=UTF-8''${encodeURIComponent(stream.access.asset.originalFilename)}`,
@@ -1138,7 +1243,7 @@ export function buildServer(options: BuildServerOptions) {
         parseId(request.params.attachmentId),
       )
       const etag = `"sha256-${stream.access.attachment.sha256}"`
-      if (singleHeader(request.headers['if-none-match']) === etag) {
+      if (matchesIfNoneMatch(singleHeader(request.headers['if-none-match']), etag)) {
         stream.body.destroy()
         return reply
           .code(304)
@@ -1163,7 +1268,7 @@ export function buildServer(options: BuildServerOptions) {
     async (request, reply) => {
       const stream = await workflow.streamPublicAttachment(parseId(request.params.attachmentId))
       const etag = `"sha256-${stream.access.attachment.sha256}"`
-      if (singleHeader(request.headers['if-none-match']) === etag) {
+      if (matchesIfNoneMatch(singleHeader(request.headers['if-none-match']), etag)) {
         stream.body.destroy()
         return reply
           .code(304)

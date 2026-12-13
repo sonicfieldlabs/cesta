@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Pool } from 'pg'
 import { expectedMigrations } from '@cesta/server'
@@ -26,14 +26,12 @@ export function createReadiness(
       const age = Date.now() - (await stat(join(root, '.cesta-worker'))).mtimeMs
       if (age < -5000 || age > 90000) return false
     }
-    const value = randomUUID()
-    const file = join(root, '.probe-' + value)
-    await writeFile(file, value, { flag: 'wx', mode: 0o600 })
-    try {
-      return (await readFile(file, 'utf8')) === value
-    } finally {
-      await unlink(file)
-    }
+    // Check directory existence and read/write permission without creating/unlinking
+    // temporary probe files inside CESTA_OBJECT_ROOT every second.
+    const rootStat = await stat(root)
+    if (!rootStat.isDirectory()) return false
+    await access(root, constants.R_OK | constants.W_OK)
+    return true
   }
   // Coalesce public probes. A stalled filesystem or pool must not accumulate work.
   let pending: Promise<boolean> | undefined

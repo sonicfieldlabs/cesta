@@ -106,6 +106,7 @@ export function useCaptureActions(
               capturedAt: timestamp,
             },
             visibility: created.visibility === 'private' ? 'private' : 'project',
+            locationPrivacy: defaults.publicLocationPolicy,
             rightsAcknowledged: false,
           },
           timestamp,

@@ -2,22 +2,39 @@ import { publicPlaceLabel } from './placeLabel.js'
 import { FocusedAudio } from '../playback/FocusedAudio.js'
 import { Check, Copy, Headphones, MapPin } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { DEFAULT_LICENSE, licenseLabel, type Locale } from '@cesta/domain'
+import {
+  DEFAULT_LICENSE,
+  licenseLabel,
+  type ActorKind,
+  type EpistemicStatus,
+  type Locale,
+} from '@cesta/domain'
 import type { PublicItemProjection } from '@cesta/export'
 import { translate } from '@cesta/i18n'
 
 export interface PublicPlayerProps {
   item: PublicItemProjection
   assetUrl?: (assetId: string) => string
+  attachmentUrl?: (attachmentId: string) => string
   locale?: Locale
 }
 
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5] as const
 
+function publicActorKindLabel(kind: ActorKind, locale: Locale): string {
+  return kind === 'agent' ? translate(locale, 'machineAgent') : translate(locale, kind)
+}
+
+function publicEpistemicLabel(status: EpistemicStatus, locale: Locale): string {
+  return translate(locale, status)
+}
+
 export function PublicPlayer({
   item,
   locale = 'en',
   assetUrl = (assetId) => `/api/v1/public/assets/${encodeURIComponent(assetId)}/content`,
+  attachmentUrl = (attachmentId) =>
+    `/api/v1/public/attachments/${encodeURIComponent(attachmentId)}/content`,
 }: PublicPlayerProps) {
   const asset =
     item.audioAssets.find((candidate) => candidate.role === 'web_preview') ??
@@ -144,6 +161,48 @@ export function PublicPlayer({
           ))}
         </div>
       )}
+      {item.attachments && item.attachments.length > 0 && (
+        <div
+          className="public-player__attachments"
+          aria-label={translate(locale, 'attachments')}
+        >
+          {item.attachments
+            .slice()
+            .sort((a, b) => a.order - b.order)
+            .map((attachment) => {
+              const href = attachmentUrl(attachment.id)
+              const isVisual =
+                attachment.kind === 'image' ||
+                attachment.kind === 'sketch' ||
+                attachment.mimeType.startsWith('image/')
+              if (isVisual) {
+                return (
+                  <figure key={attachment.id} className="public-player__attachment">
+                    <img
+                      src={href}
+                      alt={attachment.altText || attachment.caption || item.title}
+                      loading="lazy"
+                      {...(attachment.width ? { width: attachment.width } : {})}
+                      {...(attachment.height ? { height: attachment.height } : {})}
+                    />
+                    {attachment.caption && <figcaption>{attachment.caption}</figcaption>}
+                  </figure>
+                )
+              }
+              return (
+                <a
+                  key={attachment.id}
+                  className="public-player__attachment-link"
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {attachment.caption || translate(locale, 'attachmentOpen')}
+                </a>
+              )
+            })}
+        </div>
+      )}
       {item.listeningRecords.length > 0 && (
         <div className="public-player__listenings">
           <h3>
@@ -154,12 +213,34 @@ export function PublicPlayer({
               {translate(locale, 'publicAllNotes')}
             </button>
           )}
-          {item.listeningRecords.slice(0, allNotes ? undefined : 2).map((record) => (
-            <blockquote key={record.id}>
-              {record.title && <strong>{record.title}: </strong>}
-              {record.body}
-            </blockquote>
-          ))}
+          {item.listeningRecords.slice(0, allNotes ? undefined : 2).map((record) => {
+            const authorship = record.actorKind === 'agent' ? 'machine' : 'human'
+            return (
+              <blockquote key={record.id} data-authorship={authorship}>
+                <div className="public-player__note-meta">
+                  <span className="public-player__authorship" data-authorship={authorship}>
+                    {translate(locale, authorship === 'human' ? 'humanRecord' : 'machineRecord')}
+                  </span>
+                  <span className="public-player__actor-kind">
+                    {publicActorKindLabel(record.actorKind, locale)}
+                  </span>
+                  {record.epistemicSummary?.map((status) => (
+                    <span
+                      key={status}
+                      className="public-player__epistemic"
+                      data-epistemic={status}
+                    >
+                      {publicEpistemicLabel(status, locale)}
+                    </span>
+                  ))}
+                </div>
+                <div>
+                  {record.title && <strong>{record.title}: </strong>}
+                  {record.body}
+                </div>
+              </blockquote>
+            )
+          })}
         </div>
       )}
       <footer>

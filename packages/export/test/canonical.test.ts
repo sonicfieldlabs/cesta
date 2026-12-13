@@ -63,4 +63,20 @@ describe('bounded Cesta ZIP handling', () => {
       readZip(await createZip({ 'safe.txt': bytes('a') }), { signal: controller.signal }),
     ).rejects.toMatchObject({ name: 'AbortError' })
   })
+
+  it('rejects a ZIP whose forged central-directory size understates actual inflated output', async () => {
+    const payload = new Uint8Array(8_192).fill(65) // highly compressible 'A' * 8192
+    const archive = new Uint8Array(await createZip({ 'bomb.txt': payload }))
+    // Locate EOCD and forge the central directory entry's declared uncompressed size to 10 bytes.
+    const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength)
+    let eocd = archive.byteLength - 22
+    while (eocd >= 0 && view.getUint32(eocd, true) !== 0x06054b50) eocd -= 1
+    const centralOffset = view.getUint32(eocd + 16, true)
+    view.setUint32(centralOffset + 24, 10, true)
+    // Preflight sees only 10 declared bytes, but streaming inflation catches the real 8192 bytes.
+    expect(estimateZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }).uncompressedBytes).toBe(10)
+    await expect(
+      readZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }),
+    ).rejects.toThrow(/size limit/i)
+  })
 })

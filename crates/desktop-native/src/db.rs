@@ -186,13 +186,19 @@ pub(crate) fn query_spatial_item_sidecars(
         SpatialGeometryScope::Exact => ("location_exact_rtree", "exact_geometry_type"),
         SpatialGeometryScope::Public => ("location_public_rtree", "public_geometry_type"),
     };
+    let longitude_predicate = if query.bounds.west <= query.bounds.east {
+        "spatial.min_longitude <= ?1 AND spatial.max_longitude >= ?2"
+    } else {
+        // Antimeridian-crossing viewport: match either [west..180] or [-180..east].
+        "((spatial.min_longitude <= 180.0 AND spatial.max_longitude >= ?2) \
+          OR (spatial.min_longitude <= ?1 AND spatial.max_longitude >= -180.0))"
+    };
     let sql = format!(
         "SELECT DISTINCT i.sidecar_json, i.updated_at
          FROM {rtree} AS spatial
          JOIN locations AS location ON location.spatial_id = spatial.spatial_id
          JOIN items AS i ON i.id = location.item_id
-         WHERE spatial.min_longitude <= ?1
-           AND spatial.max_longitude >= ?2
+         WHERE {longitude_predicate}
            AND spatial.min_latitude <= ?3
            AND spatial.max_latitude >= ?4
            AND (?5 = '' OR instr(',' || ?5 || ',', ',' || location.role || ',') > 0)
@@ -238,10 +244,11 @@ fn validate_spatial_query(query: &SpatialQuery) -> Result<()> {
         .iter()
         .all(|coordinate| coordinate.is_finite())
         || bounds.west < -180.0
+        || bounds.west > 180.0
+        || bounds.east < -180.0
         || bounds.east > 180.0
         || bounds.south < -90.0
         || bounds.north > 90.0
-        || bounds.west > bounds.east
         || bounds.south > bounds.north
     {
         return Err(CestaNativeError::InvalidSidecar(
@@ -1777,5 +1784,96 @@ mod tests {
             .expect("migrated listening row");
         assert_eq!(version, PUBLIC_SPATIAL_REBUILD_VERSION);
         assert_eq!(migrated_fields, (None, None));
+    }
+
+    #[test]
+    fn spatial_query_supports_antimeridian_crossing_bounds() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let database = temporary.path().join("cesta.sqlite");
+        let mut connection = open_connection(&database).expect("open database");
+        migrate(&mut connection).expect("migrate");
+
+        let insert_point =
+            |connection: &mut Connection, id: &str, title: &str, lon: f64, lat: f64| {
+                let sidecar = serde_json::json!({
+                    "schema_version": "0.1.0",
+                    "id": id,
+                    "workspace_id": "urn:uuid:019c0000-0000-7000-8000-000000000801",
+                    "project_id": "urn:uuid:019c0000-0000-7000-8000-000000000802",
+                    "owner_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000803",
+                    "created_by_user_id": "urn:uuid:019c0000-0000-7000-8000-000000000803",
+                    "title": title,
+                    "summary": "",
+                    "status": "draft",
+                    "visibility": "private",
+                    "language": "en",
+                    "revision": 1,
+                    "created_at": "2026-08-10T00:00:00.000Z",
+                    "updated_at": "2026-08-10T00:00:00.000Z",
+                    "locations": [{
+                        "id": format!("{id}-loc"),
+                        "role": "capture",
+                        "label": title,
+                        "source": "manual",
+                        "privacy": "exact",
+                        "geometry": { "type": "Point", "coordinates": [lon, lat] },
+                        "public_geometry": { "type": "Point", "coordinates": [lon, lat] },
+                        "created_at": "2026-08-10T00:00:00.000Z",
+                        "updated_at": "2026-08-10T00:00:00.000Z"
+                    }]
+                });
+                let fields = SidecarFields::from_value(&sidecar).expect("parse sidecar fields");
+                let tx = connection.transaction().expect("transaction");
+                upsert_item(&tx, &fields, &sidecar).expect("upsert item");
+                replace_locations(&tx, &fields.id, &sidecar).expect("replace locations");
+                tx.commit().expect("commit spatial item");
+            };
+
+        insert_point(
+            &mut connection,
+            "urn:uuid:019c0000-0000-7000-8000-000000000811",
+            "Fiji East",
+            175.0,
+            -18.0,
+        );
+        insert_point(
+            &mut connection,
+            "urn:uuid:019c0000-0000-7000-8000-000000000812",
+            "Samoa West",
+            -175.0,
+            -14.0,
+        );
+        insert_point(
+            &mut connection,
+            "urn:uuid:019c0000-0000-7000-8000-000000000813",
+            "Greenwich",
+            0.0,
+            -15.0,
+        );
+
+        let hits = query_spatial_item_sidecars(
+            &connection,
+            &SpatialQuery {
+                bounds: crate::types::SpatialBounds {
+                    west: 170.0,
+                    south: -25.0,
+                    east: -170.0,
+                    north: -10.0,
+                },
+                scope: SpatialGeometryScope::Exact,
+                roles: vec![],
+                geometry_types: vec![],
+                text: None,
+            },
+        )
+        .expect("antimeridian query");
+        let titles: Vec<&str> = hits
+            .iter()
+            .filter_map(|item| item["title"].as_str())
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"Fiji East"));
+        assert!(titles.contains(&"Samoa West"));
+        assert!(!titles.contains(&"Greenwich"));
     }
 }

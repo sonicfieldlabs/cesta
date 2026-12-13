@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com https:; img-src 'self' asset: http://asset.localhost data: blob: https://tiles.openfreemap.org; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'",
+      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost http://127.0.0.1:* http://localhost:* https://tiles.openfreemap.org https://nominatim.openstreetmap.org https://raw.githubusercontent.com https:; img-src 'self' asset: http://asset.localhost data: blob: https://tiles.openfreemap.org; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://tiles.openfreemap.org; worker-src 'self' blob:; object-src 'none'",
       "assetProtocol": {
         "enable": true,
         "scope": []

@@ -133,7 +133,14 @@ export function useLibraryActions(
       }
     let next = draft
     if (value.place || value.coordinates || value.picker) {
-      const locations = captureLocations(value, now, locale)
+      const locations = captureLocations(
+        {
+          ...value,
+          locationPrivacy: value.locationPrivacy ?? locationDefault(value),
+        },
+        now,
+        locale,
+      )
       next = updateItem(next, { locations }, next.revision, new Date(now), owner.actorId)
     }
 

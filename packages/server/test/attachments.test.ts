@@ -149,4 +149,77 @@ describe('hosted attachment cleaning', () => {
     expect(sanitizeAttachmentFilename('../../etc/pass\u0000wd')).toBe('passwd')
     expect(sanitizeAttachmentFilename('..')).toBe('attachment')
   })
+
+  it('preserves minimal EXIF orientation for rotated JPEGs while stripping GPS and swapping dimensions', () => {
+    // Build an APP1 EXIF segment carrying both Orientation=6 (90° CW) and sensitive GPS text.
+    const tiff = Buffer.alloc(64)
+    tiff.write('Exif\0\0', 0, 'latin1')
+    tiff.write('MM', 6, 'latin1')
+    tiff.writeUInt16BE(0x002a, 8)
+    tiff.writeUInt32BE(8, 10)
+    tiff.writeUInt16BE(1, 14) // 1 IFD0 entry
+    tiff.writeUInt16BE(0x0112, 16) // Orientation
+    tiff.writeUInt16BE(3, 18) // SHORT
+    tiff.writeUInt32BE(1, 20)
+    tiff.writeUInt16BE(6, 24) // Rotate 90 CW
+    tiff.writeUInt32BE(0, 28)
+    tiff.write('GPSLatitude=6.2442', 32, 'latin1')
+    const app1 = Buffer.alloc(4 + tiff.length)
+    app1[0] = 0xff
+    app1[1] = 0xe1
+    app1.writeUInt16BE(2 + tiff.length, 2)
+    tiff.copy(app1, 4)
+
+    const sof0 = Buffer.from([0xff, 0xc0, 0x00, 0x0b, 8, 0, 48, 0, 64, 1, 1, 0x11, 0])
+    const sos = Buffer.from([0xff, 0xda, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00, 0x12, 0xff, 0xd9])
+    const rotated = Buffer.concat([Buffer.from([0xff, 0xd8]), app1, sof0, sos])
+
+    const cleaned = cleanAttachment(rotated, 'image/jpeg')
+    const text = cleaned.bytes.toString('latin1')
+    expect(text).not.toContain('GPSLatitude')
+    expect(text).toContain('Exif\0\0')
+    // Orientation 6 swaps 64x48 -> 48x64
+    expect(cleaned).toMatchObject({ metadataStripped: true, width: 48, height: 64 })
+  })
+
+  it('extracts dimensions from plain lossy VP8 and lossless VP8L WebP images without VP8X', () => {
+    const vp8Payload = Buffer.alloc(10)
+    vp8Payload[0] = 0x00 // keyframe (bit 0 = 0)
+    vp8Payload[3] = 0x9d
+    vp8Payload[4] = 0x01
+    vp8Payload[5] = 0x2a
+    vp8Payload.writeUInt16LE(320, 6)
+    vp8Payload.writeUInt16LE(240, 8)
+    const vp8Header = Buffer.alloc(8)
+    vp8Header.write('VP8 ', 0, 'latin1')
+    vp8Header.writeUInt32LE(vp8Payload.length, 4)
+    const vp8Riff = Buffer.alloc(12)
+    vp8Riff.write('RIFF', 0, 'latin1')
+    vp8Riff.writeUInt32LE(4 + vp8Header.length + vp8Payload.length, 4)
+    vp8Riff.write('WEBP', 8, 'latin1')
+    expect(cleanAttachment(Buffer.concat([vp8Riff, vp8Header, vp8Payload]), 'image/webp')).toMatchObject({
+      width: 320,
+      height: 240,
+      metadataStripped: true,
+    })
+
+    const vp8lPayload = Buffer.alloc(6)
+    vp8lPayload[0] = 0x2f
+    const packed = ((120 - 1) & 0x3fff) | (((80 - 1) & 0x3fff) << 14)
+    vp8lPayload.writeUInt32LE(packed >>> 0, 1)
+    const vp8lHeader = Buffer.alloc(8)
+    vp8lHeader.write('VP8L', 0, 'latin1')
+    vp8lHeader.writeUInt32LE(vp8lPayload.length, 4)
+    const vp8lRiff = Buffer.alloc(12)
+    vp8lRiff.write('RIFF', 0, 'latin1')
+    vp8lRiff.writeUInt32LE(4 + vp8lHeader.length + vp8lPayload.length, 4)
+    vp8lRiff.write('WEBP', 8, 'latin1')
+    expect(
+      cleanAttachment(Buffer.concat([vp8lRiff, vp8lHeader, vp8lPayload]), 'image/webp'),
+    ).toMatchObject({
+      width: 120,
+      height: 80,
+      metadataStripped: true,
+    })
+  })
 })

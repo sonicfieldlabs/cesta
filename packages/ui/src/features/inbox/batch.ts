@@ -30,7 +30,12 @@ export function prepareBatch(
       diff: {},
     }
     try {
-      const next = applyBulkMetadata(item, changes, item.revision, actor ?? item.createdByUserId)
+      const next = applyBulkMetadata(
+        item,
+        changes,
+        item.revision,
+        actor ?? item.contributors[0]?.actorId ?? item.createdByUserId,
+      )
       for (const key of Object.keys({ ...item, ...next }) as (keyof Item)[]) {
         if (
           key === 'revision' ||

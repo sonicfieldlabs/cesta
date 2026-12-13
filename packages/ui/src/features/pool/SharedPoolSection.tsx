@@ -108,6 +108,18 @@ export function SharedPoolSection({
     () => (typeof window !== 'undefined' ? parseWorkshopJoinUri(window.location.href) : null),
     [],
   )
+  useEffect(() => {
+    if (!initialInvite || typeof window === 'undefined') return
+    try {
+      const cleaned = new URL(window.location.href)
+      if (!cleaned.searchParams.has('cestaCode') && !cleaned.searchParams.has('cestaPool')) return
+      cleaned.searchParams.delete('cestaCode')
+      cleaned.searchParams.delete('cestaPool')
+      window.history.replaceState(null, '', cleaned.pathname + cleaned.search + cleaned.hash)
+    } catch {
+      // ignore non-standard location environments
+    }
+  }, [initialInvite])
 
   const [connection, setConnection] = useState<PoolConnectionConfig | null>(() =>
     loadPoolConnection(now(), libraryKey),

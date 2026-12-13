@@ -234,6 +234,8 @@ export async function processNextHostedJob(
   signal?.addEventListener('abort', onAbort, { once: true })
   if (signal?.aborted) onAbort()
   let leaseLost = false
+  let consecutiveHeartbeatErrors = 0
+  const maxTransientHeartbeatErrors = 3
   const heartbeat = dependencies.queue.heartbeatJob
     ? setInterval(() => {
         void dependencies.queue.heartbeatJob!(
@@ -242,16 +244,24 @@ export async function processNextHostedJob(
           clock().toISOString(),
         )
           .then(async (owned) => {
-            if (owned) await dependencies.reportProgress?.()
-            if (!owned) {
+            if (owned) {
+              consecutiveHeartbeatErrors = 0
+              await dependencies.reportProgress?.()
+            } else {
               leaseLost = true
               jobController.abort()
             }
           })
           .catch((error: unknown) => {
-            console.error('[cesta-worker] heartbeat failed:', error)
-            leaseLost = true
-            jobController.abort()
+            consecutiveHeartbeatErrors += 1
+            console.error(
+              `[cesta-worker] heartbeat failed (${consecutiveHeartbeatErrors}/${maxTransientHeartbeatErrors}):`,
+              error,
+            )
+            if (consecutiveHeartbeatErrors >= maxTransientHeartbeatErrors) {
+              leaseLost = true
+              jobController.abort()
+            }
           })
       }, 30_000)
     : undefined

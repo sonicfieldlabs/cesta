@@ -28,7 +28,10 @@ describe('local workstation navigation', () => {
     expect(readAppNavigation(join)).toEqual({ section: 'settings' })
     const next = appNavigationUrl(join, { section: 'settings' })
     expect(next.searchParams.get('cestaCode')).toBe('CESTA-7K4M9P')
-    expect(readAppNavigation(appNavigationUrl(join, { section: 'map' }))).toEqual({
+    const navigatedAway = appNavigationUrl(join, { section: 'map' })
+    expect(navigatedAway.searchParams.get('cestaCode')).toBeNull()
+    expect(navigatedAway.searchParams.get('cestaPool')).toBeNull()
+    expect(readAppNavigation(navigatedAway)).toEqual({
       section: 'map',
     })
   })

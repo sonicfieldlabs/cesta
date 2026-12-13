@@ -447,4 +447,62 @@ describe('research extension prototypes', () => {
       result: { structuredContent: { capability: 'get_item', itemId: seedIds.itemWater } },
     })
   })
+
+  it('omits private item rights.notes from Akousma exports and forbids machine "heard" in MCP schemas', async () => {
+    const item = cloneSeedItems()[0]!
+    item.rights.notes = 'Private phone number and internal consent note'
+    const record = item.listeningRecords[0]!
+    const exported = exportListeningRecordToAkousma({ item, recordId: record.id })
+    expect(exported.provenance.rights_note).toBeUndefined()
+    expect(JSON.stringify(exported)).not.toContain('Private phone number')
+
+    const call = vi.fn(async () => ({ ok: true }))
+    const server = new CestaMcpPrototype({
+      capabilities: async () => ['create_listening_record', 'attach_annotation'],
+      call,
+    })
+    const badRecord = await server.handle(
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'cesta.create_listening_record',
+          arguments: {
+            itemId: item.id,
+            agentId: createStableId(1_723_000_000_900),
+            expectedRevision: item.revision,
+            body: 'Detected rain.',
+            epistemicSummary: ['heard'],
+          },
+        },
+      },
+      null,
+    )
+    expect(badRecord).toMatchObject({ error: { code: -32602 } })
+
+    const badAnnotation = await server.handle(
+      {
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: {
+          name: 'cesta.attach_annotation',
+          arguments: {
+            itemId: item.id,
+            recordId: record.id,
+            agentId: createStableId(1_723_000_000_900),
+            expectedRevision: item.revision,
+            targetAssetId: item.audioAssets[0]!.id,
+            startMs: 0,
+            body: 'Detected onset.',
+            epistemicStatus: 'heard',
+          },
+        },
+      },
+      null,
+    )
+    expect(badAnnotation).toMatchObject({ error: { code: -32602 } })
+    expect(call).not.toHaveBeenCalled()
+  })
 })

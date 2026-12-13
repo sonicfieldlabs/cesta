@@ -2,11 +2,11 @@
 // owned values even when the command only reads them.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use cesta_desktop_native::{
     ATTACHMENT_MAX_BYTES, CestaLibrary, CestaNativeError, EditRenderProgress, EditRenderResult,
@@ -794,10 +794,42 @@ pub fn active_library(app: &AppHandle) -> Result<Option<CestaLibrary>, CommandEr
 /// renders) and the content-addressed object store. Sidecars, the database, staging and uploads
 /// stay outside the asset scope. Which file a record may show is checked again in the webview
 /// (`libraryAudioUri`, `libraryAttachmentUri`): its own checksum or its own Asset's folder.
+///
+/// Note: Tauri v2's `fs::Scope::forbid_directory` permanently overrides `allow_directory` for the
+/// lifetime of the process, so we do not call `forbid_directory` on library switch (which would
+/// break switching back to a previously opened Library). Instead we verify canonical containment
+/// of `derivatives` and `objects/sha256` inside `root` (preventing symlink escapes) and deduplicate
+/// repeated grants per root.
 pub fn allow_library_media(app: &AppHandle, root: &Path) -> Result<(), CommandError> {
+    static GRANTED_ROOTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let canonical_root = root.canonicalize()?;
+    let mut granted = GRANTED_ROOTS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map_err(|_| CommandError {
+            code: "asset_scope_lock".into(),
+            message: "Asset protocol scope lock was poisoned.".into(),
+        })?;
+    if granted.contains(&canonical_root) {
+        return Ok(());
+    }
+    let derivatives = canonical_root.join("derivatives");
+    let objects = canonical_root.join("objects").join("sha256");
+    for subdir in [&derivatives, &objects] {
+        if subdir.exists() {
+            let resolved = subdir.canonicalize()?;
+            if !resolved.starts_with(&canonical_root) {
+                return Err(CommandError {
+                    code: "invalid_library_scope".into(),
+                    message: "Library media directory resolves outside the Library root.".into(),
+                });
+            }
+        }
+    }
     let scope = app.asset_protocol_scope();
-    scope.allow_directory(root.join("derivatives"), true)?;
-    scope.allow_directory(root.join("objects").join("sha256"), true)?;
+    scope.allow_directory(&derivatives, true)?;
+    scope.allow_directory(&objects, true)?;
+    granted.insert(canonical_root);
     Ok(())
 }
 

@@ -502,4 +502,44 @@ describe('Shared Pool section', () => {
     expect(revision).toBe(local.revision)
     await waitFor(() => expect(screen.queryByTestId('pool-conflicts')).toBeNull())
   })
+
+  it('forgetPoolDevice removes pool ledgers and receipts for the target library only', () => {
+    const itemA = createStableId(610)
+    const itemB = createStableId(611)
+    const configA = {
+      id: 'pool-a',
+      label: 'Pool A',
+      serverUrl: 'https://pool.example.test:8443',
+      projectId: PROJECT_ID,
+      sessionToken: 'token-a',
+      displayName: 'Ana',
+      role: 'contributor' as const,
+      userId: USER_ID,
+      localProjectId: LOCAL_PROJECT,
+      libraryKey: 'lib-a',
+      connectedAt: '2026-12-07T09:00:00.000Z',
+    }
+    const configB = { ...configA, id: 'pool-b', libraryKey: 'lib-b' }
+    const entry = {
+      remoteRevision: 2,
+      form: 'full' as const,
+      syncedAt: '2026-12-07T09:05:00.000Z',
+      base: {
+        title: '"Water"',
+        summary: '""',
+        visibility: '"project"',
+        language: '"en"',
+        tags: '[]',
+        rights: '{}',
+        locations: '[]',
+      },
+    }
+    savePoolLedger(configA, { [itemA]: entry })
+    savePoolReceipt(configA, itemB, entry)
+    savePoolLedger(configB, { [itemA]: entry })
+
+    expect(forgetPoolDevice('lib-a')).toBe(true)
+    expect(loadPoolLedger(configA)).toEqual({})
+    expect(loadPoolLedger(configB)).toEqual({ [itemA]: entry })
+  })
 })

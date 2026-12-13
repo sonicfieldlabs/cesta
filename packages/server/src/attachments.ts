@@ -69,17 +69,68 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 // APP1 holds EXIF (GPS, device serials) and XMP; APP13 holds IPTC/Photoshop blocks; COM is
 // free text. APP0 (JFIF), APP2 (ICC colour) and APP14 (Adobe colour transform) are kept so the
-// image still renders the same.
+// image still renders the same. When APP1 carries a non-default EXIF Orientation (2..8), we emit a
+// clean minimal APP1 with only the orientation tag so portrait photos do not rotate sideways.
 const JPEG_DROPPED_MARKERS = new Set([0xe1, 0xed, 0xfe])
 // Start-of-frame markers that carry the image dimensions (not DHT 0xc4, JPG 0xc8 or DAC 0xcc).
 const JPEG_FRAME_MARKERS = new Set([
   0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
 ])
 
+function readExifOrientation(segment: Buffer): number | undefined {
+  // Segment layout: FF E1 <len:2> "Exif\0\0" <TIFF header>
+  if (segment.length < 18) return undefined
+  if (segment.subarray(4, 10).toString('latin1') !== 'Exif\0\0') return undefined
+  const tiffStart = 10
+  const byteOrder = segment.subarray(tiffStart, tiffStart + 2).toString('latin1')
+  const littleEndian = byteOrder === 'II'
+  if (!littleEndian && byteOrder !== 'MM') return undefined
+  const readU16 = (pos: number) => (littleEndian ? segment.readUInt16LE(pos) : segment.readUInt16BE(pos))
+  const readU32 = (pos: number) => (littleEndian ? segment.readUInt32LE(pos) : segment.readUInt32BE(pos))
+  if (readU16(tiffStart + 2) !== 0x002a) return undefined
+  const ifdOffset = readU32(tiffStart + 4)
+  const ifdStart = tiffStart + ifdOffset
+  if (ifdStart + 2 > segment.length) return undefined
+  const entryCount = readU16(ifdStart)
+  for (let index = 0; index < entryCount; index += 1) {
+    const entry = ifdStart + 2 + index * 12
+    if (entry + 12 > segment.length) break
+    const tag = readU16(entry)
+    if (tag !== 0x0112) continue
+    const type = readU16(entry + 2)
+    const count = readU32(entry + 4)
+    if (type !== 3 || count !== 1) return undefined
+    const value = readU16(entry + 8)
+    return value >= 1 && value <= 8 ? value : undefined
+  }
+  return undefined
+}
+
+function buildOrientationExifApp1(orientation: number): Buffer {
+  // Minimal 36-byte APP1 segment containing only TIFF IFD0 tag 0x0112 (Orientation).
+  const buf = Buffer.alloc(36)
+  buf[0] = 0xff
+  buf[1] = 0xe1
+  buf.writeUInt16BE(34, 2)
+  buf.write('Exif\0\0', 4, 'latin1')
+  buf.write('MM', 10, 'latin1')
+  buf.writeUInt16BE(0x002a, 12)
+  buf.writeUInt32BE(8, 14)
+  buf.writeUInt16BE(1, 18) // 1 IFD0 entry
+  buf.writeUInt16BE(0x0112, 20) // Orientation tag
+  buf.writeUInt16BE(3, 22) // SHORT
+  buf.writeUInt32BE(1, 24) // count = 1
+  buf.writeUInt16BE(orientation, 28) // value
+  buf.writeUInt16BE(0, 30)
+  buf.writeUInt32BE(0, 32) // next IFD = 0
+  return buf
+}
+
 function stripJpeg(input: Buffer): CleanedAttachment {
   const output: Buffer[] = [input.subarray(0, 2)]
   let width: number | undefined
   let height: number | undefined
+  let orientation: number | undefined
   let offset = 2
   let ended = false
   while (offset < input.length) {
@@ -101,6 +152,9 @@ function stripJpeg(input: Buffer): CleanedAttachment {
     const length = input.readUInt16BE(offset + 2)
     const end = offset + 2 + length
     if (length < 2 || end > input.length) throw malformed('JPEG segment length is invalid.')
+    if (marker === 0xe1 && orientation === undefined) {
+      orientation = readExifOrientation(input.subarray(offset, end))
+    }
     if (JPEG_FRAME_MARKERS.has(marker) && length >= 7) {
       height = input.readUInt16BE(offset + 5)
       width = input.readUInt16BE(offset + 7)
@@ -132,6 +186,17 @@ function stripJpeg(input: Buffer): CleanedAttachment {
     }
   }
   if (!ended) throw malformed('JPEG has no end-of-image marker.')
+  if (orientation !== undefined && orientation >= 2 && orientation <= 8) {
+    // Insert right after SOI (and after APP0 JFIF if present) so decoders see orientation first.
+    const insertAt =
+      output.length > 1 && output[1]![0] === 0xff && output[1]![1] === 0xe0 ? 2 : 1
+    output.splice(insertAt, 0, buildOrientationExifApp1(orientation))
+  }
+  if (orientation !== undefined && orientation >= 5 && orientation <= 8 && width && height) {
+    const originalWidth = width
+    width = height
+    height = originalWidth
+  }
   return {
     bytes: Buffer.concat(output),
     metadataStripped: true,
@@ -193,6 +258,21 @@ function stripWebp(input: Buffer): CleanedAttachment {
       chunk[8] = chunk[8]! & ~(VP8X_EXIF_FLAG | VP8X_XMP_FLAG)
       width = chunk.readUIntLE(12, 3) + 1
       height = chunk.readUIntLE(15, 3) + 1
+    } else if (
+      type === 'VP8 ' &&
+      size >= 10 &&
+      width === undefined &&
+      (chunk[8]! & 0x01) === 0 &&
+      chunk[11] === 0x9d &&
+      chunk[12] === 0x01 &&
+      chunk[13] === 0x2a
+    ) {
+      width = chunk.readUInt16LE(14) & 0x3fff
+      height = chunk.readUInt16LE(16) & 0x3fff
+    } else if (type === 'VP8L' && size >= 5 && width === undefined && chunk[8] === 0x2f) {
+      const bits = chunk.readUInt32LE(9)
+      width = (bits & 0x3fff) + 1
+      height = ((bits >>> 14) & 0x3fff) + 1
     }
     if (!WEBP_DROPPED_CHUNKS.has(type)) chunks.push(chunk)
     offset = end

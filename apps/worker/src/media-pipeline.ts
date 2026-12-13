@@ -547,8 +547,21 @@ export class FfmpegHostedMediaPipeline implements HostedMediaPipeline {
       const apply = (current: Item): Item => {
         const existingDerivatives =
           typeof current.customFields['cesta:derivatives'] === 'object' &&
-          current.customFields['cesta:derivatives'] !== null
+          current.customFields['cesta:derivatives'] !== null &&
+          !Array.isArray(current.customFields['cesta:derivatives'])
             ? (current.customFields['cesta:derivatives'] as Record<string, unknown>)
+            : {}
+        const existingByAsset =
+          typeof existingDerivatives.byAsset === 'object' &&
+          existingDerivatives.byAsset !== null &&
+          !Array.isArray(existingDerivatives.byAsset)
+            ? (existingDerivatives.byAsset as Record<string, unknown>)
+            : {}
+        const existingForAsset =
+          typeof existingByAsset[source.id] === 'object' &&
+          existingByAsset[source.id] !== null &&
+          !Array.isArray(existingByAsset[source.id])
+            ? (existingByAsset[source.id] as Record<string, unknown>)
             : {}
         return {
           ...current,
@@ -557,6 +570,13 @@ export class FfmpegHostedMediaPipeline implements HostedMediaPipeline {
             'cesta:derivatives': {
               ...existingDerivatives,
               waveform_peaks: peaksKey,
+              byAsset: {
+                ...existingByAsset,
+                [source.id]: {
+                  ...existingForAsset,
+                  waveform_peaks: peaksKey,
+                },
+              },
             },
           },
           revision: current.revision + 1,

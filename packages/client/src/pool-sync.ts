@@ -563,7 +563,7 @@ export async function syncItemsWithPool({
     ledger,
   }
 
-  const remoteItems = await transport.listRemoteItems(config)
+  const remoteItems = await transport.listRemoteItems(config, signal)
   const remoteById = new Map(remoteItems.map((record) => [record.id, record]))
   const localById = new Map(localItems.map((item) => [item.id, item]))
   const ids = new Set<StableId>([
@@ -589,7 +589,7 @@ export async function syncItemsWithPool({
       continue
     }
 
-    if (local?.visibility === 'private' && (!includePrivate || entry || remote)) {
+    if (local?.visibility === 'private' && !includePrivate) {
       summary.skippedPrivate += 1
       continue
     }
@@ -600,7 +600,7 @@ export async function syncItemsWithPool({
       }
       try {
         const payload = poolPayloadFor(local, policy)
-        const saved = await transport.upsertItem(config, id, payload)
+        const saved = await transport.upsertItem(config, id, payload, undefined, signal)
         ledger[id] = {
           form: 'full',
           remoteRevision: saved.revision,
@@ -691,7 +691,7 @@ export async function syncItemsWithPool({
     }
     checkStopped()
     if (push.length > 0) {
-      if (current.visibility === 'private') {
+      if (current.visibility === 'private' && !includePrivate) {
         summary.skippedPrivate += 1
       } else if (conflicts.length > 0 || pullFailed) {
         // Pushing now would overwrite the pool's side (a conflict waiting for an answer, or
@@ -710,6 +710,7 @@ export async function syncItemsWithPool({
                   : {}),
             },
             remote.revision,
+            signal,
           )
           remoteRevision = saved.revision
           pushed = true
@@ -774,7 +775,12 @@ export function resolvePoolConflict({
   const localPrints = fingerprints(localComparable(local, form, policy))
   const base = { ...(entry?.form === form ? entry.base : localPrints) }
   for (const field of conflict.fields) base[field] = remotePrints[field]
-  const next: PoolLedgerEntry = { form, base, syncedAt: now.toISOString() }
+  const next: PoolLedgerEntry = {
+    form,
+    base,
+    syncedAt: now.toISOString(),
+    remoteRevision: conflict.remote.revision,
+  }
   if (choice === 'local') return { entry: next }
   return {
     entry: next,

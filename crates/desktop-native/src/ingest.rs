@@ -523,9 +523,26 @@ fn finish_target(target: &crate::IngestTarget, generated: &Value) -> Result<Valu
     {
         capture["started_at"] = start.clone();
     }
-    if next["custom_fields"].get("cesta:derivatives").is_none() {
-        next["custom_fields"]["cesta:derivatives"] =
-            generated["custom_fields"]["cesta:derivatives"].clone();
+    if let Some(generated_derivatives) = generated["custom_fields"].get("cesta:derivatives") {
+        let has_existing = next["custom_fields"]
+            .get("cesta:derivatives")
+            .and_then(Value::as_object)
+            .is_some();
+        if !has_existing {
+            next["custom_fields"]["cesta:derivatives"] = generated_derivatives.clone();
+        } else if let Some(generated_by_asset) = generated_derivatives
+            .get("byAsset")
+            .and_then(Value::as_object)
+            && let Some(target_entry) = generated_by_asset.get(&target.asset_id)
+            && let Some(existing_map) = next["custom_fields"]["cesta:derivatives"].as_object_mut()
+        {
+            let by_asset = existing_map
+                .entry("byAsset".to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(by_asset_map) = by_asset.as_object_mut() {
+                by_asset_map.insert(target.asset_id.clone(), target_entry.clone());
+            }
+        }
     }
     next["provenance"][format!("/audio_assets/{index}/sha256")] =
         generated["provenance"]["/audio_assets/0/sha256"].clone();
@@ -743,7 +760,7 @@ fn build_sidecar(
     let capture_event_id = new_stable_id();
     let storage_uri = library.relative_uri(object_path)?;
     let embedded_created_at = embedded_capture_datetime(&metadata.format_tags);
-    let derivative_map = artifacts
+    let per_asset_map = artifacts
         .iter()
         .map(|artifact| {
             (
@@ -752,6 +769,12 @@ fn build_sidecar(
             )
         })
         .collect::<Map<_, _>>();
+    let mut derivative_map = per_asset_map.clone();
+    if !per_asset_map.is_empty() {
+        let mut by_asset = Map::new();
+        by_asset.insert(asset_id.to_string(), Value::Object(per_asset_map));
+        derivative_map.insert("byAsset".to_string(), Value::Object(by_asset));
+    }
     let extractor_name = if mediainfo.status == "complete" {
         "ffprobe + MediaInfo"
     } else {

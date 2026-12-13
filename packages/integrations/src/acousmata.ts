@@ -295,7 +295,6 @@ export function exportListeningRecordToAkousma(input: {
       originating_app: 'cesta',
       consent_status: sourceConsent(item),
       created_at: asset?.createdAt ?? item.createdAt,
-      ...(item.rights.notes ? { rights_note: item.rights.notes } : {}),
       ...(agent ? { provider: agent.providerOrRuntime, model_id: agent.model } : {}),
     },
     listening: {

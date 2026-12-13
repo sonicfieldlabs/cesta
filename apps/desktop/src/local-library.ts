@@ -296,9 +296,11 @@ export class TauriLocalLibraryController implements LocalLibraryController {
     if (!root) return {}
     const originals = item.audioAssets.filter((entry) => entry.role === 'original')
     const soleOriginal = asset.role === 'original' && originals.length === 1
+    const perAssetUris = derivativeUris(item, asset.id)
+    const legacyUris = soleOriginal ? derivativeUris(item) : {}
     // Derivatives are shown only from this Asset's own derivatives folder.
     const derivative = (key: string): string | undefined => {
-      const uri = soleOriginal ? derivativeUris(item)[key] : undefined
+      const uri = perAssetUris[key] ?? legacyUris[key]
       return uri && isLibraryDerivativeOf(uri, asset.id)
         ? convertFileSrc(resolveLibraryPath(root, uri))
         : undefined

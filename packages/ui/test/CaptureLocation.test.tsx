@@ -43,6 +43,20 @@ describe('structured capture location', () => {
     expect(
       captureLocations({ ...value, place: '' }, '2026-09-22T12:01:00.000Z', 'es')[0]?.label,
     ).toBe('Ubicación capturada')
+
+    const hiddenDefault = captureLocations(
+      { ...value, locationPrivacy: 'hidden' },
+      '2026-09-22T12:01:00.000Z',
+    )[0]
+    expect(hiddenDefault?.privacy).toBe('hidden')
+    expect(hiddenDefault?.publicGeometry).toBeUndefined()
+
+    const areaDefault = captureLocations(
+      { ...value, locationPrivacy: 'area_only' },
+      '2026-09-22T12:01:00.000Z',
+    )[0]
+    expect(areaDefault?.privacy).toBe('area_only')
+    expect(areaDefault?.publicGeometry?.type).toBe('Polygon')
   })
 
   it('carries a geolocation result separately from an editable place label', async () => {

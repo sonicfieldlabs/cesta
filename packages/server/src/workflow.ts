@@ -1113,28 +1113,31 @@ export class HostedWorkflow {
       'generate_waveform_peaks',
       'write_sidecar',
     ]
-    const jobs: HostedJob[] = jobTypes.map((type) => ({
-      projectId: next.projectId,
-      job: {
-        id: createStableId(now.getTime()),
-        type,
-        resourceIds: [assetId, next.id],
-        state: 'queued',
-        payload: {
-          assetId,
-          itemId: next.id,
-          verifiedUpload: {
-            sha256: assembled.receipt.sha256,
-            sizeBytes: assembled.receipt.sizeBytes,
-            mimeType: detectedMimeType,
+    const jobs: HostedJob[] = jobTypes.map((type, index) => {
+      const jobTime = new Date(now.getTime() + index)
+      return {
+        projectId: next.projectId,
+        job: {
+          id: createStableId(jobTime.getTime()),
+          type,
+          resourceIds: [assetId, next.id],
+          state: 'queued',
+          payload: {
+            assetId,
+            itemId: next.id,
+            verifiedUpload: {
+              sha256: assembled.receipt.sha256,
+              sizeBytes: assembled.receipt.sizeBytes,
+              mimeType: detectedMimeType,
+            },
           },
+          attemptCount: 0,
+          toolVersions: {},
+          outputArtifactIds: [],
+          createdAt: jobTime.toISOString(),
         },
-        attemptCount: 0,
-        toolVersions: {},
-        outputArtifactIds: [],
-        createdAt: now.toISOString(),
-      },
-    }))
+      }
+    })
     const saved = await this.store.finalizeUpload({
       actorUserId: principal.userId,
       uploadId: upload.id,
@@ -1343,7 +1346,7 @@ export class HostedWorkflow {
         current,
         changes,
         entry.expectedRevision,
-        principal.userId,
+        principal.actorId,
         now,
       )
       saves.push({
@@ -1467,7 +1470,7 @@ export class HostedWorkflow {
     }
     const receivedSha256 = createHash('sha256').update(received).digest('hex')
     const detected = sniffAttachmentMime(received.subarray(0, 16))
-    if ((input.sha256 && input.sha256 !== receivedSha256) || detected !== declared) {
+    if ((input.sha256 && input.sha256.toLowerCase() !== receivedSha256) || detected !== declared) {
       throw new HostedError(
         422,
         'attachment_verification_failed',
@@ -1907,6 +1910,7 @@ export class HostedWorkflow {
     if (!code) {
       throw new HostedError(400, 'invalid_workshop_join', 'A workshop join code is required.')
     }
+    if (input.deviceKey !== undefined) this.requireDeviceKey(input.deviceKey)
     const now = this.now()
     const userId = createStableId(now.getTime())
     const sessionToken = createOpaqueToken('session')
@@ -2072,7 +2076,7 @@ export class HostedWorkflow {
           old.geometry &&
           requested.publicGeometry &&
           privacy !== 'hidden' &&
-          JSON.stringify(safe) !== JSON.stringify(requested.publicGeometry)
+          canonicalJson(safe) !== canonicalJson(requested.publicGeometry)
         )
           throw new HostedError(
             409,
@@ -2211,14 +2215,18 @@ export class HostedWorkflow {
     return { item: saved, created: false }
   }
 
-  async listAuditEvents(principal: Principal, projectId: StableId) {
+  async listAuditEvents(
+    principal: Principal,
+    projectId: StableId,
+    options?: { limit?: number; before?: string },
+  ) {
     // Enforce the staff requirement here so the contract does not depend on
     // which store backend (RLS vs in-memory) happens to be configured.
     const membership = await this.requireMembership(principal, projectId)
     if (!isStaffRole(membership.role)) {
       throw new HostedError(403, 'audit_forbidden', 'Audit history requires a staff role.')
     }
-    return this.store.listAuditEvents(principal.userId, projectId)
+    return this.store.listAuditEvents(principal.userId, projectId, options)
   }
 
   private async requireMembership(principal: Principal, projectId: StableId) {

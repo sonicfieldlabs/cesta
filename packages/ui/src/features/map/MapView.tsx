@@ -371,9 +371,18 @@ export function MapView({
   async function changePrivacy(privacy: LocationPrivacy) {
     if (!selectedItem || !selectedLocation) return
     const now = new Date().toISOString()
-    const locations = selectedItem.locations.map((location) =>
-      location.id === selectedLocation.id ? { ...location, privacy, updatedAt: now } : location,
-    )
+    const locations = selectedItem.locations.map((location) => {
+      if (location.id !== selectedLocation.id) return location
+      const updated: Location = { ...location, privacy, updatedAt: now }
+      if (privacy === 'hidden') {
+        delete updated.publicGeometry
+      } else {
+        const nextPublic = publicGeometryFor(updated)
+        if (nextPublic) updated.publicGeometry = nextPublic
+        else delete updated.publicGeometry
+      }
+      return updated
+    })
     try {
       const next = updateItem(
         selectedItem,

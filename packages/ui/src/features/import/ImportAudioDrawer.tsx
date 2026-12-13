@@ -159,6 +159,7 @@ export function ImportAudioDrawer({
 
   function requestFor(candidate: ImportCandidate): IngestRequest {
     if (!projectId) throw new Error(translate(locale, 'projectAndProfileRequired'))
+    const inherited = selectedActivity?.defaultRights
     return {
       sourcePath: candidate.path,
       workspaceId: workspace.id,
@@ -171,12 +172,12 @@ export function ImportAudioDrawer({
       language: locale,
       visibility: defaults.visibility,
       rights: {
-        rightsHolder: currentUser.displayName,
-        license: 'all-rights-reserved',
-        consentStatus: 'unknown',
-        sensitivity: 'normal',
-        publicationAllowed: false,
-        machineProcessingAllowed: false,
+        rightsHolder: inherited?.rightsHolder ?? currentUser.displayName,
+        license: inherited?.license ?? 'all-rights-reserved',
+        consentStatus: inherited?.consentStatus ?? 'unknown',
+        sensitivity: inherited?.sensitivity ?? 'normal',
+        publicationAllowed: inherited?.publicationAllowed ?? false,
+        machineProcessingAllowed: inherited?.machineProcessingAllowed ?? false,
         publicLocationPolicy: defaults.publicLocationPolicy,
       },
     }

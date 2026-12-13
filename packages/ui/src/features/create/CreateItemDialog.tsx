@@ -1,7 +1,15 @@
 import { CalendarDays, LocateFixed, LockKeyhole, MapPin, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { captureDefaults } from '@cesta/domain'
-import type { Activity, Item, Locale, Project, ProjectTemplate, StableId } from '@cesta/domain'
+import type {
+  Activity,
+  Item,
+  Locale,
+  LocationPrivacy,
+  Project,
+  ProjectTemplate,
+  StableId,
+} from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { localeTag, toLocalDateTimeValue } from '../../utils.js'
 import { useDraftDialog } from '../../components/draftGuard.js'
@@ -31,6 +39,7 @@ export interface NewItemFormValue {
   picker?: MapPickerValue
   visibility: 'private' | 'project'
   visibilityChosen?: boolean
+  locationPrivacy?: LocationPrivacy
   rightsAcknowledged: boolean
   file?: File
 }
@@ -87,6 +96,8 @@ export function CreateItemDialog({
     selectedActivity?.defaultVisibility === 'private'
       ? 'private'
       : (explicitVisibility ?? defaults.visibility)
+  const defaultLocationPrivacy: LocationPrivacy =
+    visibility === 'private' ? 'hidden' : defaults.publicLocationPolicy
   const [rightsAcknowledged, setRightsAcknowledged] = useState(false)
   const [file, setFile] = useState<File>()
   const [recording, setRecording] = useState(false)
@@ -186,12 +197,13 @@ export function CreateItemDialog({
                 picker: {
                   ...picker,
                   label: place.trim(),
-                  privacy: visibility === 'private' ? 'hidden' : 'blurred',
+                  privacy: defaultLocationPrivacy,
                 },
               }
             : {}),
           visibility,
           ...(explicitVisibility === visibility ? { visibilityChosen: true } : {}),
+          locationPrivacy: defaultLocationPrivacy,
           rightsAcknowledged,
           ...(mode !== 'listening' && file ? { file } : {}),
         },
@@ -519,7 +531,7 @@ export function CreateItemDialog({
                     source: 'manual',
                     ...picker,
                     label: place,
-                    privacy: visibility === 'private' ? 'hidden' : 'blurred',
+                    privacy: defaultLocationPrivacy,
                     role: mode === 'recording' ? 'capture' : 'listening',
                   }}
                   onChange={(next) => {

@@ -41,5 +41,9 @@ export function appNavigationUrl(current: URL, navigation: AppNavigation): URL {
   url.searchParams.set('view', navigation.section)
   if (navigation.itemId) url.searchParams.set('item', navigation.itemId)
   else url.searchParams.delete('item')
+  if (navigation.section !== 'settings') {
+    url.searchParams.delete('cestaCode')
+    url.searchParams.delete('cestaPool')
+  }
   return url
 }

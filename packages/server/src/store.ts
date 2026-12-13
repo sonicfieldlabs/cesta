@@ -129,24 +129,62 @@ export function assertWorkerSaveScope(
   const target = lease?.payload.assetId
   if (lease?.type === 'generate_waveform_peaks' && priorIds.has(target as StableId)) {
     const key = 'cesta:derivatives'
-    const derivatives = prior.customFields[key]
-    const peaks = (item.customFields[key] as Record<string, unknown> | undefined)?.waveform_peaks
-    const expected = {
+    const priorDerivatives =
+      prior.customFields[key] &&
+      typeof prior.customFields[key] === 'object' &&
+      !Array.isArray(prior.customFields[key])
+        ? (prior.customFields[key] as Record<string, unknown>)
+        : {}
+    const nextDerivatives = item.customFields[key] as Record<string, unknown> | undefined
+    const peaks = nextDerivatives?.waveform_peaks
+    const priorByAsset =
+      priorDerivatives.byAsset &&
+      typeof priorDerivatives.byAsset === 'object' &&
+      !Array.isArray(priorDerivatives.byAsset)
+        ? (priorDerivatives.byAsset as Record<string, unknown>)
+        : undefined
+    const priorForTarget =
+      priorByAsset &&
+      typeof priorByAsset[target as string] === 'object' &&
+      priorByAsset[target as string] !== null &&
+      !Array.isArray(priorByAsset[target as string])
+        ? (priorByAsset[target as string] as Record<string, unknown>)
+        : {}
+    const expectedFlat = {
       ...prior,
       revision: item.revision,
       updatedAt: item.updatedAt,
       customFields: {
         ...prior.customFields,
         [key]: {
-          ...(derivatives && typeof derivatives === 'object' ? derivatives : {}),
+          ...priorDerivatives,
           waveform_peaks: peaks,
+        },
+      },
+    }
+    const expectedByAsset = {
+      ...prior,
+      revision: item.revision,
+      updatedAt: item.updatedAt,
+      customFields: {
+        ...prior.customFields,
+        [key]: {
+          ...priorDerivatives,
+          waveform_peaks: peaks,
+          byAsset: {
+            ...(priorByAsset ?? {}),
+            [target as string]: {
+              ...priorForTarget,
+              waveform_peaks: peaks,
+            },
+          },
         },
       },
     }
     if (
       typeof peaks === 'string' &&
       /^objects\/sha256\/[a-f0-9]{2}\/[a-f0-9]{64}$/u.test(peaks) &&
-      isDeepStrictEqual(item, expected)
+      (isDeepStrictEqual(item, expectedByAsset) || isDeepStrictEqual(item, expectedFlat))
     )
       return { kind: 'peaks' }
   }
@@ -314,7 +352,11 @@ export interface HostedStore {
     projection: ItemProjection,
     job?: Pick<ProcessingJob, 'id' | 'attemptCount'>,
   ): Promise<Item>
-  listAuditEvents(actorUserId: StableId, projectId: StableId): Promise<AuditEvent[]>
+  listAuditEvents(
+    actorUserId: StableId,
+    projectId: StableId,
+    options?: { limit?: number; before?: string },
+  ): Promise<AuditEvent[]>
 }
 
 interface InMemoryUser {
@@ -838,13 +880,19 @@ export class InMemoryHostedStore implements HostedStore {
           ? right.id.localeCompare(left.id)
           : right.updatedAt.localeCompare(left.updatedAt),
       )
-    const cursorIndex = filters.cursor
-      ? candidates.findIndex((candidate) => candidate.id === filters.cursor)
-      : -1
-    if (filters.cursor && cursorIndex === -1) {
-      throw new HostedError(400, 'invalid_cursor', 'The cursor is not in the filtered result.')
+    let afterCursor = candidates
+    if (filters.cursor) {
+      const cursorItem = this.items.get(filters.cursor as StableId)
+      if (!cursorItem || cursorItem.projectId !== filters.projectId) {
+        throw new HostedError(400, 'invalid_cursor', 'The cursor is not in the filtered result.')
+      }
+      afterCursor = candidates.filter(
+        (candidate) =>
+          candidate.updatedAt < cursorItem.updatedAt ||
+          (candidate.updatedAt === cursorItem.updatedAt && candidate.id < cursorItem.id),
+      )
     }
-    const pageCandidates = candidates.slice(cursorIndex + 1, cursorIndex + 1 + filters.limit)
+    const pageCandidates = afterCursor.slice(0, filters.limit)
     const data = pageCandidates.map((item) => {
       if (canReadSensitiveItem(membership.role, item, actorUserId)) return clone(item)
       const projection = this.projections.get(item.id)
@@ -852,7 +900,7 @@ export class InMemoryHostedStore implements HostedStore {
       return clone(projection)
     })
     const last = pageCandidates.at(-1)
-    const hasMore = cursorIndex + 1 + pageCandidates.length < candidates.length
+    const hasMore = afterCursor.length > pageCandidates.length
     return {
       data,
       total: candidates.length,
@@ -1157,12 +1205,24 @@ export class InMemoryHostedStore implements HostedStore {
     startedAt: string,
     jobTypes: ProcessingJob['type'][] = [],
   ): Promise<HostedJob | null> {
+    const runningItemIds = new Set<string>()
+    for (const { job } of this.jobs.values()) {
+      if (job.state === 'running' && typeof job.payload.itemId === 'string') {
+        runningItemIds.add(job.payload.itemId)
+      }
+    }
     const next = [...this.jobs.values()]
       .filter(
         ({ job }) =>
-          job.state === 'queued' && (jobTypes.length === 0 || jobTypes.includes(job.type)),
+          job.state === 'queued' &&
+          (jobTypes.length === 0 || jobTypes.includes(job.type)) &&
+          !(typeof job.payload.itemId === 'string' && runningItemIds.has(job.payload.itemId)),
       )
-      .sort((left, right) => left.job.createdAt.localeCompare(right.job.createdAt))[0]
+      .sort((left, right) =>
+        left.job.createdAt === right.job.createdAt
+          ? left.job.id.localeCompare(right.job.id)
+          : left.job.createdAt.localeCompare(right.job.createdAt),
+      )[0]
     if (!next) return null
     const claimed: HostedJob = {
       projectId: next.projectId,
@@ -1277,11 +1337,16 @@ export class InMemoryHostedStore implements HostedStore {
     return clone(valid)
   }
 
-  async listAuditEvents(actorUserId: StableId, projectId: StableId): Promise<AuditEvent[]> {
+  async listAuditEvents(
+    actorUserId: StableId,
+    projectId: StableId,
+    options?: { limit?: number; before?: string },
+  ): Promise<AuditEvent[]> {
     const membership = this.memberships.get(membershipKey(actorUserId, projectId))
     if (!membership || !isStaffRole(membership.role)) {
       throw new HostedError(403, 'audit_forbidden', 'Audit history requires a staff role.')
     }
+    const limit = Math.max(1, Math.min(1_000, options?.limit ?? 200))
     const itemIds = new Set(
       [...this.items.values()]
         .filter((item) => item.projectId === projectId)
@@ -1290,13 +1355,15 @@ export class InMemoryHostedStore implements HostedStore {
     return this.audits
       .filter(
         (event) =>
-          event.entityId === projectId ||
-          itemIds.has(event.entityId) ||
-          (typeof event.after === 'object' &&
-            event.after !== null &&
-            (event.after as { projectId?: unknown }).projectId === projectId),
+          (event.entityId === projectId ||
+            itemIds.has(event.entityId) ||
+            (typeof event.after === 'object' &&
+              event.after !== null &&
+              (event.after as { projectId?: unknown }).projectId === projectId)) &&
+          (!options?.before || event.occurredAt < options.before),
       )
       .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
+      .slice(0, limit)
       .map(clone)
   }
 }

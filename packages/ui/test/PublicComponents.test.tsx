@@ -131,4 +131,65 @@ describe('public embed components', () => {
     )
     expect(screen.getByRole('heading', { name: 'Public sounds' })).toBeInTheDocument()
   })
+
+  it('renders human/machine authorship badges, epistemic summaries, and public visual attachments', () => {
+    const richItem: PublicItemProjection = {
+      ...publicItem,
+      attachments: [
+        {
+          id: 'urn:uuid:019c0000-0000-7000-8000-000000000299',
+          kind: 'image',
+          mimeType: 'image/jpeg',
+          fileSizeBytes: 2048,
+          sha256: 'b'.repeat(64),
+          width: 400,
+          height: 300,
+          caption: 'Zinc roof gutter in heavy rain',
+          altText: 'Raindrops splashing on a corrugated roof',
+          order: 0,
+        },
+      ],
+      listeningRecords: [
+        {
+          id: 'urn:uuid:019c0000-0000-7000-8000-000000000288',
+          actorKind: 'human',
+          body: 'Low rumble before the shower peaked.',
+          language: 'en',
+          visibility: 'public',
+          epistemicSummary: ['heard', 'context'],
+          createdAt: '2026-08-10T00:00:00.000Z',
+          updatedAt: '2026-08-10T00:00:00.000Z',
+        },
+        {
+          id: 'urn:uuid:019c0000-0000-7000-8000-000000000289',
+          actorKind: 'agent',
+          body: 'Spectral centroid peaked around 3.2 kHz.',
+          language: 'en',
+          visibility: 'public',
+          epistemicSummary: ['measured'],
+          createdAt: '2026-08-10T00:01:00.000Z',
+          updatedAt: '2026-08-10T00:01:00.000Z',
+        },
+      ],
+    }
+
+    render(
+      <PublicPlayer
+        item={richItem}
+        assetUrl={(id) => `/safe/audio/${id}`}
+        attachmentUrl={(id) => `/safe/attachments/${id}`}
+      />,
+    )
+
+    expect(screen.getByText('human record')).toBeInTheDocument()
+    expect(screen.getByText('machine record')).toBeInTheDocument()
+    expect(screen.getByText('Heard')).toBeInTheDocument()
+    expect(screen.getByText('Measured')).toBeInTheDocument()
+    const image = screen.getByRole('img', { name: 'Raindrops splashing on a corrugated roof' })
+    expect(image).toHaveAttribute(
+      'src',
+      '/safe/attachments/urn:uuid:019c0000-0000-7000-8000-000000000299',
+    )
+    expect(screen.getByText('Zinc roof gutter in heavy rain')).toBeInTheDocument()
+  })
 })

@@ -56,7 +56,7 @@ const toolDefinitions: Record<ResearchCapability, CestaToolDefinition> = {
         epistemicSummary: {
           type: 'array',
           uniqueItems: true,
-          items: { enum: ['heard', 'measured', 'inferred', 'undetermined', 'context', 'response'] },
+          items: { enum: ['measured', 'inferred', 'undetermined', 'context', 'response'] },
         },
         targetAssetId: { type: 'string' },
         startMs: { type: 'integer', minimum: 0 },
@@ -93,7 +93,7 @@ const toolDefinitions: Record<ResearchCapability, CestaToolDefinition> = {
         endMs: { type: 'integer', minimum: 0 },
         body: { type: 'string', minLength: 1 },
         epistemicStatus: {
-          enum: ['heard', 'measured', 'inferred', 'undetermined', 'context', 'response'],
+          enum: ['measured', 'inferred', 'undetermined', 'context', 'response'],
         },
         tags: { type: 'array', items: { type: 'string' } },
       },

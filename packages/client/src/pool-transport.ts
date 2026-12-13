@@ -140,7 +140,7 @@ export interface PoolSyncTransport {
     code: string
   }): Promise<void>
   /** Every Item of the pool Project this participant can read, across all pages. */
-  listRemoteItems(config: PoolConnectionConfig): Promise<PoolRemoteRecord[]>
+  listRemoteItems(config: PoolConnectionConfig, signal?: AbortSignal): Promise<PoolRemoteRecord[]>
   /**
    * Create the Item under its device id, or update it at `expectedRevision`. Returns the
    * stored Item.
@@ -150,6 +150,7 @@ export interface PoolSyncTransport {
     itemId: StableId,
     payload: Omit<UpsertPoolItemRequest, 'projectId' | 'expectedRevision'>,
     expectedRevision?: number,
+    signal?: AbortSignal,
   ): Promise<Item>
   disconnect(config: PoolConnectionConfig, deviceKey?: string): Promise<void>
 }
@@ -280,12 +281,22 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
   private async request(url: string, init: RequestInit) {
     const controller = new AbortController()
     this.pending.add(controller)
+    const externalSignal = init.signal
+    const onExternalAbort = () => controller.abort()
+    if (externalSignal?.aborted) {
+      controller.abort()
+    } else if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
     }, this.deadlineMs)
     try {
+      if (controller.signal.aborted) {
+        throw new PoolRequestError('Pool request cancelled.', 0, 'cancelled')
+      }
       const stopped = new Promise<never>((_, reject) =>
         controller.signal.addEventListener(
           'abort',
@@ -320,6 +331,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
       )
     } finally {
       clearTimeout(timer)
+      externalSignal?.removeEventListener('abort', onExternalAbort)
       this.pending.delete(controller)
     }
   }
@@ -518,7 +530,10 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
     }
   }
 
-  async listRemoteItems(config: PoolConnectionConfig): Promise<PoolRemoteRecord[]> {
+  async listRemoteItems(
+    config: PoolConnectionConfig,
+    signal?: AbortSignal,
+  ): Promise<PoolRemoteRecord[]> {
     const base = normalizeServerUrl(config.serverUrl)
     const records: PoolRemoteRecord[] = []
     const seenCursors = new Set<string>()
@@ -533,6 +548,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
           authorization: `Bearer ${config.sessionToken}`,
           accept: 'application/json',
         },
+        ...(signal ? { signal } : {}),
       })
       const body = response.body as {
         data?: PoolRemoteRecord[]
@@ -590,6 +606,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
     itemId: StableId,
     payload: Omit<UpsertPoolItemRequest, 'projectId' | 'expectedRevision'>,
     expectedRevision?: number,
+    signal?: AbortSignal,
   ): Promise<Item> {
     const base = normalizeServerUrl(config.serverUrl)
     const request: UpsertPoolItemRequest = {
@@ -605,6 +622,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
         accept: 'application/json',
       },
       body: JSON.stringify(request),
+      ...(signal ? { signal } : {}),
     })
     const body = response.body as {
       data?: Item

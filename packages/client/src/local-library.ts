@@ -240,9 +240,23 @@ export async function importAudioBatch(
   return { imported, failures }
 }
 
-export function derivativeUris(item: Item): Record<string, string> {
+export function derivativeUris(item: Item, assetId?: StableId): Record<string, string> {
   const value = item.customFields['cesta:derivatives']
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  if (assetId) {
+    const byAsset = (value as Record<string, unknown>).byAsset
+    if (byAsset && typeof byAsset === 'object' && !Array.isArray(byAsset)) {
+      const perAsset = (byAsset as Record<string, unknown>)[assetId]
+      if (perAsset && typeof perAsset === 'object' && !Array.isArray(perAsset)) {
+        return Object.fromEntries(
+          Object.entries(perAsset).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        )
+      }
+      return {}
+    }
+  }
   return Object.fromEntries(
     Object.entries(value).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string',

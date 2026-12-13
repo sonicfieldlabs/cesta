@@ -107,6 +107,21 @@ function devicePrefix(libraryKey?: string) {
   return 'cesta.pool.device.v2.' + encodeURIComponent(JSON.stringify(libraryKey ?? null)) + '.'
 }
 
+function ledgerBelongsToLibrary(key: string, libraryKey?: string): boolean {
+  if (!key.startsWith(POOL_LEDGER_PREFIX)) return false
+  const rest = key.slice(POOL_LEDGER_PREFIX.length)
+  // Receipt keys append `.<itemId>` (`urn:uuid:...`) after the encoded tuple.
+  const dotUrn = rest.indexOf('.urn:uuid:')
+  const encodedTuple = dotUrn === -1 ? rest : rest.slice(0, dotUrn)
+  try {
+    const parsed = JSON.parse(decodeURIComponent(encodedTuple)) as unknown
+    if (!Array.isArray(parsed)) return false
+    return parsed[0] === (libraryKey ?? null)
+  } catch {
+    return false
+  }
+}
+
 export function forgetPoolDevice(libraryKey?: string) {
   const store = storage()
   if (!store) return false
@@ -115,7 +130,12 @@ export function forgetPoolDevice(libraryKey?: string) {
     store.removeItem(scoped(POOL_DEVICE_KEY, libraryKey))
     for (let i = store.length - 1; i >= 0; i--) {
       const key = store.key(i)
-      if (key?.startsWith(devicePrefix(libraryKey))) store.removeItem(key)
+      if (
+        key &&
+        (key.startsWith(devicePrefix(libraryKey)) || ledgerBelongsToLibrary(key, libraryKey))
+      ) {
+        store.removeItem(key)
+      }
     }
     return true
   } catch {

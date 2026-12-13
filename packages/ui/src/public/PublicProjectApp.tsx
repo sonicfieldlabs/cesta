@@ -275,6 +275,9 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
               assetUrl={(assetId) =>
                 `${apiRoot}/public/assets/${encodeURIComponent(assetId)}/content`
               }
+              attachmentUrl={(attachmentId) =>
+                `${apiRoot}/public/attachments/${encodeURIComponent(attachmentId)}/content`
+              }
             />
           )}
         </aside>

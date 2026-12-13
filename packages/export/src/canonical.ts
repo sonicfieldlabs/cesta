@@ -1,4 +1,11 @@
-import { unzip, zip, type Unzipped, type Zippable } from 'fflate'
+import {
+  Unzip,
+  UnzipInflate,
+  UnzipPassThrough,
+  zip,
+  type Unzipped,
+  type Zippable,
+} from 'fflate'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -219,37 +226,112 @@ export function estimateZip(archive: Uint8Array, limits: ZipLimits = {}): ZipEst
   return { fileCount, archiveBytes: archive.byteLength, uncompressedBytes }
 }
 
+function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(totalLength)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
 export async function readZip(archive: Uint8Array, limits: ZipLimits = {}): Promise<Unzipped> {
   estimateZip(archive, limits)
   checkCanceled(limits.signal)
   limits.onProgress?.('extracting')
 
+  const maxFiles = limits.maxFiles ?? DEFAULT_MAX_FILES
+  const maxFileBytes = limits.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
+  const maxUncompressedBytes = limits.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES
+
   return new Promise((resolve, reject) => {
     let settled = false
+    const activeFiles = new Set<{ terminate: () => void }>()
     const finish = (error?: Error, files?: Unzipped) => {
       if (settled) return
       settled = true
       limits.signal?.removeEventListener('abort', onAbort)
-      if (error) reject(error)
-      else if (files) {
+      if (error) {
+        for (const active of activeFiles) {
+          try {
+            active.terminate()
+          } catch {
+            // ignore termination errors during abort/error teardown
+          }
+        }
+        activeFiles.clear()
+        reject(error)
+      } else if (files) {
         limits.onProgress?.('complete')
         resolve(files)
       }
     }
-    let terminate: (() => void) | undefined
-    const onAbort = () => {
-      terminate?.()
-      finish(canceled())
-    }
+    const onAbort = () => finish(canceled())
     limits.signal?.addEventListener('abort', onAbort, { once: true })
+    if (limits.signal?.aborted) {
+      onAbort()
+      return
+    }
+
+    const files: Unzipped = {}
+    let totalFiles = 0
+    let totalBytes = 0
+
+    const stream = new Unzip((file) => {
+      if (settled) return
+      totalFiles += 1
+      if (totalFiles > maxFiles) {
+        finish(new Error('Cesta archive contains too many files.'))
+        return
+      }
+      const chunks: Uint8Array[] = []
+      let fileBytes = 0
+      activeFiles.add(file)
+      file.ondata = (error, chunk, final) => {
+        if (settled) return
+        if (error) {
+          finish(error)
+          return
+        }
+        if (chunk.byteLength > 0) {
+          fileBytes += chunk.byteLength
+          totalBytes += chunk.byteLength
+          if (fileBytes > maxFileBytes) {
+            finish(new Error(`Cesta archive file exceeds the size limit: ${file.name}`))
+            return
+          }
+          if (totalBytes > maxUncompressedBytes) {
+            finish(new Error('Cesta archive exceeds the uncompressed size limit.'))
+            return
+          }
+          chunks.push(chunk)
+        }
+        if (final) {
+          activeFiles.delete(file)
+          files[file.name] = concatChunks(chunks, fileBytes)
+        }
+      }
+      file.start()
+    })
+    stream.register(UnzipPassThrough)
+    stream.register(UnzipInflate)
+
     try {
-      terminate = unzip(archive, (error, files) => {
-        if (error) finish(error)
-        else finish(undefined, files)
-      })
-      if (limits.signal?.aborted) onAbort()
+      // Feed in 64 KiB slices so a ZIP bomb with forged central-directory sizes aborts
+      // immediately once actual inflated output crosses maxFileBytes / maxUncompressedBytes.
+      const sliceSize = 64 * 1024
+      for (let offset = 0; offset < archive.byteLength && !settled; offset += sliceSize) {
+        checkCanceled(limits.signal)
+        const end = Math.min(offset + sliceSize, archive.byteLength)
+        stream.push(archive.subarray(offset, end), end >= archive.byteLength)
+      }
+      if (archive.byteLength === 0 && !settled) {
+        stream.push(archive, true)
+      }
+      if (!settled) finish(undefined, files)
     } catch (error) {
-      finish(error as Error)
+      finish(error instanceof Error ? error : new Error(String(error)))
     }
   })
 }

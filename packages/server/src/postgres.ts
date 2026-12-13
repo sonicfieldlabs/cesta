@@ -1014,12 +1014,18 @@ export class PostgresHostedStore implements HostedStore {
       }
       if (filters.bounds) {
         // A viewport crossing the antimeridian (west > east) becomes two envelopes.
-        const envelopes = viewportQueryBounds(filters.bounds)
-          .map(
-            (window) =>
-              `st_makeenvelope(${bind(window.west)}, ${bind(window.south)}, ${bind(window.east)}, ${bind(window.north)}, 4326)`,
-          )
-          .join(', ')
+        // Test exact_geometry and public_geometry directly (without wrapping them in CASE/COALESCE)
+        // so PostGIS GIST indexes on both columns remain usable by the query planner.
+        const windows = viewportQueryBounds(filters.bounds).map(
+          (window) =>
+            `st_makeenvelope(${bind(window.west)}, ${bind(window.south)}, ${bind(window.east)}, ${bind(window.north)}, 4326)`,
+        )
+        const exactIntersects = windows
+          .map((env) => `st_intersects(secret.exact_geometry, ${env})`)
+          .join(' or ')
+        const publicIntersects = windows
+          .map((env) => `st_intersects(location.public_geometry, ${env})`)
+          .join(' or ')
         const roleCondition = filters.locationRole
           ? `and location.role = ${bind(filters.locationRole)}`
           : ''
@@ -1029,13 +1035,17 @@ export class PostgresHostedStore implements HostedStore {
           left join cesta.item_location_secrets as secret on secret.location_id = location.id
           where location.item_id = item.id
             ${roleCondition}
-            and st_intersects(
-              case
-                when cesta.can_read_sensitive(item.project_id, item.owner_user_id)
-                  then coalesce(secret.exact_geometry, location.public_geometry)
-                else location.public_geometry
-              end,
-              st_collect(array[${envelopes}])
+            and (
+              (
+                cesta.can_read_sensitive(item.project_id, item.owner_user_id)
+                and secret.exact_geometry is not null
+                and (${exactIntersects})
+              )
+              or (
+                (not cesta.can_read_sensitive(item.project_id, item.owner_user_id) or secret.exact_geometry is null)
+                and location.public_geometry is not null
+                and (${publicIntersects})
+              )
             )
         )`)
       }
@@ -1045,17 +1055,17 @@ export class PostgresHostedStore implements HostedStore {
       )
       if (filters.cursor) {
         const cursor = bind(databaseId(filters.cursor as StableId))
-        const cursorResult = await client.query(
-          `select 1 from cesta.items as item where ${conditions.join(' and ')} and item.id = ${cursor}`,
+        // Look up the cursor row within the same Project without requiring it to still match
+        // mutable filters or deleted_at, so mid-sync edits/soft-deletes do not abort pagination.
+        const cursorResult = await client.query<{ updated_at: Date | string; id: string }>(
+          `select updated_at, id from cesta.items where project_id = $1 and id = ${cursor}`,
           values,
         )
         if (!cursorResult.rowCount) {
           throw new HostedError(400, 'invalid_cursor', 'The cursor is not in the filtered result.')
         }
-        conditions.push(`(item.updated_at, item.id) < (
-          select cursor_item.updated_at, cursor_item.id
-          from cesta.items as cursor_item where cursor_item.id = ${cursor}
-        )`)
+        const cursorUpdatedAt = bind(iso(cursorResult.rows[0]!.updated_at))
+        conditions.push(`(item.updated_at, item.id) < (${cursorUpdatedAt}::timestamptz, ${cursor})`)
       }
       const limit = bind(filters.limit + 1)
       const result = await client.query<ItemRow>(
@@ -1591,6 +1601,12 @@ export class PostgresHostedStore implements HostedStore {
            select id from cesta.processing_jobs
            where state = 'queued'
              and (cardinality($3::text[]) = 0 or type = any($3::text[]))
+             and not exists (
+               select 1 from cesta.processing_jobs as running
+               where running.state = 'running'
+                 and cesta.processing_jobs.payload->>'itemId' is not null
+                 and running.payload->>'itemId' = cesta.processing_jobs.payload->>'itemId'
+             )
            order by created_at, id
            limit 1
            for update skip locked
@@ -1797,8 +1813,20 @@ export class PostgresHostedStore implements HostedStore {
     })
   }
 
-  async listAuditEvents(actorUserId: StableId, projectId: StableId): Promise<AuditEvent[]> {
+  async listAuditEvents(
+    actorUserId: StableId,
+    projectId: StableId,
+    options?: { limit?: number; before?: string },
+  ): Promise<AuditEvent[]> {
+    const limit = Math.max(1, Math.min(1_000, options?.limit ?? 200))
     return this.withApi(actorUserId, async (client) => {
+      const params: unknown[] = [databaseId(projectId)]
+      const where: string[] = ['project_id = $1']
+      if (options?.before) {
+        params.push(options.before)
+        where.push(`occurred_at < $${params.length}`)
+      }
+      params.push(limit)
       const result = await client.query<{
         id: string
         entity_type: AuditEvent['entityType']
@@ -1810,8 +1838,10 @@ export class PostgresHostedStore implements HostedStore {
         occurred_at: Date | string
       }>(
         `select * from cesta.audit_events
-         where project_id = $1 order by occurred_at desc, id desc`,
-        [databaseId(projectId)],
+         where ${where.join(' and ')}
+         order by occurred_at desc, id desc
+         limit $${params.length}`,
+        params,
       )
       return result.rows.map((row) => ({
         id: stableId(row.id),
@@ -1969,10 +1999,8 @@ export class PostgresHostedStore implements HostedStore {
         updated_at = $17,
         published_at = $18,
         deleted_at = $19,
-        reviewed_item_revision = $15,
-        reviewed_template_revision = case when $22::boolean or
-          (reviewed_item_revision=revision and reviewed_template_revision=$21::bigint)
-          then $21::bigint else null end
+        reviewed_item_revision = case when $22::boolean then $15 else reviewed_item_revision end,
+        reviewed_template_revision = case when $22::boolean then $21::bigint else reviewed_template_revision end
        where id = $1 and revision = $20`,
       [
         ...values,
