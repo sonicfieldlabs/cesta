@@ -156,18 +156,25 @@ pub fn get_import_candidate(path: PathBuf) -> Result<ImportCandidate, CommandErr
 }
 
 #[tauri::command]
-pub fn list_import_candidates(path: PathBuf) -> Result<Vec<ImportCandidate>, CommandError> {
-    if !path.is_dir() {
-        return Err(CommandError {
-            code: "invalid_source_path".into(),
-            message: format!("Selected source is not a folder: {}", path.display()),
-        });
-    }
-    let root = path.canonicalize()?;
-    let mut candidates = Vec::new();
-    collect_import_candidates(&root, 0, &mut candidates)?;
-    candidates.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(candidates)
+pub async fn list_import_candidates(path: PathBuf) -> Result<Vec<ImportCandidate>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !path.is_dir() {
+            return Err(CommandError {
+                code: "invalid_source_path".into(),
+                message: format!("Selected source is not a folder: {}", path.display()),
+            });
+        }
+        let root = path.canonicalize()?;
+        let mut candidates = Vec::new();
+        collect_import_candidates(&root, 0, &mut candidates)?;
+        candidates.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(candidates)
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "native_task_failed".into(),
+        message: error.to_string(),
+    })?
 }
 
 #[tauri::command]
@@ -187,13 +194,18 @@ pub async fn inventory_objects(
 }
 
 #[tauri::command]
-pub fn list_item_sidecars(
+pub async fn list_item_sidecars(
     app: AppHandle,
     expected_library_id: String,
 ) -> Result<Vec<Value>, CommandError> {
     let library = required_library(&app)?;
     assert_library_scope(&library, &expected_library_id)?;
-    Ok(library.list_item_sidecars()?)
+    tauri::async_runtime::spawn_blocking(move || Ok(library.list_item_sidecars()?))
+        .await
+        .map_err(|error| CommandError {
+            code: "native_task_failed".into(),
+            message: error.to_string(),
+        })?
 }
 
 #[tauri::command]
@@ -263,14 +275,19 @@ pub fn list_ingest_jobs(app: AppHandle) -> Result<Vec<IngestJobRecord>, CommandE
 }
 
 #[tauri::command]
-pub fn query_spatial_item_sidecars(
+pub async fn query_spatial_item_sidecars(
     app: AppHandle,
     query: SpatialQuery,
     expected_library_id: String,
 ) -> Result<Vec<Value>, CommandError> {
     let library = required_library(&app)?;
     assert_library_scope(&library, &expected_library_id)?;
-    Ok(library.query_spatial_item_sidecars(&query)?)
+    tauri::async_runtime::spawn_blocking(move || Ok(library.query_spatial_item_sidecars(&query)?))
+        .await
+        .map_err(|error| CommandError {
+            code: "native_task_failed".into(),
+            message: error.to_string(),
+        })?
 }
 
 #[tauri::command]

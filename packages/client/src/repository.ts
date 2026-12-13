@@ -287,6 +287,7 @@ export class IndexedDbItemRepository implements ItemRepository {
   private readonly channel?: BroadcastChannel
   private readonly listeners = new Set<() => void>()
   private initialization?: Promise<void>
+  private validCache: Map<StableId, Item> | null = null
   recoveryNotice?: StorageRecoveryNotice
   quarantined: QuarantinedRecord[] = []
 
@@ -298,13 +299,22 @@ export class IndexedDbItemRepository implements ItemRepository {
   ) {
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`${databaseName}:items`)
-      this.channel.onmessage = () => this.listeners.forEach((listener) => listener())
+      this.channel.onmessage = () => {
+        this.validCache = null
+        this.listeners.forEach((listener) => listener())
+      }
     }
   }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  dispose(): void {
+    this.listeners.clear()
+    this.validCache = null
+    this.channel?.close()
   }
 
   private async initialize(): Promise<void> {
@@ -338,8 +348,6 @@ export class IndexedDbItemRepository implements ItemRepository {
       }
       void completed.catch(() => undefined)
       throw caught
-    } finally {
-      database.close()
     }
   }
 
@@ -351,6 +359,7 @@ export class IndexedDbItemRepository implements ItemRepository {
     try {
       const result = await operation(transaction.objectStore('items'))
       await completed
+      this.validCache = null
       this.channel?.postMessage('changed')
       return result
     } catch (caught) {
@@ -361,8 +370,6 @@ export class IndexedDbItemRepository implements ItemRepository {
       }
       void completed.catch(() => undefined)
       throw caught
-    } finally {
-      database.close()
     }
   }
 
@@ -371,13 +378,9 @@ export class IndexedDbItemRepository implements ItemRepository {
     const database = await openArchiveDatabase(this.databaseName)
     const transaction = database.transaction('items', 'readonly')
     const completed = transactionDone(transaction)
-    try {
-      const items = await requestValue<Item[]>(transaction.objectStore('items').getAll())
-      await completed
-      return items
-    } finally {
-      database.close()
-    }
+    const items = await requestValue<Item[]>(transaction.objectStore('items').getAll())
+    await completed
+    return items
   }
 
   /**
@@ -414,16 +417,22 @@ export class IndexedDbItemRepository implements ItemRepository {
     return valid
   }
 
-  private async readAllValid(): Promise<Item[]> {
-    return this.partition(await this.readAllRaw())
+  private async readAllValid(forceReload = false): Promise<Item[]> {
+    if (!forceReload && this.validCache) {
+      return [...this.validCache.values()].map(clone)
+    }
+    const valid = this.partition(await this.readAllRaw())
+    this.validCache = new Map(valid.map((item) => [item.id, clone(item)]))
+    return valid
   }
 
   async list(): Promise<Item[]> {
-    const items = await this.readAllValid()
+    const items = await this.readAllValid(true)
     return items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   }
 
   reload(): Promise<Item[]> {
+    this.validCache = null
     return this.list()
   }
 
@@ -432,12 +441,29 @@ export class IndexedDbItemRepository implements ItemRepository {
     const database = await openArchiveDatabase(this.databaseName)
     const transaction = database.transaction('items', 'readonly')
     const completed = transactionDone(transaction)
+    const value = await requestValue<Item | undefined>(transaction.objectStore('items').get(id))
+    await completed
+    if (!value) return null
     try {
-      const value = await requestValue<Item | undefined>(transaction.objectStore('items').get(id))
-      await completed
-      return value ? clone(assertValidItem(value)) : null
-    } finally {
-      database.close()
+      return clone(assertValidItem(value))
+    } catch (caught) {
+      // Quarantine a single corrupt stored record instead of crashing the caller.
+      if (!this.quarantined.some((entry) => entry.id === id)) {
+        this.quarantined = [
+          ...this.quarantined,
+          {
+            id,
+            reason: caught instanceof Error ? caught.message : String(caught),
+            raw: value,
+          },
+        ]
+      }
+      this.recoveryNotice = {
+        quarantineKey: `${this.databaseName}/items`,
+        droppedCount: this.quarantined.length,
+        reason: 'invalid_records',
+      }
+      return null
     }
   }
 
@@ -485,12 +511,16 @@ export class IndexedDbItemRepository implements ItemRepository {
     await this.write(async (store) => {
       store.delete(id)
     })
-    releaseItemBrowserAudio(id)
+    await releaseItemBrowserAudio(id)
   }
 
   async importSidecar(value: unknown): Promise<Item> {
     // Decoded before the transaction opens: awaiting the validators inside it would let it close.
     const item = await deserializeItemSidecar(value)
+    const existing = await this.get(item.id)
+    if (existing && JSON.stringify(existing) === JSON.stringify(item)) {
+      return clone(existing)
+    }
     return this.write(async (store) => {
       const current = await requestValue<Item | undefined>(store.get(item.id))
       assertSafeSidecarImport(current, item)
@@ -726,6 +756,7 @@ export interface LibraryStatus {
 export class NativeItemRepository implements ItemRepository {
   private items = new Map<StableId, Item>()
   private hydrated = false
+  private hydrating?: Promise<void>
   private nativeActive = false
   private libraryId: string | null = null
 
@@ -734,21 +765,28 @@ export class NativeItemRepository implements ItemRepository {
     private readonly fallbackItems: Item[],
   ) {}
 
-  private async hydrate(): Promise<void> {
-    if (this.hydrated) return
-    const status = await this.bridge.getActiveLibrary()
-    this.nativeActive = status !== null
-    this.libraryId = status?.manifest.libraryId ?? null
-    const values = status
-      ? await this.bridge.listItemSidecars(status.manifest.libraryId)
-      : this.fallbackItems
-    const items = await Promise.all(
-      values.map(async (value) =>
-        status ? deserializeItemSidecar(value) : assertValidItem(value as Item),
-      ),
-    )
-    this.items = new Map(items.map((item) => [item.id, clone(item)]))
-    this.hydrated = true
+  private hydrate(): Promise<void> {
+    if (this.hydrated) return Promise.resolve()
+    if (this.hydrating) return this.hydrating
+    const run = (async () => {
+      const status = await this.bridge.getActiveLibrary()
+      this.nativeActive = status !== null
+      this.libraryId = status?.manifest.libraryId ?? null
+      const values = status
+        ? await this.bridge.listItemSidecars(status.manifest.libraryId)
+        : this.fallbackItems
+      const items = await Promise.all(
+        values.map(async (value) =>
+          status ? deserializeItemSidecar(value) : assertValidItem(value as Item),
+        ),
+      )
+      this.items = new Map(items.map((item) => [item.id, clone(item)]))
+      this.hydrated = true
+    })().finally(() => {
+      if (this.hydrating === run) this.hydrating = undefined
+    })
+    this.hydrating = run
+    return run
   }
 
   private async assertLibraryScope(): Promise<string> {
@@ -873,7 +911,11 @@ export class NativeItemRepository implements ItemRepository {
   async importSidecar(value: unknown): Promise<Item> {
     await this.hydrate()
     const incoming = await deserializeItemSidecar(value)
-    assertSafeSidecarImport(this.items.get(incoming.id), incoming)
+    const current = this.items.get(incoming.id)
+    assertSafeSidecarImport(current, incoming)
+    if (current && JSON.stringify(current) === JSON.stringify(incoming)) {
+      return clone(current)
+    }
     if (!this.nativeActive) {
       this.items.set(incoming.id, clone(incoming))
       return clone(incoming)

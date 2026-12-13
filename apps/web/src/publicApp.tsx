@@ -1,3 +1,4 @@
+import '@cesta/ui/public.css'
 import { StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import { translate } from '@cesta/i18n'

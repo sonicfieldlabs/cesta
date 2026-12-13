@@ -77,4 +77,17 @@ describe('hosted object storage', () => {
     expect(sniffAudioMime(Buffer.from([0xff, 0xf1, 0x50, 0x80]))).toBeUndefined()
     expect(sniffAudioMime(Buffer.from([0xff, 0xff, 0xff, 0xff]))).toBeUndefined()
   })
+
+  it('caches LocalFilesystemObjectStore head() digests while detecting removed files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cesta-object-head-'))
+    const store = new LocalFilesystemObjectStore(root)
+    const key = 'uploads/abc/parts/1-head'
+    const receipt = await store.put(key, Readable.from(Buffer.from('field-recording-bytes')))
+    const first = await store.head(key)
+    const second = await store.head(key)
+    expect(first).toEqual(receipt)
+    expect(second).toEqual(receipt)
+    await store.deleteTemporary(key)
+    expect(await store.head(key)).toBeNull()
+  })
 })

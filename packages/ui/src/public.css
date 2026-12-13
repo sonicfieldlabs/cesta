@@ -1,0 +1,5 @@
+/* Lightweight stylesheet for public project embeds (/public/projects/*).
+   Omits workstation, recorder, composer, study, and settings styles. */
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/public.css';

@@ -78,6 +78,16 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
   const localStatePersistedRef = useRef('')
   const localStateWriteRef = useRef<Promise<void>>(Promise.resolve())
   const localStateValueRef = useRef<LocalArchiveState | undefined>(undefined)
+  const latestDraftPartsRef = useRef<
+    | {
+        projects: typeof projects
+        activities: typeof activities
+        projectTemplates: typeof projectTemplates
+        localContributor: typeof localContributor
+        workstationState: WorkstationState
+      }
+    | undefined
+  >(undefined)
   const releasesRef = useRef(new Map<string, MediaRelease>())
   const pendingTabIdRef = useRef<string | undefined>(undefined)
   pendingTabIdRef.current ??= typeof window === 'undefined' ? '' : pendingTabId()
@@ -352,111 +362,128 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
 
   useEffect(() => {
     if (!localStateRepository || !localStateReadyRef.current || !workstationState) return
-    let serialized: string
-    let value: LocalArchiveState
-    try {
-      value = {
-        projects,
-        activities,
-        projectTemplates,
-        attribution: localContributor,
-        workstation: serializeWorkstationState(workstationState),
-      }
-      serialized = JSON.stringify(value)
-    } catch (caught) {
-      reportError(caught)
-      return
+    latestDraftPartsRef.current = {
+      projects,
+      activities,
+      projectTemplates,
+      localContributor,
+      workstationState,
     }
-    localStateValueRef.current = value
-    if (localStateConflict) {
-      storePendingArchive(
-        localStateScopeRef.current,
+    let fired = false
+    let queuedSerialized: string | undefined
+    let commitTimer: number | undefined
+
+    // Debounce the synchronous JSON serialization + localStorage staging slightly so rapid
+    // keystrokes/drags never block the main thread; `pagehide`/unmount still flushes synchronously.
+    const PENDING_STAGE_DEBOUNCE_MS = 120
+    const stageTimer = window.setTimeout(() => {
+      let serialized: string
+      let value: LocalArchiveState
+      try {
+        value = {
+          projects,
+          activities,
+          projectTemplates,
+          attribution: localContributor,
+          workstation: serializeWorkstationState(workstationState),
+        }
+        serialized = JSON.stringify(value)
+      } catch (caught) {
+        reportError(caught)
+        return
+      }
+      localStateValueRef.current = value
+      if (localStateConflict) {
+        storePendingArchive(
+          localStateScopeRef.current,
+          pendingTabIdRef.current!,
+          localStateRevisionRef.current,
+          value,
+          [...releasesRef.current.values()],
+        )
+        return
+      }
+      if (serialized === localStateQueuedRef.current && !releasesRef.current.size) {
+        if (serialized === localStatePersistedRef.current) {
+          clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
+          setWorkstationStorageStatus('ready')
+        }
+        return
+      }
+      queuedSerialized = serialized
+      localStateQueuedRef.current = serialized
+      const scope = localStateScopeRef.current
+      const staged = storePendingArchive(
+        scope,
         pendingTabIdRef.current!,
         localStateRevisionRef.current,
         value,
         [...releasesRef.current.values()],
       )
-      return
-    }
-    if (serialized === localStateQueuedRef.current && !releasesRef.current.size) {
-      if (serialized === localStatePersistedRef.current) {
-        clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
-        setWorkstationStorageStatus('ready')
-      }
-      return
-    }
-    localStateQueuedRef.current = serialized
-    const scope = localStateScopeRef.current
-    // The recoverable copy is written at once; the durable save waits for the
-    // burst of edits to settle so one write replaces many.
-    const staged = storePendingArchive(
-      scope,
-      pendingTabIdRef.current!,
-      localStateRevisionRef.current,
-      value,
-      [...releasesRef.current.values()],
-    )
-    setWorkstationStorageStatus(staged ? 'pending' : 'unavailable')
-    let fired = false
-    const timer = window.setTimeout(() => {
-      fired = true
-      // A Project import may have committed a newer document meanwhile.
-      if (localStateQueuedRef.current !== serialized) return
-      localStateWriteRef.current = localStateWriteRef.current
-        .catch(() => undefined)
-        .then(async () => {
-          if (localStateQueuedRef.current !== serialized) return
-          if (scope !== (await localStateRepository.scopeId())) return
-          const releases =
-            localStateRepository.cleanupQueue && localStatePersistedRef.current
-              ? removedNoteMedia(
-                  JSON.parse(localStatePersistedRef.current) as LocalArchiveState,
-                  value,
-                )
-              : []
-          const pendingReleases = [...releasesRef.current.values()]
-          const saved = await localStateRepository.save(
-            value,
-            localStateRevisionRef.current,
-            scope,
-            [
-              ...new Map(
-                [...releases, ...pendingReleases].map((entry) => [entry.id, entry]),
-              ).values(),
-            ],
-          )
-          for (const entry of pendingReleases)
-            if (releasesRef.current.get(entry.id) === entry) releasesRef.current.delete(entry.id)
-          localStateRevisionRef.current = saved.revision
-          localStatePersistedRef.current = serialized
-          if (localStateQueuedRef.current === serialized)
-            clearPendingArchive(scope, pendingTabIdRef.current!)
-          else if (localStateValueRef.current)
-            storePendingArchive(
+      setWorkstationStorageStatus(staged ? 'pending' : 'unavailable')
+      const remainingDelay = Math.max(0, LOCAL_STATE_SAVE_DEBOUNCE_MS - PENDING_STAGE_DEBOUNCE_MS)
+      commitTimer = window.setTimeout(() => {
+        fired = true
+        // A Project import may have committed a newer document meanwhile.
+        if (localStateQueuedRef.current !== serialized) return
+        localStateWriteRef.current = localStateWriteRef.current
+          .catch(() => undefined)
+          .then(async () => {
+            if (localStateQueuedRef.current !== serialized) return
+            if (scope !== (await localStateRepository.scopeId())) return
+            const releases =
+              localStateRepository.cleanupQueue && localStatePersistedRef.current
+                ? removedNoteMedia(
+                    JSON.parse(localStatePersistedRef.current) as LocalArchiveState,
+                    value,
+                  )
+                : []
+            const pendingReleases = [...releasesRef.current.values()]
+            const saved = await localStateRepository.save(
+              value,
+              localStateRevisionRef.current,
               scope,
-              pendingTabIdRef.current!,
-              saved.revision,
-              localStateValueRef.current,
-              [...releasesRef.current.values()],
+              [
+                ...new Map(
+                  [...releases, ...pendingReleases].map((entry) => [entry.id, entry]),
+                ).values(),
+              ],
             )
-          setWorkstationStorageStatus(
-            localStateQueuedRef.current === serialized ? 'ready' : 'pending',
-          )
-          if (scope && (releases.length || pendingReleases.length))
-            void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
-        })
-        .catch((caught: unknown) => {
-          setWorkstationStorageStatus('unavailable')
-          if (caught instanceof Error && /revision conflict/i.test(caught.message))
-            setLocalStateConflict(true)
-          reportError(caught)
-        })
-    }, LOCAL_STATE_SAVE_DEBOUNCE_MS)
+            for (const entry of pendingReleases)
+              if (releasesRef.current.get(entry.id) === entry) releasesRef.current.delete(entry.id)
+            localStateRevisionRef.current = saved.revision
+            localStatePersistedRef.current = serialized
+            if (localStateQueuedRef.current === serialized)
+              clearPendingArchive(scope, pendingTabIdRef.current!)
+            else if (localStateValueRef.current)
+              storePendingArchive(
+                scope,
+                pendingTabIdRef.current!,
+                saved.revision,
+                localStateValueRef.current,
+                [...releasesRef.current.values()],
+              )
+            setWorkstationStorageStatus(
+              localStateQueuedRef.current === serialized ? 'ready' : 'pending',
+            )
+            if (scope && (releases.length || pendingReleases.length))
+              void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
+          })
+          .catch((caught: unknown) => {
+            setWorkstationStorageStatus('unavailable')
+            if (caught instanceof Error && /revision conflict/i.test(caught.message))
+              setLocalStateConflict(true)
+            reportError(caught)
+          })
+      }, remainingDelay)
+    }, PENDING_STAGE_DEBOUNCE_MS)
+
     return () => {
-      window.clearTimeout(timer)
+      window.clearTimeout(stageTimer)
+      if (commitTimer !== undefined) window.clearTimeout(commitTimer)
       // Cancelled before it ran: let the next value schedule its own save,
       // even when it serialises to the same text.
-      if (!fired && localStateQueuedRef.current === serialized)
+      if (!fired && queuedSerialized && localStateQueuedRef.current === queuedSerialized)
         localStateQueuedRef.current = localStatePersistedRef.current
     }
   }, [
@@ -584,19 +611,35 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
 
   useEffect(() => {
     const flush = () => {
-      if (localStateRepository && localStateValueRef.current) {
-        if (
-          JSON.stringify(localStateValueRef.current) !== localStatePersistedRef.current ||
-          releasesRef.current.size
-        )
-          storePendingArchive(
-            localStateScopeRef.current,
-            pendingTabIdRef.current!,
-            localStateRevisionRef.current,
-            localStateValueRef.current,
-            [...releasesRef.current.values()],
+      if (localStateRepository && localStateReadyRef.current) {
+        if (latestDraftPartsRef.current) {
+          try {
+            const parts = latestDraftPartsRef.current
+            localStateValueRef.current = {
+              projects: parts.projects,
+              activities: parts.activities,
+              projectTemplates: parts.projectTemplates,
+              attribution: parts.localContributor,
+              workstation: serializeWorkstationState(parts.workstationState),
+            }
+          } catch {
+            // Fall back to the last valid serialized snapshot if current state is invalid.
+          }
+        }
+        if (localStateValueRef.current) {
+          if (
+            JSON.stringify(localStateValueRef.current) !== localStatePersistedRef.current ||
+            releasesRef.current.size
           )
-        else clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
+            storePendingArchive(
+              localStateScopeRef.current,
+              pendingTabIdRef.current!,
+              localStateRevisionRef.current,
+              localStateValueRef.current,
+              [...releasesRef.current.values()],
+            )
+          else clearPendingArchive(localStateScopeRef.current, pendingTabIdRef.current!)
+        }
       }
       if (!localStateRepository && workstationStateRef.current)
         persistWorkstationState(workstationStateRef.current)

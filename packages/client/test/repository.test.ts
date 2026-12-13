@@ -450,5 +450,42 @@ describe('IndexedDbItemRepository quarantine', () => {
       reason: 'invalid_records',
     })
     expect((await repository.search({})).items).toHaveLength(seeds.length - 1)
+    // Direct get() on a corrupt stored record must quarantine and return null rather than throwing.
+    expect(await repository.get(seeds[0]!.id)).toBeNull()
+  })
+
+  it('pools IndexedDB archive connections and deduplicates concurrent NativeItemRepository hydrate()', async () => {
+    const { openArchiveDatabase, closePooledDatabase } = await import('../src/indexeddb.js')
+    const name = `cesta.pool.${Date.now()}`
+    const first = await openArchiveDatabase(name)
+    const second = await openArchiveDatabase(name)
+    expect(first).toBe(second)
+    await closePooledDatabase(name)
+
+    const seeds = cloneSeedItems()
+    let listCalls = 0
+    const bridge = {
+      getActiveLibrary: async () => ({
+        path: '/tmp/cesta',
+        manifest: {
+          formatVersion: '1',
+          libraryId: 'lib-dedup',
+          createdAt: '2026-08-10T00:00:00.000Z',
+          updatedAt: '2026-08-10T00:00:00.000Z',
+        },
+        itemCount: 0,
+        pendingJobCount: 0,
+      }),
+      listItemSidecars: async () => {
+        listCalls += 1
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        return []
+      },
+      saveItemSidecar: async (value: unknown) => value,
+      querySpatialItemSidecars: async () => [],
+    }
+    const nativeRepo = new NativeItemRepository(bridge, seeds)
+    await Promise.all([nativeRepo.list(), nativeRepo.list(), nativeRepo.get(seeds[0]!.id)])
+    expect(listCalls).toBe(1)
   })
 })

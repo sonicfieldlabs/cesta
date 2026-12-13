@@ -99,11 +99,13 @@ export function useArchiveCore({
   const [activeLibraryPath, setActiveLibraryPath] = useState<string | undefined>()
   const [browserMediaTick, setBrowserMediaTick] = useState(0)
 
+  const browserArchive = localLibrary?.mode !== 'native'
   useEffect(() => {
+    if (!browserArchive) return
     const unsubscribe = subscribeBrowserAudio(() => setBrowserMediaTick((tick) => tick + 1))
     void hydrateBrowserAudioRegistry().catch(() => undefined)
     return unsubscribe
-  }, [])
+  }, [browserArchive])
 
   const pendingJobCount = useMemo(
     () => processingJobs.filter((job) => job.state === 'queued' || job.state === 'running').length,
@@ -121,7 +123,6 @@ export function useArchiveCore({
   useEffect(() => {
     playbackStore.reconcile(items)
   }, [items])
-  const browserArchive = localLibrary?.mode !== 'native'
   const [browserStorageReport, setBrowserStorageReport] = useState<BrowserStorageReport>()
   useEffect(() => {
     if (section !== 'settings' || !browserArchive) return

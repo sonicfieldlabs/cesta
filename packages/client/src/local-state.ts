@@ -73,19 +73,15 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
     if (expectedScope && expectedScope !== this.databaseName)
       throw new Error('The browser archive changed before loading.')
     const database = await openArchiveDatabase(this.databaseName)
-    try {
-      const transaction = database.transaction('state', 'readonly')
-      const completed = transactionDone(transaction)
-      const [stored] = await Promise.all([
-        requestValue<StoredState | undefined>(transaction.objectStore('state').get('archive')),
-        completed,
-      ])
-      return stored
-        ? { format: stored.format, revision: stored.revision, value: stored.value }
-        : null
-    } finally {
-      database.close()
-    }
+    const transaction = database.transaction('state', 'readonly')
+    const completed = transactionDone(transaction)
+    const [stored] = await Promise.all([
+      requestValue<StoredState | undefined>(transaction.objectStore('state').get('archive')),
+      completed,
+    ])
+    return stored
+      ? { format: stored.format, revision: stored.revision, value: stored.value }
+      : null
   }
 
   async save(
@@ -128,8 +124,6 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       }
       void completed.catch(() => undefined)
       throw caught
-    } finally {
-      database.close()
     }
   }
 
@@ -176,42 +170,32 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       }
       void completed.catch(() => undefined)
       throw caught
-    } finally {
-      database.close()
     }
   }
 
   async cleanupQueue(finished: MediaRelease[] = []): Promise<MediaRelease[]> {
     const db = await openArchiveDatabase(this.databaseName)
-    try {
-      const tx = db.transaction('state', 'readwrite')
-      const done = transactionDone(tx)
-      const store = tx.objectStore('state')
-      const queue = await requestValue<{ entries: MediaRelease[] } | undefined>(
-        store.get('media-cleanup'),
-      )
-      const entries = (queue?.entries ?? []).filter(
-        (entry) => !finished.some((f) => f.itemId === entry.itemId && f.id === entry.id),
-      )
-      if (finished.length) store.put({ key: 'media-cleanup', entries })
-      await done
-      return entries
-    } finally {
-      db.close()
-    }
+    const tx = db.transaction('state', 'readwrite')
+    const done = transactionDone(tx)
+    const store = tx.objectStore('state')
+    const queue = await requestValue<{ entries: MediaRelease[] } | undefined>(
+      store.get('media-cleanup'),
+    )
+    const entries = (queue?.entries ?? []).filter(
+      (entry) => !finished.some((f) => f.itemId === entry.itemId && f.id === entry.id),
+    )
+    if (finished.length) store.put({ key: 'media-cleanup', entries })
+    await done
+    return entries
   }
 
   async lastReplacement(): Promise<string | undefined> {
     const db = await openArchiveDatabase(this.databaseName)
-    try {
-      return (
-        await requestValue<{ id: string } | undefined>(
-          db.transaction('state').objectStore('state').get('replacement'),
-        )
-      )?.id
-    } finally {
-      db.close()
-    }
+    return (
+      await requestValue<{ id: string } | undefined>(
+        db.transaction('state').objectStore('state').get('replacement'),
+      )
+    )?.id
   }
 
   /** Replace the snapshot only if both the workstation and the full Item set are unchanged. */
@@ -264,13 +248,17 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       }
       await done.catch(() => undefined)
       throw error
-    } finally {
-      db.close()
     }
   }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  dispose(): void {
+    this.listeners.clear()
+    this.channel?.close()
+    this.itemChannel?.close()
   }
 }

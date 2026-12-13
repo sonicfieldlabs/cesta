@@ -1,6 +1,6 @@
 import { publicPlaceLabel } from './placeLabel.js'
 import { MapPin, ShieldCheck } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import type { Locale, StableId } from '@cesta/domain'
 import type { PublicItemProjection } from '@cesta/export'
 import type { CestaGeoJsonFeatureCollection } from '@cesta/geospatial'
@@ -21,6 +21,9 @@ const DEFAULT_PUBLIC_PROVIDER: MapProviderConfig = {
   minZoom: 3,
   maxZoom: 16,
 }
+
+const EMPTY_POSITIONS: [number, number][] = []
+const NOOP_MAP_CLICK = () => undefined
 
 export interface PublicProjectMapProps {
   items: PublicItemProjection[]
@@ -74,6 +77,12 @@ export function PublicProjectMap({
     (feature) => feature.properties.itemId === selectedItemId,
   )?.id
 
+  const handleBoundsChange = useCallback(() => setReady(true), [])
+  const handleSelect = useCallback(
+    (itemId: string) => onSelect?.(itemId as StableId),
+    [onSelect],
+  )
+
   const focusTarget = useMemo<MapFocusTarget | undefined>(() => {
     if (!selectedLocation) return undefined
     const center = representativePointForGeometry(selectedLocation.publicGeometry)
@@ -102,13 +111,13 @@ export function PublicProjectMap({
           collection={collection}
           selectedFeatureId={selectedFeatureId}
           editMode="select"
-          draftPositions={[]}
+          draftPositions={EMPTY_POSITIONS}
           provider={provider}
           locale={locale}
           focusTarget={focusTarget}
-          onBoundsChange={() => setReady(true)}
-          onSelect={(itemId) => onSelect?.(itemId as StableId)}
-          onMapClick={() => undefined}
+          onBoundsChange={handleBoundsChange}
+          onSelect={handleSelect}
+          onMapClick={NOOP_MAP_CLICK}
         />
       </Suspense>
       {selectedItem && selectedLocation && (

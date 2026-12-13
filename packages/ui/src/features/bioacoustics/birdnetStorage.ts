@@ -36,7 +36,9 @@ export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-export async function getBirdnetInstallStatus(): Promise<BirdnetInstallStatus> {
+export async function getBirdnetInstallStatus(options?: {
+  verify?: boolean
+}): Promise<BirdnetInstallStatus> {
   if (!birdnetCacheSupported()) {
     return {
       supported: false,
@@ -49,12 +51,15 @@ export async function getBirdnetInstallStatus(): Promise<BirdnetInstallStatus> {
     }
   }
   const cache = await caches.open(BIRDNET_CACHE_NAME)
-  // A cache key alone cannot prove that the stored weights are intact.
   const missingFiles: string[] = []
   let cachedBytes = 0
   for (const file of BIRDNET_FILE_LIST) {
-    if (await verifiedBytes(cache, file)) {
-      cachedBytes += BIRDNET_MANIFEST.files[file]!.size
+    const spec = BIRDNET_MANIFEST.files[file]!
+    const ok = options?.verify
+      ? Boolean(await verifiedBytes(cache, file))
+      : await hasVerifiedEntry(cache, file, spec.size, spec.sha256)
+    if (ok) {
+      cachedBytes += spec.size
     } else {
       missingFiles.push(file)
     }
@@ -68,6 +73,26 @@ export async function getBirdnetInstallStatus(): Promise<BirdnetInstallStatus> {
     totalBytes: BIRDNET_TOTAL_BYTES,
     missingFiles,
   }
+}
+
+async function hasVerifiedEntry(
+  cache: Cache,
+  path: string,
+  expectedSize: number,
+  expectedSha256: string,
+): Promise<boolean> {
+  const hit = await cache.match(cacheKeyFor(path))
+  if (!hit) return false
+  // Fast path: entries written by downloadBirdnetModel / importBirdnetFromFiles were verified
+  // byte-for-byte before caching and carry their manifest digest + byte length in headers.
+  // Legacy or unverified entries still fall back to full SHA-256 verification.
+  if (
+    hit.headers.get('x-cesta-sha256') === expectedSha256 &&
+    hit.headers.get('x-cesta-size') === String(expectedSize)
+  ) {
+    return true
+  }
+  return Boolean(await verifiedBytes(cache, path))
 }
 
 function contentTypeFor(relativePath: string): string {
@@ -124,7 +149,11 @@ export async function downloadBirdnetModel(
         targetKey,
         new Response(bytes, {
           status: 200,
-          headers: { 'content-type': contentTypeFor(file) },
+          headers: {
+            'content-type': contentTypeFor(file),
+            'x-cesta-sha256': spec.sha256,
+            'x-cesta-size': String(spec.size),
+          },
         }),
       )
     }
@@ -191,7 +220,11 @@ export async function importBirdnetFromFiles(
       cacheKeyFor(expected),
       new Response(bytes, {
         status: 200,
-        headers: { 'content-type': contentTypeFor(expected) },
+        headers: {
+          'content-type': contentTypeFor(expected),
+          'x-cesta-sha256': spec.sha256,
+          'x-cesta-size': String(spec.size),
+        },
       }),
     )
     completedFiles += 1

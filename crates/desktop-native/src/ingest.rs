@@ -307,12 +307,44 @@ fn run_ingest(
             job_id,
             *stage,
             64.0,
-            "Generating the streamable listening preview.",
+            "Generating listening preview, waveform peaks, and spectrogram.",
             warnings,
         )?;
         let preview_path = derivative_directory.join("preview.m4a");
-        match media::generate_preview(&object_path, &preview_path, &options.tools) {
-            Ok(()) => artifacts.push(artifact_from_existing(
+        let peaks_path = derivative_directory.join("peaks.json");
+        let waveform_path = derivative_directory.join("waveform.png");
+        let spectrogram_path = derivative_directory.join("spectrogram.png");
+
+        // All four FFmpeg derivatives read the immutable original and write disjoint files;
+        // running them in parallel cuts desktop ingest latency across multi-core machines.
+        let (preview_res, peaks_res, waveform_res, spectrogram_res) = std::thread::scope(|scope| {
+            let preview_handle = scope
+                .spawn(|| media::generate_preview(&object_path, &preview_path, &options.tools));
+            let peaks_handle = scope.spawn(|| {
+                media::generate_peaks(
+                    &object_path,
+                    &peaks_path,
+                    inspection.normalized.duration_ms,
+                    &source_sha256,
+                    &options.tools,
+                )
+            });
+            let waveform_handle = scope.spawn(|| {
+                media::generate_waveform_image(&object_path, &waveform_path, &options.tools)
+            });
+            let spectrogram_handle = scope.spawn(|| {
+                media::generate_spectrogram(&object_path, &spectrogram_path, &options.tools)
+            });
+            (
+                preview_handle.join(),
+                peaks_handle.join(),
+                waveform_handle.join(),
+                spectrogram_handle.join(),
+            )
+        });
+
+        match preview_res {
+            Ok(Ok(())) => artifacts.push(artifact_from_existing(
                 library,
                 "preview",
                 &preview_path,
@@ -320,9 +352,12 @@ fn run_ingest(
                 "ffmpeg",
                 ffmpeg_version,
             )?),
-            Err(error) => warnings.push(format!(
+            Ok(Err(error)) => warnings.push(format!(
                 "Preview generation failed; the verified original remains valid. {error}"
             )),
+            Err(_) => warnings.push(
+                "Preview generation worker panicked; the verified original remains valid.".into(),
+            ),
         }
 
         *stage = IngestStage::GeneratingVisuals;
@@ -331,19 +366,12 @@ fn run_ingest(
             progress,
             job_id,
             *stage,
-            78.0,
-            "Generating waveform peaks and spectrogram.",
+            84.0,
+            "Recording waveform peaks and spectrogram.",
             warnings,
         )?;
-        let peaks_path = derivative_directory.join("peaks.json");
-        match media::generate_peaks(
-            &object_path,
-            &peaks_path,
-            inspection.normalized.duration_ms,
-            &source_sha256,
-            &options.tools,
-        ) {
-            Ok(()) => artifacts.push(artifact_from_existing(
+        match peaks_res {
+            Ok(Ok(())) => artifacts.push(artifact_from_existing(
                 library,
                 "waveform_peaks",
                 &peaks_path,
@@ -351,11 +379,11 @@ fn run_ingest(
                 "ffmpeg",
                 ffmpeg_version,
             )?),
-            Err(error) => warnings.push(format!("Waveform peak generation failed. {error}")),
+            Ok(Err(error)) => warnings.push(format!("Waveform peak generation failed. {error}")),
+            Err(_) => warnings.push("Waveform peak generation worker panicked.".into()),
         }
-        let waveform_path = derivative_directory.join("waveform.png");
-        match media::generate_waveform_image(&object_path, &waveform_path, &options.tools) {
-            Ok(()) => artifacts.push(artifact_from_existing(
+        match waveform_res {
+            Ok(Ok(())) => artifacts.push(artifact_from_existing(
                 library,
                 "waveform_image",
                 &waveform_path,
@@ -363,11 +391,11 @@ fn run_ingest(
                 "ffmpeg",
                 ffmpeg_version,
             )?),
-            Err(error) => warnings.push(format!("Waveform image generation failed. {error}")),
+            Ok(Err(error)) => warnings.push(format!("Waveform image generation failed. {error}")),
+            Err(_) => warnings.push("Waveform image generation worker panicked.".into()),
         }
-        let spectrogram_path = derivative_directory.join("spectrogram.png");
-        match media::generate_spectrogram(&object_path, &spectrogram_path, &options.tools) {
-            Ok(()) => artifacts.push(artifact_from_existing(
+        match spectrogram_res {
+            Ok(Ok(())) => artifacts.push(artifact_from_existing(
                 library,
                 "spectrogram",
                 &spectrogram_path,
@@ -375,7 +403,8 @@ fn run_ingest(
                 "ffmpeg",
                 ffmpeg_version,
             )?),
-            Err(error) => warnings.push(format!("Spectrogram generation failed. {error}")),
+            Ok(Err(error)) => warnings.push(format!("Spectrogram generation failed. {error}")),
+            Err(_) => warnings.push("Spectrogram generation worker panicked.".into()),
         }
     }
 

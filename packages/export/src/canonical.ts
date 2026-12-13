@@ -93,6 +93,9 @@ export function assertPortablePath(path: string): string {
   return path
 }
 
+const ALREADY_COMPRESSED_EXT =
+  /\.(?:mp3|flac|ogg|oga|opus|m4a|aac|webm|mp4|jpe?g|png|webp|avif|zip|gz|zst)$/iu
+
 export async function createZip(
   files: Readonly<Record<string, Uint8Array>>,
   limits: ZipLimits = {},
@@ -115,7 +118,9 @@ export async function createZip(
     const normalized = portable.normalize('NFC').toLocaleLowerCase('en-US')
     if (seen.has(normalized)) throw new Error(`Duplicate Cesta archive path: ${path}`)
     seen.add(normalized)
-    zippable[portable] = [data, { mtime: FIXED_ZIP_MTIME }]
+    zippable[portable] = ALREADY_COMPRESSED_EXT.test(portable)
+      ? [data, { mtime: FIXED_ZIP_MTIME, level: 0 }]
+      : [data, { mtime: FIXED_ZIP_MTIME }]
   }
   return new Promise((resolve, reject) => {
     let settled = false

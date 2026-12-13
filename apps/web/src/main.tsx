@@ -1,4 +1,3 @@
-import '@cesta/ui/styles.css'
 import { translate } from '@cesta/i18n'
 import { createRoot } from 'react-dom/client'
 import { applyStoredTheme } from '@cesta/ui/theme'

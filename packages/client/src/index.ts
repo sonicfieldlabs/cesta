@@ -7,4 +7,9 @@ export * from './local-state.js'
 export * from './repository.js'
 export * from './pool-transport.js'
 export * from './pool-sync.js'
-export { requestValue, transactionDone } from './indexeddb.js'
+export {
+  closePooledDatabase,
+  openPooledDatabase,
+  requestValue,
+  transactionDone,
+} from './indexeddb.js'

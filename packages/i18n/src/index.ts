@@ -322,6 +322,7 @@ const en = {
   mixerChannel: 'mixer channel',
   timeStream: 'timeline',
   toolReload: 'This tool could not load. Reconnect and reload after saving your changes.',
+  offlineUpdateReady: 'A new version of Cesta is ready.',
   reloadCesta: 'Reload Cesta',
   previewLimits:
     'This desktop preview uses a separate browser archive. Native folder imports and renders are simulated. Use the installed app for a real Library.',
@@ -2070,6 +2071,7 @@ const es: Record<MessageKey, string> = {
   timeStream: 'cronología',
   toolReload:
     'No se pudo cargar la herramienta. Reconéctate y vuelve a cargar después de guardar tus cambios.',
+  offlineUpdateReady: 'Hay una nueva versión de Cesta lista.',
   reloadCesta: 'Volver a cargar Cesta',
   previewLimits:
     'Esta vista previa del escritorio usa un archivo independiente en el navegador. La importación de carpetas y el procesamiento nativo se simulan. Usa la aplicación instalada para trabajar con una biblioteca real.',

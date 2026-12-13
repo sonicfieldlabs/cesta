@@ -29,6 +29,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
   const [languageChoice, setLanguageChoice] = useState<{ endpoint: string; locale: Locale }>()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
+  const [visibleCount, setVisibleCount] = useState(50)
   const apiRoot = apiBaseUrl.replace(/\/$/, '')
   const endpoint = `${apiRoot}/public/projects/${encodeURIComponent(projectId)}`
 
@@ -243,7 +244,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
             )}
           </div>
           <div className="public-project__list">
-            {filteredItems.map((item) => (
+            {filteredItems.slice(0, visibleCount).map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -261,6 +262,18 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
                 </span>
               </button>
             ))}
+            {filteredItems.length > visibleCount && (
+              <button
+                type="button"
+                className="button button--quiet"
+                onClick={() => setVisibleCount((count) => count + 50)}
+              >
+                {translate(locale, 'showMoreVisibleItemCountOfFilteredItemCount', {
+                  visibleItemCount: Math.min(visibleCount, filteredItems.length),
+                  filteredItemCount: filteredItems.length,
+                })}
+              </button>
+            )}
             {filteredItems.length === 0 && (
               <p className="public-player__unavailable">
                 {translate(locale, 'noPublishedRecordingsMatchThisFilter')}

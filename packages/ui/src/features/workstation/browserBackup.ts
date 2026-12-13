@@ -18,7 +18,15 @@ import {
   type Item,
   type StableId,
 } from '@cesta/domain'
-import { canonicalJson, createZip, decodeUtf8, readZip, sha256, utf8 } from '@cesta/export'
+import {
+  canonicalJson,
+  createZip,
+  decodeUtf8,
+  estimateZip,
+  readZip,
+  sha256,
+  utf8,
+} from '@cesta/export'
 import { PROJECT_BUNDLE_LIMITS } from '../../app/archiveHelpers.js'
 import { readBlobBytes } from '../projects/bundlePayloads.js'
 import { validateExercise } from '../study/customExercisesStore.js'
@@ -226,7 +234,12 @@ export async function createBrowserBackup(
   validateSnapshot(snapshot, manifest)
   files['manifest.json'] = utf8(canonicalJson(manifest))
   const archive = await createZip(files, PROJECT_BUNDLE_LIMITS)
-  await readBrowserBackup(archive)
+  // Snapshot and every media hash were verified above; preflight the central directory without
+  // re-inflating and re-hashing every blob in memory.
+  const estimate = estimateZip(archive, PROJECT_BUNDLE_LIMITS)
+  if (estimate.fileCount !== Object.keys(files).length) {
+    throw new Error('Invalid backup manifest.')
+  }
   return archive
 }
 

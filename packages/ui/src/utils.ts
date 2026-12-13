@@ -23,15 +23,40 @@ export function formatDuration(milliseconds?: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+const dateFormatters = new Map<string, Intl.DateTimeFormat>()
+const numberFormatters = new Map<string, Intl.NumberFormat>()
+
+function getDateFormatter(locale: Locale, short: boolean): Intl.DateTimeFormat {
+  const key = `${locale}:${short ? 's' : 'l'}`
+  let formatter = dateFormatters.get(key)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(localeTag(locale), {
+      day: 'numeric',
+      month: short ? 'short' : 'long',
+      year: 'numeric',
+    })
+    dateFormatters.set(key, formatter)
+  }
+  return formatter
+}
+
+function getNumberFormatter(locale: Locale, maxFractionDigits: number): Intl.NumberFormat {
+  const key = `${locale}:${maxFractionDigits}`
+  let formatter = numberFormatters.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(localeTag(locale), {
+      maximumFractionDigits: maxFractionDigits,
+    })
+    numberFormatters.set(key, formatter)
+  }
+  return formatter
+}
+
 export function formatDate(value: string | undefined, locale: Locale, short = false): string {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.valueOf())) return '—'
-  return new Intl.DateTimeFormat(localeTag(locale), {
-    day: 'numeric',
-    month: short ? 'short' : 'long',
-    year: 'numeric',
-  }).format(date)
+  return getDateFormatter(locale, short).format(date)
 }
 
 /**
@@ -67,9 +92,7 @@ export function formatBytes(value: number, locale: Locale): string {
   if (!Number.isFinite(value) || value <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const
   const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
-  return `${new Intl.NumberFormat(localeTag(locale), {
-    maximumFractionDigits: index === 0 ? 0 : 1,
-  }).format(value / 1024 ** index)} ${units[index]}`
+  return `${getNumberFormatter(locale, index === 0 ? 0 : 1).format(value / 1024 ** index)} ${units[index]}`
 }
 
 export function formatSampleRate(valueHz: number): string {

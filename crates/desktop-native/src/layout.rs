@@ -45,6 +45,7 @@ pub struct CestaLibrary {
     database_path: PathBuf,
     manifest: LibraryManifest,
     ownership: Option<Arc<File>>,
+    pooled_db: Arc<Mutex<Option<Connection>>>,
 }
 
 impl Drop for CestaLibrary {
@@ -140,6 +141,7 @@ impl CestaLibrary {
             root,
             manifest,
             ownership: Some(owner),
+            pooled_db: Arc::new(Mutex::new(None)),
         };
         let initialized = library.prepare(recover);
         drop(owners);
@@ -179,6 +181,7 @@ impl CestaLibrary {
             root,
             manifest,
             ownership: Some(owner),
+            pooled_db: Arc::new(Mutex::new(None)),
         };
         let initialized = library.prepare(recover);
         drop(owners);
@@ -242,12 +245,13 @@ impl CestaLibrary {
     ///
     /// Returns an error when `SQLite` cannot be queried.
     pub fn status(&self) -> Result<LibraryStatus> {
-        let connection = self.connection()?;
-        Ok(LibraryStatus {
-            path: self.root.clone(),
-            manifest: self.manifest.clone(),
-            item_count: db::item_count(&connection)?,
-            pending_job_count: db::pending_job_count(&connection)?,
+        self.with_connection(|connection| {
+            Ok(LibraryStatus {
+                path: self.root.clone(),
+                manifest: self.manifest.clone(),
+                item_count: db::item_count(connection)?,
+                pending_job_count: db::pending_job_count(connection)?,
+            })
         })
     }
 
@@ -257,7 +261,7 @@ impl CestaLibrary {
     ///
     /// Returns an error when `SQLite` cannot be queried or stored JSON is invalid.
     pub fn list_item_sidecars(&self) -> Result<Vec<Value>> {
-        db::list_item_sidecars(&self.connection()?)
+        self.with_connection(|connection| db::list_item_sidecars(connection))
     }
 
     /// Lists durable local processing jobs, including failed jobs eligible for retry.
@@ -266,7 +270,7 @@ impl CestaLibrary {
     ///
     /// Returns an error when `SQLite` cannot be queried or stored job JSON is invalid.
     pub fn list_ingest_jobs(&self) -> Result<Vec<IngestJobRecord>> {
-        db::list_ingest_jobs(&self.connection()?)
+        self.with_connection(|connection| db::list_ingest_jobs(connection))
     }
 
     /// Reads item sidecars intersecting a viewport through the exact or public R-Tree index.
@@ -276,7 +280,7 @@ impl CestaLibrary {
     /// Returns an error when bounds or filters are invalid, or when `SQLite` cannot execute the
     /// indexed query.
     pub fn query_spatial_item_sidecars(&self, query: &SpatialQuery) -> Result<Vec<Value>> {
-        db::query_spatial_item_sidecars(&self.connection()?, query)
+        self.with_connection(|connection| db::query_spatial_item_sidecars(connection, query))
     }
 
     /// Persists an item sidecar using optimistic revision checking.
@@ -305,7 +309,7 @@ impl CestaLibrary {
     ///
     /// Returns an error if the stored document cannot be read or parsed.
     pub fn read_local_state(&self) -> Result<Option<Value>> {
-        db::read_local_state(&self.connection()?)
+        self.with_connection(|connection| db::read_local_state(connection))
     }
 
     /// Atomically compares and replaces the local archive document.
@@ -362,6 +366,22 @@ impl CestaLibrary {
             )));
         }
         Ok(self.root.join(relative_path))
+    }
+
+    pub(crate) fn with_connection<T>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
+        let mut guard = self.pooled_db.lock().map_err(|_| {
+            CestaNativeError::InvalidLibraryManifest(
+                "Library SQLite pool lock was poisoned.".into(),
+            )
+        })?;
+        if guard.is_none() {
+            *guard = Some(db::open_connection(&self.database_path)?);
+        }
+        let connection = guard.as_mut().expect("pooled connection initialized");
+        operation(connection)
     }
 
     pub(crate) fn connection(&self) -> Result<Connection> {

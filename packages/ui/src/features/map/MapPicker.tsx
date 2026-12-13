@@ -212,7 +212,11 @@ export function MapPicker({
     return { type: 'FeatureCollection', features }
   }, [hasValidPoint, value, mode, draft.length])
 
-  // Only the shape the picker opened with centres the map; drawing must not move it.
+  // Only the shape or point the picker opened with centres the map; clicking or typing must not
+  // recreate `effectiveProvider` and tear down MapLibre's WebGL context.
+  const [initialPoint] = useState<[number, number] | undefined>(() =>
+    hasValidPoint ? [value.longitude!, value.latitude!] : undefined,
+  )
   const [shapeCenter] = useState<[number, number] | undefined>(() => {
     if (!value.shape) return undefined
     const [west, south, east, north] = geometryBbox(value.shape)
@@ -222,12 +226,10 @@ export function MapPicker({
   const effectiveProvider = useMemo<MapProviderConfig>(
     () => ({
       ...provider,
-      initialCenter: hasValidPoint
-        ? [value.longitude!, value.latitude!]
-        : (shapeCenter ?? provider.initialCenter ?? [-75.66, 6.08]),
-      initialZoom: hasValidPoint || shapeCenter ? 12 : (provider.initialZoom ?? 8.5),
+      initialCenter: initialPoint ?? shapeCenter ?? provider.initialCenter ?? [-75.66, 6.08],
+      initialZoom: initialPoint || shapeCenter ? 12 : (provider.initialZoom ?? 8.5),
     }),
-    [provider, hasValidPoint, value.latitude, value.longitude, shapeCenter],
+    [provider, initialPoint, shapeCenter],
   )
 
   function changeMode(next: PickerMode) {

@@ -62,12 +62,44 @@ async function digestFile(path: string): Promise<{ sizeBytes: number; sha256: st
   return { sizeBytes, sha256: hash.digest('hex') }
 }
 
+const MAX_HEAD_CACHE_ENTRIES = 4_096
+
+interface CachedHeadEntry {
+  sizeBytes: number
+  sha256: string
+  mtimeMs: number
+  ctimeMs: number
+  ino: number
+}
+
 export class LocalFilesystemObjectStore implements ObjectStore {
   readonly root: string
+  private readonly headCache = new Map<string, CachedHeadEntry>()
 
   constructor(root: string) {
     if (!root.trim()) throw new TypeError('The object-store root is required.')
     this.root = resolve(root)
+  }
+
+  private rememberHead(
+    key: string,
+    info: { size: number; mtimeMs: number; ctimeMs: number; ino: number },
+    sizeBytes: number,
+    sha256: string,
+  ): void {
+    this.headCache.delete(key)
+    this.headCache.set(key, {
+      sizeBytes,
+      sha256,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+      ino: info.ino,
+    })
+    while (this.headCache.size > MAX_HEAD_CACHE_ENTRIES) {
+      const oldest = this.headCache.keys().next().value
+      if (oldest === undefined) break
+      this.headCache.delete(oldest)
+    }
   }
 
   private pathFor(key: string): string {
@@ -115,7 +147,10 @@ export class LocalFilesystemObjectStore implements ObjectStore {
           )
         }
       }
-      return { key, sizeBytes, sha256: hash.digest('hex') }
+      const sha256 = hash.digest('hex')
+      const info = await stat(destination).catch(() => null)
+      if (info) this.rememberHead(key, info, sizeBytes, sha256)
+      return { key, sizeBytes, sha256 }
     } finally {
       await unlink(temporary).catch(() => undefined)
     }
@@ -137,10 +172,25 @@ export class LocalFilesystemObjectStore implements ObjectStore {
   async head(key: string): Promise<ObjectReceipt | null> {
     const path = this.pathFor(key)
     try {
+      const info = await stat(path)
+      const cached = this.headCache.get(key)
+      if (
+        cached &&
+        cached.sizeBytes === info.size &&
+        cached.mtimeMs === info.mtimeMs &&
+        cached.ctimeMs === info.ctimeMs &&
+        cached.ino === info.ino
+      ) {
+        return { key, sizeBytes: cached.sizeBytes, sha256: cached.sha256 }
+      }
       const digest = await digestFile(path)
+      this.rememberHead(key, info, digest.sizeBytes, digest.sha256)
       return { key, ...digest }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.headCache.delete(key)
+        return null
+      }
       throw error
     }
   }
@@ -178,6 +228,9 @@ export class LocalFilesystemObjectStore implements ObjectStore {
       }
     }
     await unlink(source)
+    this.headCache.delete(temporaryKey)
+    const destInfo = await stat(destination).catch(() => null)
+    if (destInfo) this.rememberHead(immutableKey, destInfo, sourceDigest.sizeBytes, sourceDigest.sha256)
     return { key: immutableKey, ...sourceDigest }
   }
 
@@ -185,6 +238,7 @@ export class LocalFilesystemObjectStore implements ObjectStore {
     if (!key.startsWith('uploads/')) {
       throw new HostedError(400, 'immutable_object', 'Immutable objects cannot be deleted here.')
     }
+    this.headCache.delete(key)
     await unlink(this.pathFor(key)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
     })

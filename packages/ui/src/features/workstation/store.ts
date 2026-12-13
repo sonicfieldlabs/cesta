@@ -376,12 +376,10 @@ export function seedWorkstationState(sources: WorkstationSources): WorkstationSt
   return { notes, scores, scoreRuntime }
 }
 
-export function parseWorkstationNotes(
-  value: string | null,
+function parseWorkstationNotesEntries(
+  entries: unknown[],
   report?: WorkstationRecoveryReport,
 ): WorkstationNote[] | undefined {
-  const entries = parseArray(value)
-  if (!entries) return undefined
   const notes: WorkstationNote[] = []
   const ids = new Set<StableId>()
   for (const entry of entries) {
@@ -397,17 +395,24 @@ export function parseWorkstationNotes(
   return notes
 }
 
+export function parseWorkstationNotes(
+  value: string | null,
+  report?: WorkstationRecoveryReport,
+): WorkstationNote[] | undefined {
+  const entries = parseArray(value)
+  if (!entries) return undefined
+  return parseWorkstationNotesEntries(entries, report)
+}
+
 export function serializeWorkstationNotes(notes: readonly WorkstationNote[]): string {
   assertUniqueIds(notes, 'Workstation Note')
   return JSON.stringify(notes.map((note) => assertValidWorkstationNote(note)))
 }
 
-export function parseListeningScores(
-  value: string | null,
+function parseListeningScoresEntries(
+  entries: unknown[],
   report?: WorkstationRecoveryReport,
 ): ListeningScore[] | undefined {
-  const entries = parseArray(value)
-  if (!entries) return undefined
   const scores: ListeningScore[] = []
   const ids = new Set<StableId>()
   for (const storedEntry of entries) {
@@ -424,9 +429,28 @@ export function parseListeningScores(
   return scores
 }
 
+export function parseListeningScores(
+  value: string | null,
+  report?: WorkstationRecoveryReport,
+): ListeningScore[] | undefined {
+  const entries = parseArray(value)
+  if (!entries) return undefined
+  return parseListeningScoresEntries(entries, report)
+}
+
 export function serializeListeningScores(scores: readonly ListeningScore[]): string {
   assertUniqueIds(scores, 'Listening Score')
   return JSON.stringify(scores.map((score) => assertValidListeningScore(score)))
+}
+
+function parseListeningScoreRuntimeEntries(
+  entries: unknown[],
+  report?: WorkstationRecoveryReport,
+): ListeningScoreRuntime[] {
+  // Runtime is playback-only state; salvage whatever is readable.
+  const runtime = entries.filter(isListeningScoreRuntime)
+  if (report) report.droppedRuntime += entries.length - runtime.length
+  return runtime
 }
 
 export function parseListeningScoreRuntime(
@@ -435,10 +459,7 @@ export function parseListeningScoreRuntime(
 ): ListeningScoreRuntime[] | undefined {
   const entries = parseArray(value)
   if (!entries) return undefined
-  // Runtime is playback-only state; salvage whatever is readable.
-  const runtime = entries.filter(isListeningScoreRuntime)
-  if (report) report.droppedRuntime += entries.length - runtime.length
-  return runtime
+  return parseListeningScoreRuntimeEntries(entries, report)
 }
 
 export function serializeListeningScoreRuntime(
@@ -695,20 +716,17 @@ export function parseWorkstationState(
     ) {
       return undefined
     }
-    const notesValue = JSON.stringify(parsed.notes)
-    const scoresValue = JSON.stringify(parsed.scores)
-    const runtimeValue = JSON.stringify(parsed.scoreRuntime)
     if (
-      typeof notesValue !== 'string' ||
-      typeof scoresValue !== 'string' ||
-      typeof runtimeValue !== 'string'
+      !Array.isArray(parsed.notes) ||
+      !Array.isArray(parsed.scores) ||
+      !Array.isArray(parsed.scoreRuntime)
     ) {
       return undefined
     }
-    const notes = parseWorkstationNotes(notesValue, report)
-    const scores = parseListeningScores(scoresValue, report)
-    const scoreRuntime = parseListeningScoreRuntime(runtimeValue, report)
-    if (!notes || !scores || !scoreRuntime) return undefined
+    const notes = parseWorkstationNotesEntries(parsed.notes, report)
+    const scores = parseListeningScoresEntries(parsed.scores, report)
+    const scoreRuntime = parseListeningScoreRuntimeEntries(parsed.scoreRuntime, report)
+    if (!notes || !scores) return undefined
     return { notes, scores, scoreRuntime }
   } catch {
     return undefined

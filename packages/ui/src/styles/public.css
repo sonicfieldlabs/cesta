@@ -221,6 +221,146 @@
   padding: 1px 5px;
 }
 
+.public-project__filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.public-project__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--ctl);
+}
+
+.public-project__search svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.public-project__search input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.public-project__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.public-tag-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--ctl);
+  color: var(--muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.public-tag-chip.is-active,
+.public-tag-chip:hover {
+  border-color: var(--primary);
+  background: var(--sel);
+  color: var(--ink);
+}
+
+.public-project__nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.public-project__nav-buttons {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.public-player__controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.public-player__speed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.public-player__speed button {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--ctl);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.public-player__speed button[aria-pressed='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+}
+
+.public-player__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.public-player__tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.public-player__listenings {
+  border-top: 1px dashed var(--line);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.public-player__listenings h3 {
+  margin: 0;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.public-player__listenings blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
 .public-player footer {
   display: flex;
   flex-wrap: wrap;

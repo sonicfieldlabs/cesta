@@ -79,4 +79,28 @@ describe('bounded Cesta ZIP handling', () => {
       readZip(archive, { maxFileBytes: 1024, maxUncompressedBytes: 1024 }),
     ).rejects.toThrow(/size limit/i)
   })
+
+  it('stores already-compressed media extensions without deflate while compressing text/json', async () => {
+    const mediaBytes = new Uint8Array(2_048).fill(0x55)
+    const jsonBytes = bytes('{"hello":"world"}'.repeat(64))
+    const archive = await createZip({ 'audio/clip.mp3': mediaBytes, 'meta/item.json': jsonBytes })
+    const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength)
+    // Inspect local file headers: compression method is at offset + 8 (0 = Store, 8 = Deflate).
+    const methods = new Map<string, number>()
+    let offset = 0
+    while (offset + 30 <= archive.byteLength && view.getUint32(offset, true) === 0x04034b50) {
+      const method = view.getUint16(offset + 8, true)
+      const compressedSize = view.getUint32(offset + 18, true)
+      const nameLength = view.getUint16(offset + 26, true)
+      const extraLength = view.getUint16(offset + 28, true)
+      const name = new TextDecoder().decode(archive.subarray(offset + 30, offset + 30 + nameLength))
+      methods.set(name, method)
+      offset += 30 + nameLength + extraLength + compressedSize
+    }
+    expect(methods.get('audio/clip.mp3')).toBe(0)
+    expect(methods.get('meta/item.json')).toBe(8)
+    const extracted = await readZip(archive)
+    expect(extracted['audio/clip.mp3']).toEqual(mediaBytes)
+    expect(extracted['meta/item.json']).toEqual(jsonBytes)
+  })
 })

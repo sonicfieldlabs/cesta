@@ -314,9 +314,13 @@ export function FieldRecorderView({
     void listAudioInputs()
       .then(setDevices)
       .catch(() => undefined)
-    void getBirdnetInstallStatus()
-      .then((status) => setBirdnetInstalled(status.installed))
-      .catch(() => undefined)
+    if (birdnetAnalysisAvailable()) {
+      void getBirdnetInstallStatus()
+        .then((status) => {
+          if (mounted.current) setBirdnetInstalled(status.installed)
+        })
+        .catch(() => undefined)
+    }
     return () => {
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current)
       if (timerRef.current !== null) window.clearInterval(timerRef.current)

@@ -1,4 +1,4 @@
-import { describeStorageFailure, requestPersistentStorage } from '@cesta/client'
+import { describeStorageFailure, openPooledDatabase, requestPersistentStorage } from '@cesta/client'
 import { createRandomUuid } from '../../utils.js'
 import type { LevelStatsSummary } from './levels.js'
 import type { FieldMarker } from './recorderEngine.js'
@@ -82,25 +82,19 @@ export function takeStoreAvailable(): boolean {
 }
 
 function openTakeDatabase(databaseName = TAKE_DB): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, TAKE_DB_VERSION)
-    request.onupgradeneeded = () => {
-      const database = request.result
+  return openPooledDatabase(
+    databaseName,
+    TAKE_DB_VERSION,
+    (database) => {
       if (!database.objectStoreNames.contains(TAKES)) {
         database.createObjectStore(TAKES, { keyPath: 'id' })
       }
       if (!database.objectStoreNames.contains(CHUNKS)) {
         database.createObjectStore(CHUNKS, { keyPath: ['takeId', 'index'] })
       }
-    }
-    request.onsuccess = () => {
-      const database = request.result
-      database.onversionchange = () => database.close()
-      resolve(database)
-    }
-    request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new Error('Another Cesta tab is blocking the take store.'))
-  })
+    },
+    'Another Cesta tab is blocking the take store.',
+  )
 }
 
 function done(transaction: IDBTransaction): Promise<void> {
@@ -148,8 +142,6 @@ async function withStore<T>(
     }
   } catch (caught) {
     throw describeStorageFailure(caught)
-  } finally {
-    database.close()
   }
 }
 

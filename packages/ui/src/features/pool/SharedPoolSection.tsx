@@ -143,6 +143,9 @@ export function SharedPoolSection({
   const [workshopCode, setWorkshopCode] = useState<WorkshopCodeResult | null>(null)
   const [workshopJoinUrl, setWorkshopJoinUrl] = useState('')
   const [copiedLink, setCopiedLink] = useState(false)
+  const [ledgerVersion, setLedgerVersion] = useState(0)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [openPreviewIds, setOpenPreviewIds] = useState<ReadonlySet<StableId>>(() => new Set())
 
   const signedIn = Boolean(connection?.sessionToken)
   const sessionExpired = Boolean(connection && !connection.sessionToken)
@@ -150,9 +153,20 @@ export function SharedPoolSection({
   const localProjectId: StableId | undefined = projects.find(
     (p) => p.id === connection?.localProjectId,
   )?.id
-  const mappedItems = items.filter((item) => item.projectId === localProjectId)
-  const ledgerForConnection = connection ? loadPoolLedger(connection) : {}
-  const eligible = mappedItems.filter((item) => item.visibility !== 'private')
+  const mappedItems = useMemo(
+    () => items.filter((item) => item.projectId === localProjectId),
+    [items, localProjectId],
+  )
+  const ledgerForConnection = useMemo(
+    () => (connection ? loadPoolLedger(connection) : {}),
+    // ledgerVersion intentionally triggers reload after local ledger mutations.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [connection, ledgerVersion],
+  )
+  const eligible = useMemo(
+    () => mappedItems.filter((item) => item.visibility !== 'private'),
+    [mappedItems],
+  )
   const syncAvailable = Boolean(syncContext && onSaveLocalItem && localProjectId)
 
   const qrSvg = useMemo(() => {
@@ -325,6 +339,7 @@ export function SharedPoolSection({
         now,
       })
       if (!savePoolLedger(connection, summary.ledger)) throw new Error(t('poolStorageUnavailable'))
+      setLedgerVersion((v) => v + 1)
       persist({ ...connection, localProjectId, lastSyncedAt: summary.syncedAt })
       setLastSummary(summary)
       setConflicts(summary.conflicts)
@@ -375,6 +390,7 @@ export function SharedPoolSection({
         if (resolved.item) await onSaveLocalItem(resolved.item, local.revision)
         if (!savePoolLedger(connection, { ...ledger, [conflict.itemId]: resolved.entry }))
           throw new Error(t('poolStorageUnavailable'))
+        setLedgerVersion((v) => v + 1)
       }
       setConflicts((current) => current.filter((entry) => entry.itemId !== conflict.itemId))
     } catch (caught) {
@@ -517,11 +533,23 @@ export function SharedPoolSection({
     setBusy('sync')
     setErrorMessage('')
     try {
-      const remote = (await activeTransport.listRemoteItems(connection)).find(
-        (r) => r.id === id && r.projectId === connection.projectId,
-      )
-      if (!remote) throw new Error(t('poolSynchronizationFailed'))
-      const receipt = await activeTransport.withdrawItem(connection, id, remote.revision)
+      const knownRevision = ledgerForConnection[id]?.remoteRevision
+      let receipt: { revision: number; withdrawnAt: string } | undefined
+      if (knownRevision !== undefined) {
+        try {
+          receipt = await activeTransport.withdrawItem(connection, id, knownRevision)
+        } catch (caught) {
+          if (!(caught instanceof PoolRequestError && caught.status === 409)) throw caught
+        }
+      }
+      if (!receipt) {
+        const remote = (await activeTransport.listRemoteItems(connection)).find(
+          (r) => r.id === id && r.projectId === connection.projectId,
+        )
+        if (!remote) throw new Error(t('poolSynchronizationFailed'))
+        receipt = await activeTransport.withdrawItem(connection, id, remote.revision)
+      }
+      setLedgerVersion((v) => v + 1)
       setStatusMessage(
         translate(locale, 'poolReceipt', {
           id,
@@ -845,35 +873,57 @@ export function SharedPoolSection({
               </label>
               <p className="pool-note">{t('poolShareExactHint')}</p>
               {localProjectId && (
-                <details>
+                <details
+                  onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
+                >
                   <summary>
                     {translate(locale, 'poolPreview', {
                       count: eligible.length,
                       project: connection.projectId,
                     })}
                   </summary>
-                  {eligible.map((item) => (
-                    <details key={item.id}>
-                      <summary>{item.title}</summary>
-                      {ledgerForConnection[item.id]?.remoteRevision !== undefined && (
-                        <small>
-                          {translate(locale, 'poolRevisionSeen', {
-                            revision: ledgerForConnection[item.id]!.remoteRevision!,
-                            time: ledgerForConnection[item.id]!.syncedAt,
-                          })}
-                        </small>
-                      )}
-                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                        {JSON.stringify(
-                          poolPayloadFor(item, {
-                            shareExactLocations: !!connection.shareExactLocations,
-                          }),
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    </details>
-                  ))}
+                  {previewOpen &&
+                    eligible.map((item) => {
+                      const itemOpen = openPreviewIds.has(item.id)
+                      return (
+                        <details
+                          key={item.id}
+                          onToggle={(event) => {
+                            const isOpen = event.currentTarget.open
+                            setOpenPreviewIds((current) => {
+                              if (isOpen === current.has(item.id)) return current
+                              const next = new Set(current)
+                              if (isOpen) next.add(item.id)
+                              else next.delete(item.id)
+                              return next
+                            })
+                          }}
+                        >
+                          <summary>{item.title}</summary>
+                          {itemOpen && (
+                            <>
+                              {ledgerForConnection[item.id]?.remoteRevision !== undefined && (
+                                <small>
+                                  {translate(locale, 'poolRevisionSeen', {
+                                    revision: ledgerForConnection[item.id]!.remoteRevision!,
+                                    time: ledgerForConnection[item.id]!.syncedAt,
+                                  })}
+                                </small>
+                              )}
+                              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                                {JSON.stringify(
+                                  poolPayloadFor(item, {
+                                    shareExactLocations: !!connection.shareExactLocations,
+                                  }),
+                                  null,
+                                  2,
+                                )}
+                              </pre>
+                            </>
+                          )}
+                        </details>
+                      )
+                    })}
                 </details>
               )}
               <small>

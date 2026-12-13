@@ -1,3 +1,5 @@
+import '@cesta/ui/styles.css'
+import { translate } from '@cesta/i18n'
 import { StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import {
@@ -54,5 +56,34 @@ function registerOfflineShell() {
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return
   void navigator.serviceWorker
     .register('/sw.js')
+    .then((registration) => {
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing
+        if (!installing) return
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            showOfflineUpdateBanner()
+          }
+        })
+      })
+    })
     .catch((caught: unknown) => console.info('Cesta offline shell unavailable', caught))
+}
+
+function showOfflineUpdateBanner() {
+  if (typeof document === 'undefined' || document.getElementById('cesta-sw-update')) return
+  const locale = navigator.language.startsWith('es') ? 'es' : 'en'
+  const banner = document.createElement('div')
+  banner.id = 'cesta-sw-update'
+  banner.setAttribute('role', 'status')
+  banner.className = 'local-archive-conflict'
+  const label = document.createElement('span')
+  label.textContent = translate(locale, 'offlineUpdateReady')
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'button button--quiet'
+  button.textContent = translate(locale, 'reloadCesta')
+  button.addEventListener('click', () => window.location.reload())
+  banner.append(label, button)
+  document.body.prepend(banner)
 }

@@ -189,6 +189,8 @@ export function StudyView({
     })
   }, [domainFilter, focusedTermId, lexiconQuery])
 
+  const [evidenceLimit, setEvidenceLimit] = useState(50)
+
   const filteredItems = useMemo(() => {
     const normalizedQuery = archiveQuery.trim().toLocaleLowerCase()
     return items.filter((item) => {
@@ -878,7 +880,7 @@ export function StudyView({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredItems.map((item) => {
+                  {filteredItems.slice(0, evidenceLimit).map((item) => {
                     const asset = primaryAudioAsset(item)
                     const records = currentListeningRecords(item)
                     return (
@@ -922,6 +924,20 @@ export function StudyView({
                   })}
                 </tbody>
               </table>
+              {filteredItems.length > evidenceLimit && (
+                <div className="library-pagination">
+                  <button
+                    type="button"
+                    className="button button--quiet"
+                    onClick={() => setEvidenceLimit((limit) => limit + 50)}
+                  >
+                    {translate(locale, 'showMoreVisibleItemCountOfFilteredItemCount', {
+                      visibleItemCount: Math.min(evidenceLimit, filteredItems.length),
+                      filteredItemCount: filteredItems.length,
+                    })}
+                  </button>
+                </div>
+              )}
               {filteredItems.length === 0 && (
                 <div className="empty-state">
                   <p>{translate(locale, 'noLocalItemsMatchThisSearch')}</p>

@@ -15,6 +15,11 @@
   }
 
   @publicEmbed path /public/projects /public/projects/*
+  @immutableAssets path /assets/*
+  @noCacheShell path / /index.html /sw.js /manifest.webmanifest
+
+  header @immutableAssets Cache-Control "public, max-age=31536000, immutable"
+  header @noCacheShell Cache-Control "no-cache"
 
   handle /api/* {
     header X-Frame-Options DENY
