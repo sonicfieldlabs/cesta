@@ -33,7 +33,8 @@ export class BrowserRenderError extends Error {
 export function fadeGain(progress: number, curve: FadeCurve): number {
   const t = Math.min(1, Math.max(0, progress))
   if (curve === 'qsin') return Math.sin((t * Math.PI) / 2)
-  if (curve === 'exp') return t === 0 ? 0 : Math.pow(t, 2.2)
+  // Matches FFmpeg `afade=curve=exp`: pow(0.1, (1 - t) * 5), linear in dB from -100 dB to 0 dB.
+  if (curve === 'exp') return t === 0 ? 0 : Math.pow(0.1, (1 - t) * 5)
   return t
 }
 
@@ -105,24 +106,6 @@ export function kWeightingCoefficients(sampleRate: number): [Biquad, Biquad] {
   return [shelf, highPass]
 }
 
-function filtered(channel: ArrayLike<number>, [b0, b1, b2, a1, a2]: Biquad): Float64Array {
-  const out = new Float64Array(channel.length)
-  let x1 = 0
-  let x2 = 0
-  let y1 = 0
-  let y2 = 0
-  for (let index = 0; index < channel.length; index += 1) {
-    const x = channel[index]!
-    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-    x2 = x1
-    x1 = x
-    y2 = y1
-    y1 = y
-    out[index] = y
-  }
-  return out
-}
-
 function channelWeights(count: number): number[] {
   // 5.1 in the usual L R C LFE Ls Rs order: LFE excluded, surrounds weighted 1.41.
   if (count === 6) return [1, 1, 1, 0, 1.41, 1.41]
@@ -133,47 +116,101 @@ function channelWeights(count: number): number[] {
  * Integrated loudness per ITU-R BS.1770-4: K-weighted mean square over 400 ms blocks with 75 %
  * overlap, an absolute gate at -70 LUFS and a relative gate 10 LU below the absolutely gated
  * level. Returns null when no block passes the gates (silence, or shorter than one block).
+ *
+ * Streams both K-weighting biquad stages in place and accumulates block energies directly into a
+ * single O(blocks) Float64Array, avoiding whole-file Float64 copies on long recordings.
  */
 export function integratedLoudness(buffer: PcmBuffer): number | null {
   const { sampleRate } = buffer
   const blockLength = Math.round(0.4 * sampleRate)
   const step = Math.round(0.1 * sampleRate)
   const length = frames(buffer)
-  if (length < blockLength || blockLength === 0) return null
-  const [shelf, highPass] = kWeightingCoefficients(sampleRate)
+  if (length < blockLength || blockLength === 0 || step === 0) return null
+  const blockCount = Math.floor((length - blockLength) / step) + 1
+  const endLimit = (blockCount - 1) * step + blockLength
+  const [[sb0, sb1, sb2, sa1, sa2], [hb0, hb1, hb2, ha1, ha2]] = kWeightingCoefficients(sampleRate)
   const weights = channelWeights(buffer.channels.length)
-  // Prefix sums of squared K-weighted samples make every block an O(1) lookup.
-  const prefix = buffer.channels.map((channel) => {
-    const weighted = filtered(filtered(channel, shelf), highPass)
-    const sums = new Float64Array(weighted.length + 1)
-    for (let index = 0; index < weighted.length; index += 1) {
-      sums[index + 1] = sums[index]! + weighted[index]! * weighted[index]!
+
+  // By linearity of summation across channels and blocks, each block only needs its
+  // channel-weighted mean square energy Z_b = sum_c(w_c * z_{c,b}).
+  const weightedBlockEnergy = new Float64Array(blockCount)
+
+  for (let ch = 0; ch < buffer.channels.length; ch += 1) {
+    const weight = weights[ch]!
+    if (weight === 0) continue
+    const samples = buffer.channels[ch]!
+    const scale = weight / blockLength
+
+    // Two-stage biquad filter state kept in scalar registers.
+    let sx1 = 0
+    let sx2 = 0
+    let sy1 = 0
+    let sy2 = 0
+    let hx1 = 0
+    let hx2 = 0
+    let hy1 = 0
+    let hy2 = 0
+
+    let pos = 0
+    let nextStartIdx = 0
+    let nextEndIdx = 0
+    while (pos < endLimit) {
+      while (nextStartIdx < blockCount && nextStartIdx * step <= pos) nextStartIdx += 1
+      while (nextEndIdx < blockCount && nextEndIdx * step + blockLength <= pos) nextEndIdx += 1
+      const nextStartPos = nextStartIdx < blockCount ? nextStartIdx * step : endLimit
+      const nextEndPos = nextEndIdx < blockCount ? nextEndIdx * step + blockLength : endLimit
+      const nextBoundary = Math.min(nextStartPos, nextEndPos)
+
+      let segEnergy = 0
+      for (let i = pos; i < nextBoundary; i += 1) {
+        const x = samples[i]!
+        const sy = sb0 * x + sb1 * sx1 + sb2 * sx2 - sa1 * sy1 - sa2 * sy2
+        sx2 = sx1
+        sx1 = x
+        sy2 = sy1
+        sy1 = sy
+
+        const hy = hb0 * sy + hb1 * hx1 + hb2 * hx2 - ha1 * hy1 - ha2 * hy2
+        hx2 = hx1
+        hx1 = sy
+        hy2 = hy1
+        hy1 = hy
+
+        segEnergy += hy * hy
+      }
+
+      const scaledEnergy = segEnergy * scale
+      for (let b = nextEndIdx; b < nextStartIdx; b += 1) {
+        weightedBlockEnergy[b] = weightedBlockEnergy[b]! + scaledEnergy
+      }
+      pos = nextBoundary
     }
-    return sums
-  })
-  const blocks: number[][] = []
-  for (let start = 0; start + blockLength <= length; start += step) {
-    blocks.push(prefix.map((sums) => (sums[start + blockLength]! - sums[start]!) / blockLength))
   }
-  const loudnessOf = (meanSquares: number[]) =>
-    -0.691 +
-    10 *
-      Math.log10(
-        Math.max(
-          meanSquares.reduce((sum, value, channel) => sum + weights[channel]! * value, 0),
-          1e-20,
-        ),
-      )
-  const meanOf = (selected: number[][]) =>
-    buffer.channels.map(
-      (_, channel) => selected.reduce((sum, block) => sum + block[channel]!, 0) / selected.length,
-    )
-  const absolute = blocks.filter((block) => loudnessOf(block) > -70)
-  if (absolute.length === 0) return null
-  const relativeGate = loudnessOf(meanOf(absolute)) - 10
-  const gated = absolute.filter((block) => loudnessOf(block) > relativeGate)
-  if (gated.length === 0) return null
-  return loudnessOf(meanOf(gated))
+
+  const loudnessFromEnergy = (energy: number) => -0.691 + 10 * Math.log10(Math.max(energy, 1e-20))
+  let absSum = 0
+  let absCount = 0
+  for (let b = 0; b < blockCount; b += 1) {
+    const energy = weightedBlockEnergy[b]!
+    if (loudnessFromEnergy(energy) > -70) {
+      absSum += energy
+      absCount += 1
+    }
+  }
+  if (absCount === 0) return null
+  const relativeGate = loudnessFromEnergy(absSum / absCount) - 10
+  let gatedSum = 0
+  let gatedCount = 0
+  for (let b = 0; b < blockCount; b += 1) {
+    const energy = weightedBlockEnergy[b]!
+    const loudness = loudnessFromEnergy(energy)
+    if (loudness > -70 && loudness > relativeGate) {
+      gatedSum += energy
+      gatedCount += 1
+    }
+  }
+  if (gatedCount === 0) return null
+  return loudnessFromEnergy(gatedSum / gatedCount)
 }
 
 function applyNormalization(

@@ -68,5 +68,13 @@ describe('hosted object storage', () => {
     ).rejects.toMatchObject({ code: 'object_key_collision' })
     expect(sanitizeFilename('../../field\u0000.wav')).toBe('field_.wav')
     expect(sniffAudioMime(Buffer.from('RIFF0000WAVE', 'ascii'))).toBe('audio/wav')
+    expect(sniffAudioMime(Buffer.from('RF640000WAVE', 'ascii'))).toBe('audio/wav')
+    expect(sniffAudioMime(Buffer.from('FORM0000AIFF', 'ascii'))).toBe('audio/aiff')
+    expect(sniffAudioMime(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01]))).toBe('audio/webm')
+    // Valid MPEG-1 Layer III frame header (sync + MPEG1 + Layer III + 128 kbps + 44.1 kHz)
+    expect(sniffAudioMime(Buffer.from([0xff, 0xfb, 0x90, 0x00]))).toBe('audio/mpeg')
+    // Raw ADTS AAC (layer = 00) and all-0xFF garbage must NOT be misclassified as audio/mpeg
+    expect(sniffAudioMime(Buffer.from([0xff, 0xf1, 0x50, 0x80]))).toBeUndefined()
+    expect(sniffAudioMime(Buffer.from([0xff, 0xff, 0xff, 0xff]))).toBeUndefined()
   })
 })

@@ -11,7 +11,33 @@ import type { FieldMarker } from './recorderEngine.js'
  */
 
 const TAKE_DB = 'cesta.recorder.takes.v1'
+const TAKE_CHANNEL = 'cesta.recorder.takes.v1'
 const TAKE_DB_VERSION = 1
+
+function notifyTakeStoreChanged(): void {
+  if (typeof BroadcastChannel === 'undefined') return
+  try {
+    const channel = new BroadcastChannel(TAKE_CHANNEL)
+    channel.postMessage({ type: 'changed', at: Date.now() })
+    channel.close()
+  } catch {
+    // BroadcastChannel can be restricted in sandboxed/private contexts.
+  }
+}
+
+export function subscribeTakeStore(listener: () => void): () => void {
+  if (typeof BroadcastChannel === 'undefined') return () => undefined
+  try {
+    const channel = new BroadcastChannel(TAKE_CHANNEL)
+    channel.onmessage = () => listener()
+    return () => {
+      channel.onmessage = null
+      channel.close()
+    }
+  } catch {
+    return () => undefined
+  }
+}
 const TAKES = 'takes'
 const CHUNKS = 'chunks'
 
@@ -245,8 +271,10 @@ async function own(
       await operation
     } finally {
       unlock?.()
+      notifyTakeStoreChanged()
     }
   }
+  notifyTakeStoreChanged()
   return {
     id,
     update: (patch) =>

@@ -115,7 +115,9 @@ describe('audio clock transport', () => {
       fadeOut: { durationMs: 1000, curve: 'exp' },
     })
     expect(soundCueVolume(cue, cueRuntime(), 500, 0)).toBeCloseTo(Math.SQRT1_2)
-    expect(soundCueVolume(cue, cueRuntime(), cue.durationMs - 500, 0)).toBeCloseTo(0.5 ** 2.2)
+    expect(soundCueVolume(cue, cueRuntime(), cue.durationMs - 500, 0)).toBeCloseTo(
+      Math.pow(0.1, 2.5),
+    )
   })
 })
 

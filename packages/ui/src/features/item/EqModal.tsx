@@ -67,6 +67,10 @@ export function EqModal({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // The response only changes with the EQ, not on every spectrum frame.
   const curve = useMemo(() => computeEqCurveDb(eq, CURVE_FREQUENCIES), [eq])
+  // Keep latest EQ curve, bands, and bypass state in a ref so slider drags do
+  // not tear down the rAF spectrum loop or reallocate the FFT buffer each tick.
+  const paintStateRef = useRef({ curve, bands: eq.bands, bypassed })
+  const drawFrameRef = useRef<(() => void) | null>(null)
 
   const dialogRef = useModalFocusTrap<HTMLDivElement>(true, onClose)
 
@@ -88,7 +92,9 @@ export function EqModal({
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     const spectrumBuf = analyser ? new Float32Array(analyser.binCount) : null
 
-    const draw = () => {
+    const paint = () => {
+      const { curve: currentCurve, bands: currentBands, bypassed: isBypassed } =
+        paintStateRef.current
       ctx.clearRect(0, 0, width, height)
       ctx.fillStyle = '#141513'
       ctx.fillRect(0, 0, width, height)
@@ -142,18 +148,18 @@ export function EqModal({
       // EQ magnitude curve
       ctx.beginPath()
       for (let x = 0; x < width; x += 1) {
-        const db = bypassed ? 0 : Math.max(-DB_RANGE, Math.min(DB_RANGE, curve[x]!))
+        const db = isBypassed ? 0 : Math.max(-DB_RANGE, Math.min(DB_RANGE, currentCurve[x]!))
         const y = dbToY(db, height)
         if (x === 0) ctx.moveTo(x, y)
         else ctx.lineTo(x, y)
       }
-      ctx.strokeStyle = bypassed ? 'rgba(255, 255, 255, 0.35)' : '#7fd4b7'
+      ctx.strokeStyle = isBypassed ? 'rgba(255, 255, 255, 0.35)' : '#7fd4b7'
       ctx.lineWidth = 2
       ctx.stroke()
 
       // Band nodes
-      if (!bypassed) {
-        for (const band of eq.bands) {
+      if (!isBypassed) {
+        for (const band of currentBands) {
           if (!band.enabled) continue
           const cx = freqToX(band.frequencyHz, width)
           const cy = dbToY(band.gainDb, height)
@@ -166,15 +172,29 @@ export function EqModal({
           ctx.stroke()
         }
       }
+    }
 
+    drawFrameRef.current = paint
+
+    const tick = () => {
+      paint()
       if (analyser && isPlaying) {
-        frameId = window.requestAnimationFrame(draw)
+        frameId = window.requestAnimationFrame(tick)
       }
     }
 
-    draw()
+    tick()
     return () => {
+      drawFrameRef.current = null
       if (frameId) window.cancelAnimationFrame(frameId)
+    }
+  }, [analyser, isPlaying])
+
+  useEffect(() => {
+    paintStateRef.current = { curve, bands: eq.bands, bypassed }
+    // When idle (no rAF loop running), repaint once when the EQ curve or bypass toggles.
+    if (!(analyser && isPlaying)) {
+      drawFrameRef.current?.()
     }
   }, [analyser, bypassed, curve, eq.bands, isPlaying])
 

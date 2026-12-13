@@ -260,6 +260,14 @@ export function AudioRecipeEditor({
   const liveCtxRef = useRef<AudioContext | null>(null)
   const liveEqRef = useRef<EqAudioChain | null>(null)
   const liveGainRef = useRef<GainNode | null>(null)
+  const liveFadeWetRef = useRef<GainNode | null>(null)
+  const liveFadeDryRef = useRef<GainNode | null>(null)
+  const liveMatrixRef = useRef<{
+    sourceChannels: number
+    toLeft: GainNode[]
+    toRight: GainNode[]
+  } | null>(null)
+  const liveNodesRef = useRef<AudioNode[]>([])
   const liveSourceRef = useRef<AudioBufferSourceNode | null>(null)
   const liveAnalyserRef = useRef<StereoSpectrumAnalyser | null>(null)
   const liveRafRef = useRef<number>(0)
@@ -292,6 +300,56 @@ export function AudioRecipeEditor({
     canDecode(original, browserRenderSampleRate(selectedRecipe, original) ?? 48000)
   const eqActive = isEqActive(draft.eq)
 
+  function applyChannelMatrix(
+    matrix: { sourceChannels: number; toLeft: GainNode[]; toRight: GainNode[] },
+    selectedChannels: number[],
+    mono: boolean,
+    isBypassed: boolean,
+    now: number,
+  ) {
+    const n = matrix.sourceChannels
+    const leftGains = new Array<number>(n).fill(0)
+    const rightGains = new Array<number>(n).fill(0)
+    if (isBypassed) {
+      if (n === 1) {
+        leftGains[0] = 1
+        rightGains[0] = 1
+      } else {
+        for (let i = 0; i < n; i += 1) {
+          if (i % 2 === 0) leftGains[i] = 1
+          else rightGains[i] = 1
+        }
+        const leftCount = Math.ceil(n / 2)
+        const rightCount = Math.floor(n / 2)
+        for (let i = 0; i < n; i += 1) {
+          if (leftGains[i]) leftGains[i] = 1 / leftCount
+          if (rightGains[i]) rightGains[i] = 1 / Math.max(1, rightCount)
+        }
+      }
+    } else {
+      const valid = selectedChannels
+        .map((ch) => ch - 1)
+        .filter((index) => index >= 0 && index < n)
+      const chosen = valid.length > 0 ? valid : Array.from({ length: n }, (_, index) => index)
+      if (mono || chosen.length === 1) {
+        const weight = 1 / chosen.length
+        for (const index of chosen) {
+          leftGains[index] = weight
+          rightGains[index] = weight
+        }
+      } else {
+        const leftIndices = chosen.filter((_, pos) => pos % 2 === 0)
+        const rightIndices = chosen.filter((_, pos) => pos % 2 === 1)
+        for (const index of leftIndices) leftGains[index] = 1 / leftIndices.length
+        for (const index of rightIndices) rightGains[index] = 1 / rightIndices.length
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      matrix.toLeft[i]!.gain.setTargetAtTime(leftGains[i]!, now, 0.012)
+      matrix.toRight[i]!.gain.setTargetAtTime(rightGains[i]!, now, 0.012)
+    }
+  }
+
   function stopLiveAudition() {
     if (liveRafRef.current) {
       window.cancelAnimationFrame(liveRafRef.current)
@@ -307,9 +365,23 @@ export function AudioRecipeEditor({
     liveEqRef.current = null
     liveAnalyserRef.current?.dispose()
     liveAnalyserRef.current = null
+    for (const node of liveNodesRef.current) {
+      try {
+        node.disconnect()
+      } catch {
+        // Ignore already disconnected nodes.
+      }
+    }
+    liveNodesRef.current = []
+    liveMatrixRef.current = null
     liveGainRef.current = null
+    liveFadeWetRef.current = null
+    liveFadeDryRef.current = null
     focusRef.current?.release()
     focusRef.current = null
+    if (liveCtxRef.current?.state === 'running') {
+      void liveCtxRef.current.suspend().catch(() => undefined)
+    }
     setAnalyser(null)
     setAuditioning(false)
   }
@@ -323,14 +395,28 @@ export function AudioRecipeEditor({
   }
 
   useEffect(() => {
+    const ctx = liveCtxRef.current
     if (liveEqRef.current) {
       liveEqRef.current.update(draft.eq, bypassed)
     }
-    if (liveGainRef.current && liveCtxRef.current) {
+    if (liveGainRef.current && ctx) {
       const targetGain = bypassed ? 1 : Math.pow(10, draft.gainDb / 20)
-      liveGainRef.current.gain.setTargetAtTime(targetGain, liveCtxRef.current.currentTime, 0.012)
+      liveGainRef.current.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.012)
     }
-  }, [bypassed, draft.eq, draft.gainDb])
+    if (liveMatrixRef.current && ctx) {
+      applyChannelMatrix(
+        liveMatrixRef.current,
+        draft.selectedChannels,
+        draft.mono,
+        bypassed,
+        ctx.currentTime,
+      )
+    }
+    if (liveFadeWetRef.current && liveFadeDryRef.current && ctx) {
+      liveFadeWetRef.current.gain.setTargetAtTime(bypassed ? 0 : 1, ctx.currentTime, 0.012)
+      liveFadeDryRef.current.gain.setTargetAtTime(bypassed ? 1 : 0, ctx.currentTime, 0.012)
+    }
+  }, [bypassed, draft.eq, draft.gainDb, draft.mono, draft.selectedChannels])
 
   useEffect(
     () => () => {
@@ -384,21 +470,62 @@ export function AudioRecipeEditor({
       if (focusRef.current !== claim) return
       const source = ctx.createBufferSource()
       source.buffer = buffer
+      const sourceChannels = Math.max(1, buffer.numberOfChannels)
+      const splitter = ctx.createChannelSplitter(sourceChannels)
+      const merger = ctx.createChannelMerger(2)
+      const toLeft: GainNode[] = []
+      const toRight: GainNode[] = []
+      source.connect(splitter)
+      for (let c = 0; c < sourceChannels; c += 1) {
+        const left = ctx.createGain()
+        const right = ctx.createGain()
+        splitter.connect(left, c)
+        splitter.connect(right, c)
+        left.connect(merger, 0, 0)
+        right.connect(merger, 0, 1)
+        toLeft.push(left)
+        toRight.push(right)
+      }
+      const matrix = { sourceChannels, toLeft, toRight }
+      applyChannelMatrix(matrix, draft.selectedChannels, draft.mono, bypassed, ctx.currentTime)
+
       const eqChain = createEqAudioChain(ctx, draft.eq, bypassed)
       const gainNode = ctx.createGain()
       const targetGain = bypassed ? 1 : Math.pow(10, draft.gainDb / 20)
       gainNode.gain.setValueAtTime(0.0001, ctx.currentTime)
       gainNode.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + 0.012)
 
-      source.connect(eqChain.input)
+      merger.connect(eqChain.input)
       eqChain.output.connect(gainNode)
+
+      // Parallel wet (faded) and dry (un-faded) branches allow toggling Bypass
+      // mid-playback without restarting the buffer or losing envelope accuracy.
       const envelope = ctx.createGain()
-      gainNode.connect(envelope).connect(ctx.destination)
+      const fadeWet = ctx.createGain()
+      const fadeDry = ctx.createGain()
+      fadeWet.gain.setValueAtTime(bypassed ? 0 : 1, ctx.currentTime)
+      fadeDry.gain.setValueAtTime(bypassed ? 1 : 0, ctx.currentTime)
+      gainNode.connect(envelope).connect(fadeWet).connect(ctx.destination)
+      gainNode.connect(fadeDry).connect(ctx.destination)
 
       const stereoAnalyser = createStereoSpectrumAnalyser(ctx, gainNode, 2048)
       liveSourceRef.current = source
       liveEqRef.current = eqChain
       liveGainRef.current = gainNode
+      liveFadeWetRef.current = fadeWet
+      liveFadeDryRef.current = fadeDry
+      liveMatrixRef.current = matrix
+      liveNodesRef.current = [
+        source,
+        splitter,
+        ...toLeft,
+        ...toRight,
+        merger,
+        gainNode,
+        envelope,
+        fadeWet,
+        fadeDry,
+      ]
       liveAnalyserRef.current = stereoAnalyser
       setAnalyser(stereoAnalyser)
 
@@ -408,7 +535,7 @@ export function AudioRecipeEditor({
         Math.min(buffer.duration - startSec, (draft.endMs - draft.startMs) / 1000),
       )
       const startedAt = ctx.currentTime
-      if (!bypassed && (draft.fadeInMs || draft.fadeOutMs)) {
+      if (draft.fadeInMs || draft.fadeOutMs) {
         const values = new Float32Array(Math.ceil(durSec * 500) + 1)
         for (let i = 0; i < values.length; i++) {
           const time = (i * durSec * 1000) / (values.length - 1)
@@ -454,7 +581,30 @@ export function AudioRecipeEditor({
     }
     lastHistoryEntry.current = { fields, at }
     future.current = []
-    setDraft((current) => ({ ...current, ...patch }))
+    setDraft((current) => {
+      const next = { ...current, ...patch }
+      const maxRegion = Math.max(1, next.endMs - next.startMs)
+      let fadeInMs = Math.max(
+        0,
+        Math.min(maxRegion, Number.isFinite(next.fadeInMs) ? next.fadeInMs : 0),
+      )
+      let fadeOutMs = Math.max(
+        0,
+        Math.min(maxRegion, Number.isFinite(next.fadeOutMs) ? next.fadeOutMs : 0),
+      )
+      if (fadeInMs + fadeOutMs > maxRegion) {
+        if ('fadeInMs' in patch && !('fadeOutMs' in patch)) {
+          fadeInMs = Math.max(0, maxRegion - fadeOutMs)
+        } else if ('fadeOutMs' in patch && !('fadeInMs' in patch)) {
+          fadeOutMs = Math.max(0, maxRegion - fadeInMs)
+        } else {
+          const scale = maxRegion / (fadeInMs + fadeOutMs)
+          fadeInMs = Math.floor(fadeInMs * scale)
+          fadeOutMs = Math.max(0, maxRegion - fadeInMs)
+        }
+      }
+      return { ...next, fadeInMs, fadeOutMs }
+    })
     syncHistoryDepth()
   }
 
@@ -754,7 +904,7 @@ export function AudioRecipeEditor({
             <input
               type="number"
               min={0}
-              max={draft.endMs - draft.startMs}
+              max={Math.max(0, draft.endMs - draft.startMs - draft.fadeOutMs)}
               step={10}
               value={draft.fadeInMs}
               onChange={(event) => updateDraft({ fadeInMs: Number(event.target.value) })}
@@ -778,7 +928,7 @@ export function AudioRecipeEditor({
             <input
               type="number"
               min={0}
-              max={draft.endMs - draft.startMs}
+              max={Math.max(0, draft.endMs - draft.startMs - draft.fadeInMs)}
               step={10}
               value={draft.fadeOutMs}
               onChange={(event) => updateDraft({ fadeOutMs: Number(event.target.value) })}

@@ -38,6 +38,7 @@ import {
   type Item,
   type ListeningRecord,
   type ListeningScore,
+  type ListeningTrackCue,
   type Locale,
   type Project,
   type SoundAutomationLane,
@@ -46,6 +47,7 @@ import {
   type SoundTrack,
   type SoundTrackCue,
   type StableId,
+  type TextTrackCue,
   type UserProfile,
   type Workspace,
   type WorkstationCue,
@@ -216,7 +218,12 @@ export function ComposerView({
   const audioContextRef = useRef<AudioContext | null>(null)
   const transport = useRef<ReturnType<typeof playMix> | null>(null)
   const mixCache = useRef<
-    | { score: ListeningScore; runtime?: ListeningScoreRuntime; items: Item[]; buffer: AudioBuffer }
+    | {
+        score: ListeningScore
+        runtime?: ListeningScoreRuntime
+        audioSignature: string
+        buffer: AudioBuffer
+      }
     | undefined
   >(undefined)
   const [loop, setLoop] = useState(false)
@@ -224,6 +231,9 @@ export function ComposerView({
   const [seekGeneration, seekAgain] = useState(0)
   const playheadRef = useRef(playheadMs)
   const dawPlayheadRef = useRef<HTMLSpanElement>(null)
+  const composerTimeRef = useRef<HTMLSpanElement>(null)
+  const showcasePlayheadRef = useRef<HTMLSpanElement>(null)
+  const showcaseTimeRef = useRef<HTMLTimeElement>(null)
   const dragCleanupRef = useRef<() => void>(() => undefined)
   const keyboardHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined)
 
@@ -276,6 +286,33 @@ export function ComposerView({
   const durationMs = active?.durationMs ?? DEFAULT_SCORE_DURATION_MS
   const durationSeconds = durationMs / 1_000
   const pixelsPerSecond = 15 * zoom
+  const pixelsPerSecondRef = useRef(pixelsPerSecond)
+  const modeRef = useRef(mode)
+  const audioByIdRef = useRef(audioById)
+  const resolveMediaSourcesRef = useRef(resolveMediaSources)
+  useEffect(() => {
+    pixelsPerSecondRef.current = pixelsPerSecond
+    modeRef.current = mode
+    audioByIdRef.current = audioById
+    resolveMediaSourcesRef.current = resolveMediaSources
+  }, [audioById, mode, pixelsPerSecond, resolveMediaSources])
+  const scoreAudioSignature = useMemo(() => {
+    if (!active) return ''
+    const assetIds = new Set<StableId>()
+    for (const track of active.tracks) {
+      if (track.kind !== 'sound') continue
+      for (const cue of track.cues) assetIds.add(cue.audioAssetId)
+    }
+    return [...assetIds]
+      .sort()
+      .map((id) => {
+        const entry = audioById.get(id)
+        if (!entry) return `${id}:missing`
+        const url = resolveMediaSources?.(entry.item, entry.asset)?.audioUrl ?? ''
+        return `${id}:${entry.asset.sha256}:${entry.asset.durationMs ?? ''}:${url}`
+      })
+      .join('|')
+  }, [active, audioById, resolveMediaSources])
   const timelineWidth = Math.max(720, durationSeconds * pixelsPerSecond)
   const trackSoloActive = soundTracks.some((track) => track.mixer.solo && !track.mixer.muted)
   const activeTextCues = active
@@ -309,12 +346,26 @@ export function ComposerView({
       ? 'sound-active'
       : 'natural-silence'
 
+  function paintPlayheadDom(ms: number, totalMs: number) {
+    if (dawPlayheadRef.current) {
+      dawPlayheadRef.current.style.transform = `translate3d(${(ms / 1_000) * pixelsPerSecondRef.current}px, 0, 0)`
+    }
+    if (showcasePlayheadRef.current && totalMs > 0) {
+      showcasePlayheadRef.current.style.left = `${(ms / totalMs) * 100}%`
+    }
+    const formatted = formatDuration(ms)
+    if (composerTimeRef.current && composerTimeRef.current.textContent !== formatted) {
+      composerTimeRef.current.textContent = formatted
+    }
+    if (showcaseTimeRef.current && showcaseTimeRef.current.textContent !== formatted) {
+      showcaseTimeRef.current.textContent = formatted
+    }
+  }
+
   useEffect(() => {
     playheadRef.current = playheadMs
-    if (dawPlayheadRef.current) {
-      dawPlayheadRef.current.style.transform = `translate3d(${(playheadMs / 1_000) * pixelsPerSecond}px, 0, 0)`
-    }
-  }, [pixelsPerSecond, playheadMs])
+    paintPlayheadDom(playheadMs, durationMs)
+  }, [durationMs, pixelsPerSecond, playheadMs])
 
   useEffect(() => {
     return () => {
@@ -358,6 +409,10 @@ export function ComposerView({
       transport.current = null
     }
     setPlaying(false)
+    const ctx = audioContextRef.current
+    if (ctx && ctx.state === 'running' && typeof ctx.suspend === 'function') {
+      void ctx.suspend().catch(() => undefined)
+    }
   }
 
   useEffect(() => {
@@ -382,7 +437,7 @@ export function ComposerView({
         cached &&
         cached.score === score &&
         cached.runtime === activeRuntime &&
-        cached.items === items
+        cached.audioSignature === scoreAudioSignature
       )
         buffer = cached.buffer
       else {
@@ -390,7 +445,7 @@ export function ComposerView({
         buffer = await mixScore(
           score,
           (id) => {
-            const entry = audioById.get(id)
+            const entry = audioByIdRef.current.get(id)
             if (!entry) return
             const { item, asset } = entry
             return {
@@ -400,7 +455,7 @@ export function ComposerView({
                   const blob = await readBrowserMediaBlob(id)
                   if (blob) return blob.arrayBuffer()
                 }
-                const url = resolveMediaSources?.(item, asset)?.audioUrl
+                const url = resolveMediaSourcesRef.current?.(item, asset)?.audioUrl
                 if (!url) throw new Error()
                 const response = await fetch(url, { signal })
                 if (!response.ok) throw new Error()
@@ -412,21 +467,38 @@ export function ComposerView({
           signal,
         )
         signal.throwIfAborted()
-        mixCache.current = { score, runtime: activeRuntime, items, buffer }
+        mixCache.current = {
+          score,
+          runtime: activeRuntime,
+          audioSignature: scoreAudioSignature,
+          buffer,
+        }
       }
       if (ctx.state !== 'running' || document.visibilityState === 'hidden') throw new Error()
       setPreparing(false)
       const current = playMix(ctx, buffer, playheadRef.current, loop, () => {
         if (signal.aborted) return
         playheadRef.current = score.durationMs
+        paintPlayheadDom(score.durationMs, score.durationMs)
         setPlayheadMs(score.durationMs)
         setPlaying(false)
+        if (ctx.state === 'running' && typeof ctx.suspend === 'function') {
+          void ctx.suspend().catch(() => undefined)
+        }
       })
       transport.current = current
+      let lastShowcaseKey = activeMomentKey(score, playheadRef.current)
       stopFollowing = followPlayhead(current.position, (ms) => {
         if (signal.aborted || transport.current !== current) return
         playheadRef.current = ms
-        setPlayheadMs(ms)
+        paintPlayheadDom(ms, score.durationMs)
+        if (modeRef.current === 'showcase') {
+          const nextKey = activeMomentKey(score, ms)
+          if (nextKey !== lastShowcaseKey) {
+            lastShowcaseKey = nextKey
+            setPlayheadMs(ms)
+          }
+        }
       })
     }
     void run(active, context).catch((error: unknown) => {
@@ -454,17 +526,7 @@ export function ComposerView({
       transport.current?.stop()
       transport.current = null
     }
-  }, [
-    playing,
-    active,
-    activeRuntime,
-    items,
-    audioById,
-    locale,
-    seekGeneration,
-    loop,
-    resolveMediaSources,
-  ])
+  }, [playing, active, activeRuntime, scoreAudioSignature, locale, seekGeneration, loop])
 
   function commitScores(update: (current: ListeningScore[]) => ListeningScore[]) {
     const next = update(scores).map((score) => ensureSemanticTracks(score, locale))
@@ -1179,8 +1241,11 @@ export function ComposerView({
     keyboardHandlerRef.current = (event: KeyboardEvent) => {
       if (mode !== 'edit') return
       const target = event.target as HTMLElement | null
+      const onTimelineItem = Boolean(target?.closest('.daw-clip, .daw-coded-silence'))
+      const onAutomationPoint = Boolean(target?.closest('.daw-automation-point'))
       if (
-        target?.closest('input, select, textarea, button, [contenteditable="true"]') ||
+        target?.closest('input, select, textarea, [contenteditable="true"]') ||
+        (!onTimelineItem && !onAutomationPoint && target?.closest('button')) ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey
@@ -1192,7 +1257,7 @@ export function ComposerView({
         togglePlayback()
         return
       }
-      if (!selection) return
+      if (onAutomationPoint || !selection) return
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault()
         removeSelection()
@@ -1220,20 +1285,29 @@ export function ComposerView({
   }, [])
 
   const normalizedQuery = archiveQuery.trim().toLocaleLowerCase()
-  const filteredAudioEntries = audioEntries.filter(({ item, asset }) =>
-    matchesQuery([item.title, item.summary, asset.originalFilename, ...item.tags], normalizedQuery),
+  const filteredAudioEntries = useMemo(
+    () =>
+      audioEntries.filter(({ item, asset }) =>
+        matchesQuery([item.title, item.summary, asset.originalFilename, ...item.tags], normalizedQuery),
+      ),
+    [audioEntries, normalizedQuery],
   )
-  const filteredListeningEntries = listeningEntries.filter(({ item, record }) => {
-    const authorship = listeningRecordAuthorship(record)
-    if (listeningFilter === 'human' && authorship !== 'human') return false
-    if (listeningFilter === 'agentic' && authorship !== 'machine') return false
-    return matchesQuery(
-      [item.title, record.title, record.body, record.method, record.context, ...item.tags],
-      normalizedQuery,
-    )
-  })
-  const filteredNotes = notes.filter((note) =>
-    matchesQuery([note.title, note.body, ...note.tags], normalizedQuery),
+  const filteredListeningEntries = useMemo(
+    () =>
+      listeningEntries.filter(({ item, record }) => {
+        const authorship = listeningRecordAuthorship(record)
+        if (listeningFilter === 'human' && authorship !== 'human') return false
+        if (listeningFilter === 'agentic' && authorship !== 'machine') return false
+        return matchesQuery(
+          [item.title, record.title, record.body, record.method, record.context, ...item.tags],
+          normalizedQuery,
+        )
+      }),
+    [listeningEntries, listeningFilter, normalizedQuery],
+  )
+  const filteredNotes = useMemo(
+    () => notes.filter((note) => matchesQuery([note.title, note.body, ...note.tags], normalizedQuery)),
+    [notes, normalizedQuery],
   )
 
   // Memoised subcomponents receive these; their identity never changes, so a playhead render
@@ -1411,7 +1485,8 @@ export function ComposerView({
           </button>
           {preparing && <span role="status">{translate(locale, 'queuePending')}</span>}
           <span className="composer-time">
-            {formatDuration(playheadMs)} / {formatDuration(durationMs)}
+            <span ref={composerTimeRef}>{formatDuration(playheadMs)}</span> /{' '}
+            {formatDuration(durationMs)}
           </span>
           <label className="daw-snap-control">
             <Magnet aria-hidden="true" />
@@ -2106,7 +2181,7 @@ export function ComposerView({
 
             <div className="showcase-live-state" data-state={showcaseState}>
               <span>{showcaseStateLabel(showcaseState, locale)}</span>
-              <time>{formatDuration(playheadMs)}</time>
+              <time ref={showcaseTimeRef}>{formatDuration(playheadMs)}</time>
             </div>
 
             <div className="showcase-mix-state" aria-label={translate(locale, 'activeMix')}>
@@ -2207,6 +2282,7 @@ export function ComposerView({
                 />
               ))}
               <span
+                ref={showcasePlayheadRef}
                 className="composer-playhead"
                 style={{ left: `${(playheadMs / durationMs) * 100}%` }}
               />
@@ -2635,7 +2711,7 @@ const SemanticCueClip = memo(function SemanticCueClip({
       onPointerDown={(event) => onPointerDown(event, cue)}
       onFocus={() => onSelect(cue)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.key === 'Enter') {
           event.preventDefault()
           onSelect(cue)
         }
@@ -2920,10 +2996,29 @@ function createEmptyScore(
   return score
 }
 
+function activeMomentKey(score: ListeningScore, ms: number): string {
+  const parts: string[] = []
+  for (const track of score.tracks) {
+    for (const cue of track.cues) {
+      if (isCueActive(cue, ms)) parts.push(cue.id)
+    }
+  }
+  for (const silence of score.codedSilences) {
+    if (isCueActive(silence, ms)) parts.push(silence.id)
+  }
+  return parts.join(',')
+}
+
 function ensureSemanticTracks(score: ListeningScore, locale: Locale): ListeningScore {
-  const tracks = score.tracks.map((track) => normalizeComposerTrack(track, score.id, locale))
+  let changed = false
+  const tracks = score.tracks.map((track) => {
+    const normalized = normalizeComposerTrack(track, score.id, locale)
+    if (normalized !== track) changed = true
+    return normalized
+  })
   for (const kind of TRACK_KINDS) {
     if (tracks.some((track) => track.kind === kind)) continue
+    changed = true
     const trackId = deriveStableId(score.id, `composer-${kind}-track`)
     tracks.push(
       kind === 'sound'
@@ -2949,8 +3044,13 @@ function ensureSemanticTracks(score: ListeningScore, locale: Locale): ListeningS
           },
     )
   }
-  const orderedTracks = tracks.map((track, order) => ({ ...track, order })) as WorkstationTrack[]
-  return ensureScoreDuration({ ...score, tracks: orderedTracks }, score.durationMs)
+  const orderedTracks = tracks.map((track, order) => {
+    if (track.order === order) return track
+    changed = true
+    return { ...track, order }
+  }) as WorkstationTrack[]
+  const base = changed ? { ...score, tracks: orderedTracks } : score
+  return ensureScoreDuration(base, score.durationMs)
 }
 
 function normalizeComposerTrack(
@@ -2958,33 +3058,45 @@ function normalizeComposerTrack(
   scoreId: StableId,
   locale: Locale,
 ): WorkstationTrack {
+  const name = track.name.trim() || trackKindLabel(track.kind, locale)
+  let cuesChanged = false
+  const cues = track.cues.map((cue, order) => {
+    if (cue.trackId === track.id && cue.order === order) return cue
+    cuesChanged = true
+    return { ...cue, trackId: track.id, order }
+  })
   if (track.kind === 'text') {
-    return {
-      ...track,
-      scoreId,
-      name: track.name.trim() || trackKindLabel(track.kind, locale),
-      cues: track.cues.map((cue, order) => ({ ...cue, trackId: track.id, order })),
-    }
+    if (!cuesChanged && track.scoreId === scoreId && track.name === name) return track
+    return { ...track, scoreId, name, cues: cues as TextTrackCue[] }
   }
   if (track.kind === 'listening') {
+    if (!cuesChanged && track.scoreId === scoreId && track.name === name) return track
+    return { ...track, scoreId, name, cues: cues as ListeningTrackCue[] }
+  }
+  let lanesChanged = false
+  const automationLanes = track.automationLanes.map((lane, order) => {
+    const sorted = sortAutomationPoints(lane.points)
+    const pointsSame =
+      sorted.length === lane.points.length &&
+      sorted.every((point, index) => point === lane.points[index] && point.laneId === lane.id)
+    if (pointsSame && lane.trackId === track.id && lane.order === order) return lane
+    lanesChanged = true
     return {
-      ...track,
-      scoreId,
-      name: track.name.trim() || trackKindLabel(track.kind, locale),
-      cues: track.cues.map((cue, order) => ({ ...cue, trackId: track.id, order })),
+      ...lane,
+      trackId: track.id,
+      order,
+      points: sorted.map((point) => (point.laneId === lane.id ? point : { ...point, laneId: lane.id })),
     }
+  })
+  if (!cuesChanged && !lanesChanged && track.scoreId === scoreId && track.name === name) {
+    return track
   }
   return {
     ...track,
     scoreId,
-    name: track.name.trim() || trackKindLabel(track.kind, locale),
-    cues: track.cues.map((cue, order) => ({ ...cue, trackId: track.id, order })),
-    automationLanes: track.automationLanes.map((lane, order) => ({
-      ...lane,
-      trackId: track.id,
-      order,
-      points: sortAutomationPoints(lane.points).map((point) => ({ ...point, laneId: lane.id })),
-    })),
+    name,
+    cues: cues as SoundTrackCue[],
+    automationLanes,
   }
 }
 
@@ -3001,9 +3113,11 @@ function ensureScoreDuration(score: ListeningScore, requestedDurationMs: number)
     (latest, silence) => Math.max(latest, silence.startMs + silence.durationMs),
     0,
   )
+  const durationMs = Math.max(1, Math.round(requestedDurationMs), latestCueEnd, latestSilenceEnd)
+  if (score.durationMs === durationMs) return score
   return {
     ...score,
-    durationMs: Math.max(1, Math.round(requestedDurationMs), latestCueEnd, latestSilenceEnd),
+    durationMs,
   }
 }
 

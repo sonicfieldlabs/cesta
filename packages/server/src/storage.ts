@@ -277,25 +277,49 @@ export function sanitizeFilename(value: string): string {
 }
 
 export type SupportedAudioMime =
-  'audio/wav' | 'audio/flac' | 'audio/mpeg' | 'audio/ogg' | 'audio/mp4'
+  | 'audio/wav'
+  | 'audio/flac'
+  | 'audio/mpeg'
+  | 'audio/ogg'
+  | 'audio/mp4'
+  | 'audio/aiff'
+  | 'audio/webm'
 
 export function sniffAudioMime(prefix: Uint8Array): SupportedAudioMime | undefined {
   const bytes = Buffer.from(prefix)
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('ascii') === 'WAVE'
-  ) {
-    return 'audio/wav'
+  if (bytes.length >= 12) {
+    const head = bytes.subarray(0, 4).toString('ascii')
+    const kind = bytes.subarray(8, 12).toString('ascii')
+    if ((head === 'RIFF' || head === 'RF64') && kind === 'WAVE') return 'audio/wav'
+    if (head === 'FORM' && (kind === 'AIFF' || kind === 'AIFC')) return 'audio/aiff'
   }
   if (bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === 'fLaC') return 'audio/flac'
   if (bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === 'OggS') return 'audio/ogg'
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return 'audio/webm'
+  }
   if (bytes.length >= 3 && bytes.subarray(0, 3).toString('ascii') === 'ID3') return 'audio/mpeg'
-  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0) return 'audio/mpeg'
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0xff &&
+    (bytes[1]! & 0xe0) === 0xe0 &&
+    (bytes[1]! & 0x18) !== 0x08 && // MPEG version != reserved
+    (bytes[1]! & 0x06) !== 0x00 && // layer != 00 (rejects ADTS AAC)
+    (bytes[2]! & 0xf0) !== 0xf0 && // bitrate index != 0xF (rejects 0xFFFF...)
+    (bytes[2]! & 0x0c) !== 0x0c // sample rate index != reserved
+  ) {
+    return 'audio/mpeg'
+  }
   if (
     bytes.length >= 12 &&
     bytes.subarray(4, 8).toString('ascii') === 'ftyp' &&
-    ['M4A ', 'M4B ', 'isom', 'mp41', 'mp42'].includes(bytes.subarray(8, 12).toString('ascii'))
+    ['M4A ', 'M4B ', 'isom', 'mp41', 'mp42', 'mp4a'].includes(bytes.subarray(8, 12).toString('ascii'))
   ) {
     return 'audio/mp4'
   }
@@ -310,11 +334,23 @@ const mimeAliases: Record<string, SupportedAudioMime> = {
   'audio/mp3': 'audio/mpeg',
   'audio/x-m4a': 'audio/mp4',
   'audio/aac': 'audio/mp4',
+  'audio/x-aiff': 'audio/aiff',
+  'audio/aif': 'audio/aiff',
 }
 
 export function normalizeDeclaredAudioMime(value: string): SupportedAudioMime | undefined {
   const mime = value.split(';', 1)[0]!.trim().toLocaleLowerCase('en-US')
-  if (['audio/wav', 'audio/flac', 'audio/mpeg', 'audio/ogg', 'audio/mp4'].includes(mime)) {
+  if (
+    [
+      'audio/wav',
+      'audio/flac',
+      'audio/mpeg',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/aiff',
+      'audio/webm',
+    ].includes(mime)
+  ) {
     return mime as SupportedAudioMime
   }
   return mimeAliases[mime]

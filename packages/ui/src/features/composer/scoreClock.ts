@@ -99,10 +99,30 @@ export async function mixScore(
   }
   const mix = await offline.startRendering()
   signal.throwIfAborted()
+  const silenceRampSamples = Math.round(0.003 * RATE)
   for (const { startMs, durationMs } of score.codedSilences) {
-    const start = Math.round((startMs * RATE) / 1000),
-      end = Math.round(((startMs + durationMs) * RATE) / 1000)
-    for (let ch = 0; ch < mix.numberOfChannels; ch++) mix.getChannelData(ch).fill(0, start, end)
+    const start = Math.max(0, Math.min(mix.length, Math.round((startMs * RATE) / 1000)))
+    const end = Math.max(
+      start,
+      Math.min(mix.length, Math.round(((startMs + durationMs) * RATE) / 1000)),
+    )
+    const span = end - start
+    if (span <= 0) continue
+    // 3 ms half-cosine fade-out and fade-in prevent discontinuity clicks at coded-silence edges.
+    const ramp = Math.min(silenceRampSamples, Math.floor(span / 2))
+    for (let ch = 0; ch < mix.numberOfChannels; ch++) {
+      const data = mix.getChannelData(ch)
+      for (let i = 0; i < ramp; i += 1) {
+        data[start + i] = data[start + i]! * (0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (ramp + 1))))
+      }
+      if (start + ramp < end - ramp) {
+        data.fill(0, start + ramp, end - ramp)
+      }
+      for (let i = 0; i < ramp; i += 1) {
+        data[end - ramp + i] =
+          data[end - ramp + i]! * (0.5 * (1 - Math.cos((Math.PI * (i + 1)) / (ramp + 1))))
+      }
+    }
   }
   return mix
 }

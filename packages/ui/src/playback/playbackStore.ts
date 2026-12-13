@@ -158,11 +158,14 @@ class GlobalPlaybackStore {
       this.emit({ isPlaying: false })
       if (this.snapshot.continuous && this.snapshot.queueIndex + 1 < this.snapshot.queue.length) {
         this.next()
+      } else {
+        this.suspendAudioContext()
       }
     })
     element.addEventListener('error', () => {
       if (!element.hasAttribute('src')) return
       this.releaseFocus()
+      this.suspendAudioContext()
       this.emit({
         isPlaying: false,
         isLoading: false,
@@ -220,13 +223,24 @@ class GlobalPlaybackStore {
     }
   }
 
+  private suspendAudioContext() {
+    if (this.audioCtx?.state === 'running' && typeof this.audioCtx.suspend === 'function') {
+      void this.audioCtx.suspend().catch(() => undefined)
+    }
+  }
+
   private rampIn() {
     if (!this.audioCtx || !this.gainNode) return
     if (this.audioCtx.state === 'suspended') void this.audioCtx.resume().catch(() => undefined)
     const now = this.audioCtx.currentTime
+    const target = this.targetLevel()
     this.gainNode.gain.cancelScheduledValues(now)
+    if (target <= 0) {
+      this.gainNode.gain.setValueAtTime(0, now)
+      return
+    }
     this.gainNode.gain.setValueAtTime(0.0001, now)
-    this.gainNode.gain.linearRampToValueAtTime(Math.max(0.0001, this.targetLevel()), now + 0.012)
+    this.gainNode.gain.linearRampToValueAtTime(target, now + 0.012)
   }
 
   private setupMediaSessionHandlers() {
@@ -442,6 +456,7 @@ class GlobalPlaybackStore {
     ++this.generation
     this.audio?.pause()
     this.releaseFocus()
+    this.suspendAudioContext()
     this.emit({ isPlaying: false, isLoading: false })
   }
 
@@ -499,6 +514,7 @@ class GlobalPlaybackStore {
   stop(): void {
     ++this.generation
     this.releaseFocus()
+    this.suspendAudioContext()
     this.evict([])
     if (this.audio) {
       this.audio.pause()

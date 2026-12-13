@@ -165,28 +165,33 @@ impl CestaLibrary {
         let (mut filters, duration_ms, normalization) = compile_filters(&recipe, &source)?;
         match normalization {
             Some(Normalization::Peak(target)) => {
-                let measured = detect_peak_db(&source_path, &filters, tools)?;
-                filters.push(format!("volume={:.4}dB", target - measured));
+                if let Some(measured) = detect_peak_db(&source_path, &filters, tools)? {
+                    let gain_db = target - measured;
+                    if gain_db.is_finite() && gain_db.abs() > 1e-4 {
+                        filters.push(format!("volume={gain_db:.4}dB"));
+                    }
+                }
             }
             Some(Normalization::Loudness {
                 integrated_lufs,
                 true_peak_dbtp,
             }) => {
-                let measurement = analyze_loudness(
+                if let Some(measurement) = analyze_loudness(
                     &source_path,
                     &filters,
                     integrated_lufs,
                     true_peak_dbtp,
                     tools,
-                )?;
-                filters.push(format!(
-                    "loudnorm=I={integrated_lufs}:TP={true_peak_dbtp}:LRA=11:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true:print_format=summary",
-                    measurement.input_i,
-                    measurement.input_tp,
-                    measurement.input_lra,
-                    measurement.input_thresh,
-                    measurement.target_offset,
-                ));
+                )? {
+                    filters.push(format!(
+                        "loudnorm=I={integrated_lufs:.4}:TP={true_peak_dbtp:.4}:LRA=11:measured_I={:.4}:measured_TP={:.4}:measured_LRA={:.4}:measured_thresh={:.4}:offset={:.4}:linear=true:print_format=summary",
+                        measurement.input_i,
+                        measurement.input_tp,
+                        measurement.input_lra,
+                        measurement.input_thresh,
+                        measurement.target_offset,
+                    ));
+                }
             }
             None => {}
         }
@@ -342,16 +347,31 @@ enum Normalization {
     },
 }
 
+#[allow(clippy::too_many_lines)]
 fn compile_filters(
     recipe: &Recipe,
     source: &Value,
 ) -> Result<(Vec<String>, Option<u64>, Option<Normalization>)> {
     let mut filters = Vec::new();
     let mut duration_ms = source.get("duration_ms").and_then(Value::as_f64);
+    let mut current_channels = source
+        .get("channels")
+        .and_then(Value::as_u64)
+        .and_then(|count| u16::try_from(count).ok())
+        .filter(|&count| count > 0);
     let mut normalization = None;
     for operation in &recipe.operations {
         match operation {
             Operation::Trim { start_ms, end_ms } => {
+                if !start_ms.is_finite()
+                    || !end_ms.is_finite()
+                    || *start_ms < 0.0
+                    || end_ms <= start_ms
+                {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "trim bounds must be finite with end_ms > start_ms >= 0".into(),
+                    ));
+                }
                 filters.push(format!(
                     "atrim=start={}:end={}",
                     seconds(*start_ms),
@@ -361,6 +381,11 @@ fn compile_filters(
                 duration_ms = Some(end_ms - start_ms);
             }
             Operation::FadeIn { duration_ms, curve } => {
+                if !duration_ms.is_finite() || *duration_ms <= 0.0 {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "fade-in duration must be finite and positive".into(),
+                    ));
+                }
                 filters.push(format!(
                     "afade=t=in:st=0:d={}:curve={}",
                     seconds(*duration_ms),
@@ -371,11 +396,21 @@ fn compile_filters(
                 duration_ms: fade_ms,
                 curve,
             } => {
+                if !fade_ms.is_finite() || *fade_ms <= 0.0 {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "fade-out duration must be finite and positive".into(),
+                    ));
+                }
                 let total = duration_ms.ok_or_else(|| {
                     CestaNativeError::InvalidSidecar(
                         "fade-out requires a known source or trim duration".into(),
                     )
                 })?;
+                if !total.is_finite() || total <= 0.0 {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "fade-out requires a finite positive duration".into(),
+                    ));
+                }
                 let start = (total - fade_ms).max(0.0);
                 filters.push(format!(
                     "afade=t=out:st={}:d={}:curve={}",
@@ -389,8 +424,27 @@ fn compile_filters(
                 bands,
                 lowpass,
             } => compile_eq_filters(highpass, bands, lowpass, &mut filters)?,
-            Operation::Gain { db } => filters.push(format!("volume={db}dB")),
+            Operation::Gain { db } => {
+                if !db.is_finite() || !(-96.0..=48.0).contains(db) {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "gain must be finite and between -96 and 48 dB".into(),
+                    ));
+                }
+                filters.push(format!("volume={db:.4}dB"));
+            }
             Operation::ChannelSelect { channels } => {
+                if channels.is_empty() || channels.contains(&0) {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "channel selection must include 1-based channel indices".into(),
+                    ));
+                }
+                if let Some(avail) = current_channels
+                    && channels.iter().any(|&ch| ch > avail)
+                {
+                    return Err(CestaNativeError::InvalidSidecar(format!(
+                        "cannot select channel above available channel count ({avail})"
+                    )));
+                }
                 let mapping = channels
                     .iter()
                     .enumerate()
@@ -398,18 +452,35 @@ fn compile_filters(
                     .collect::<Vec<_>>()
                     .join("|");
                 filters.push(format!("pan={}c|{mapping}", channels.len()));
+                current_channels = u16::try_from(channels.len()).ok();
             }
-            Operation::MonoDownmix { strategy } => match strategy.as_str() {
-                "average" => filters.push("aformat=channel_layouts=mono".into()),
-                "left" => filters.push("pan=mono|c0=c0".into()),
-                "right" => filters.push("pan=mono|c0=c1".into()),
-                _ => {
+            Operation::MonoDownmix { strategy } => {
+                match strategy.as_str() {
+                    "average" => filters.push("aformat=channel_layouts=mono".into()),
+                    "left" => filters.push("pan=mono|c0=c0".into()),
+                    "right" => {
+                        if current_channels == Some(1) {
+                            return Err(CestaNativeError::InvalidSidecar(
+                                "right-channel mono downmix requires at least 2 channels".into(),
+                            ));
+                        }
+                        filters.push("pan=mono|c0=c1".into());
+                    }
+                    _ => {
+                        return Err(CestaNativeError::InvalidSidecar(
+                            "unsupported mono strategy".into(),
+                        ));
+                    }
+                }
+                current_channels = Some(1);
+            }
+            Operation::PeakNormalize { target_dbfs } => {
+                if !target_dbfs.is_finite() || !(-60.0..=0.0).contains(target_dbfs) {
                     return Err(CestaNativeError::InvalidSidecar(
-                        "unsupported mono strategy".into(),
+                        "peak normalization target must be finite and between -60 and 0 dBFS"
+                            .into(),
                     ));
                 }
-            },
-            Operation::PeakNormalize { target_dbfs } => {
                 normalization = Some(Normalization::Peak(*target_dbfs));
             }
             Operation::LoudnessNormalize {
@@ -420,6 +491,17 @@ fn compile_filters(
                 if mode != "two_pass" {
                     return Err(CestaNativeError::InvalidSidecar(
                         "loudness normalization must use two_pass mode".into(),
+                    ));
+                }
+                if !integrated_lufs.is_finite() || !(-70.0..=-5.0).contains(integrated_lufs) {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "integrated loudness target must be finite and between -70 and -5 LUFS"
+                            .into(),
+                    ));
+                }
+                if !true_peak_dbtp.is_finite() || !(-9.0..=0.0).contains(true_peak_dbtp) {
+                    return Err(CestaNativeError::InvalidSidecar(
+                        "true peak ceiling must be finite and between -9 and 0 dBTP".into(),
                     ));
                 }
                 normalization = Some(Normalization::Loudness {
@@ -577,26 +659,98 @@ fn analysis_output(
     Ok(String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
-fn detect_peak_db(input: &Path, filters: &[String], tools: &ToolPaths) -> Result<f64> {
-    let output = analysis_output(input, filters, "volumedetect", tools)?;
-    output
+fn parse_peak_db_from_stderr(output: &str) -> Result<Option<f64>> {
+    let raw = output
         .lines()
         .find_map(|line| line.split("max_volume:").nth(1))
         .and_then(|value| value.trim().strip_suffix(" dB"))
-        .and_then(|value| value.parse().ok())
         .ok_or_else(|| CestaNativeError::ToolFailed {
             tool: "ffmpeg".into(),
             message: "peak analysis did not return max_volume".into(),
-        })
+        })?
+        .trim();
+    if raw.eq_ignore_ascii_case("-inf") {
+        return Ok(None);
+    }
+    let parsed: f64 = raw.parse().map_err(|_| CestaNativeError::ToolFailed {
+        tool: "ffmpeg".into(),
+        message: format!("peak analysis returned unparseable max_volume: {raw}"),
+    })?;
+    if !parsed.is_finite() || parsed <= -120.0 {
+        return Ok(None);
+    }
+    Ok(Some(parsed))
+}
+
+fn detect_peak_db(input: &Path, filters: &[String], tools: &ToolPaths) -> Result<Option<f64>> {
+    let output = analysis_output(input, filters, "volumedetect", tools)?;
+    parse_peak_db_from_stderr(&output)
 }
 
 #[derive(Deserialize)]
-struct LoudnessMeasurement {
+struct RawLoudnessMeasurement {
     input_i: String,
     input_tp: String,
     input_lra: String,
     input_thresh: String,
     target_offset: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct ValidatedLoudnessMeasurement {
+    input_i: f64,
+    input_tp: f64,
+    input_lra: f64,
+    input_thresh: f64,
+    target_offset: f64,
+}
+
+fn parse_loudness_from_stderr(output: &str) -> Result<Option<ValidatedLoudnessMeasurement>> {
+    // Scan backwards over `{ ... }` blocks so trailing log lines or metadata tags with braces
+    // cannot break extraction of FFmpeg's loudnorm JSON block.
+    let mut parsed: Option<RawLoudnessMeasurement> = None;
+    for (start, _) in output.rmatch_indices('{') {
+        if let Some(rel_end) = output[start..].find('}') {
+            let candidate = &output[start..=(start + rel_end)];
+            if candidate.contains("\"input_i\"")
+                && let Ok(measurement) = serde_json::from_str::<RawLoudnessMeasurement>(candidate)
+            {
+                parsed = Some(measurement);
+                break;
+            }
+        }
+    }
+    let raw = parsed.ok_or_else(|| CestaNativeError::ToolFailed {
+        tool: "ffmpeg".into(),
+        message: "loudness analysis returned no valid loudnorm JSON".into(),
+    })?;
+    if raw.input_i.trim().eq_ignore_ascii_case("-inf") {
+        // Digital silence has no finite integrated loudness; leave audio unmodified.
+        return Ok(None);
+    }
+    let parse_finite = |name: &str, text: &str| -> Result<f64> {
+        let value: f64 = text
+            .trim()
+            .parse()
+            .map_err(|_| CestaNativeError::ToolFailed {
+                tool: "ffmpeg".into(),
+                message: format!("invalid loudnorm {name}: {text}"),
+            })?;
+        if !value.is_finite() {
+            return Err(CestaNativeError::ToolFailed {
+                tool: "ffmpeg".into(),
+                message: format!("non-finite loudnorm {name}: {text}"),
+            });
+        }
+        Ok(value)
+    };
+    Ok(Some(ValidatedLoudnessMeasurement {
+        input_i: parse_finite("input_i", &raw.input_i)?,
+        input_tp: parse_finite("input_tp", &raw.input_tp)?,
+        input_lra: parse_finite("input_lra", &raw.input_lra)?,
+        input_thresh: parse_finite("input_thresh", &raw.input_thresh)?,
+        target_offset: parse_finite("target_offset", &raw.target_offset)?,
+    }))
 }
 
 fn analyze_loudness(
@@ -605,27 +759,14 @@ fn analyze_loudness(
     integrated_lufs: f64,
     true_peak_dbtp: f64,
     tools: &ToolPaths,
-) -> Result<LoudnessMeasurement> {
+) -> Result<Option<ValidatedLoudnessMeasurement>> {
     let output = analysis_output(
         input,
         filters,
-        &format!("loudnorm=I={integrated_lufs}:TP={true_peak_dbtp}:LRA=11:print_format=json"),
+        &format!("loudnorm=I={integrated_lufs:.4}:TP={true_peak_dbtp:.4}:LRA=11:print_format=json"),
         tools,
     )?;
-    let start = output
-        .rfind('{')
-        .ok_or_else(|| CestaNativeError::ToolFailed {
-            tool: "ffmpeg".into(),
-            message: "loudness analysis returned no JSON".into(),
-        })?;
-    let end = output[start..]
-        .find('}')
-        .map(|index| start + index + 1)
-        .ok_or_else(|| CestaNativeError::ToolFailed {
-            tool: "ffmpeg".into(),
-            message: "loudness analysis returned incomplete JSON".into(),
-        })?;
-    serde_json::from_str(&output[start..end]).map_err(Into::into)
+    parse_loudness_from_stderr(&output)
 }
 
 /// Recipes come from user-editable sidecar JSON, so the curve name must be
@@ -884,5 +1025,70 @@ mod tests {
             ..recipe
         };
         assert!(compile_filters(&invalid, &source).is_err());
+    }
+
+    #[test]
+    fn rejects_non_finite_gain_and_mono_right_downmix() {
+        let base = Recipe {
+            id: "urn:uuid:019c0000-0000-7000-8000-000000000811".into(),
+            source_asset_id: "urn:uuid:019c0000-0000-7000-8000-000000000812".into(),
+            version: 1,
+            name: "Validation".into(),
+            operations: vec![Operation::Gain { db: f64::INFINITY }],
+            output: RecipeOutput {
+                container: "wav".into(),
+                codec: None,
+                sample_rate_policy: "preserve".into(),
+                channel_policy: "preserve".into(),
+            },
+        };
+        let mono_source = json!({ "duration_ms": 1000, "channels": 1 });
+        assert!(compile_filters(&base, &mono_source).is_err());
+
+        let right_on_mono = Recipe {
+            operations: vec![Operation::MonoDownmix {
+                strategy: "right".into(),
+            }],
+            ..base
+        };
+        assert!(compile_filters(&right_on_mono, &mono_source).is_err());
+    }
+
+    #[test]
+    fn parses_digital_silence_and_noisy_loudnorm_stderr_safely() {
+        assert_eq!(
+            parse_peak_db_from_stderr("[Parsed_volumedetect_0] max_volume: -inf dB\n").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_peak_db_from_stderr("[Parsed_volumedetect_0] max_volume: -6.5 dB\n").unwrap(),
+            Some(-6.5)
+        );
+
+        let noisy = concat!(
+            "{\n",
+            "  \"input_i\" : \"-21.50\",\n",
+            "  \"input_tp\" : \"-2.00\",\n",
+            "  \"input_lra\" : \"5.40\",\n",
+            "  \"input_thresh\" : \"-31.90\",\n",
+            "  \"target_offset\" : \"-0.50\"\n",
+            "}\n",
+            "trailing {unrelated}\n"
+        );
+        let parsed = parse_loudness_from_stderr(noisy)
+            .expect("valid loudnorm parses")
+            .expect("finite loudness");
+        assert!((parsed.input_i - (-21.5)).abs() < 1e-6);
+
+        let silence = concat!(
+            "{\n",
+            "  \"input_i\" : \"-inf\",\n",
+            "  \"input_tp\" : \"-inf\",\n",
+            "  \"input_lra\" : \"0.00\",\n",
+            "  \"input_thresh\" : \"-70.00\",\n",
+            "  \"target_offset\" : \"inf\"\n",
+            "}\n"
+        );
+        assert_eq!(parse_loudness_from_stderr(silence).unwrap(), None);
     }
 }

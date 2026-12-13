@@ -55,6 +55,7 @@ import {
   deleteStoredTake,
   scanStoredTakes,
   pruneEmptyStoredTakes,
+  subscribeTakeStore,
   type StoredTake,
 } from './takeStore.js'
 import { loadBirdnetConfig } from '../bioacoustics/birdnetConfig.js'
@@ -234,28 +235,78 @@ export function FieldRecorderView({
   useEffect(() => {
     if (phase !== 'idle') return
     void Promise.resolve().then(refreshRecoverableTakes)
-    const timer = window.setInterval(() => void refreshRecoverableTakes(), 5000)
+    const unsubscribe = subscribeTakeStore(() => void refreshRecoverableTakes())
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshRecoverableTakes()
+    }
+    const onFocus = () => void refreshRecoverableTakes()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
     void navigator.storage
       ?.estimate?.()
       .then(setSpace)
       .catch(() => undefined)
-    return () => window.clearInterval(timer)
+    return () => {
+      unsubscribe()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
+    }
   }, [phase, refreshRecoverableTakes])
 
   useEffect(() => {
+    if (phase !== 'idle' || !occupied) return
+    // Slow fallback only while another tab holds an active recording lease in case it crashes
+    // without posting a release broadcast.
+    const timer = window.setInterval(() => void refreshRecoverableTakes(), 15_000)
+    return () => window.clearInterval(timer)
+  }, [occupied, phase, refreshRecoverableTakes])
+
+  const pendingReviewRef = useRef<{
+    lease: NonNullable<FieldTake['lease']>
+    payload: {
+      markers: FieldMarker[]
+      review: {
+        title: string
+        notes: string
+        coordinates: { lat: number; lng: number; accuracyM?: number } | null
+        projectId: StableId
+        activityId: string
+      }
+    }
+  } | null>(null)
+  useEffect(() => {
     const lease = take?.lease
     return () => {
+      const pending = pendingReviewRef.current
+      if (pending && pending.lease === lease) {
+        pendingReviewRef.current = null
+        if (!committing.current) void pending.lease.update(pending.payload).catch(() => undefined)
+      }
       if (!committing.current) void lease?.release().catch(() => undefined)
     }
   }, [take?.lease])
   useEffect(() => {
-    if (!take?.lease) return
-    void take.lease
-      .update({
-        markers: take.markers,
-        review: { title, notes, coordinates, projectId, activityId },
-      })
-      .catch(() => setStorageNotice(translate(locale, 'recorderJournalError')))
+    if (!take?.lease) {
+      pendingReviewRef.current = null
+      return
+    }
+    const lease = take.lease
+    const payload = {
+      markers: take.markers,
+      review: { title, notes, coordinates, projectId, activityId },
+    }
+    pendingReviewRef.current = { lease, payload }
+    const timer = window.setTimeout(() => {
+      if (pendingReviewRef.current?.lease === lease) {
+        pendingReviewRef.current = null
+      }
+      void lease
+        .update(payload)
+        .catch(() => setStorageNotice(translate(locale, 'recorderJournalError')))
+    }, 300)
+    return () => {
+      window.clearTimeout(timer)
+    }
   }, [take, title, notes, coordinates, projectId, activityId, locale])
 
   useEffect(() => {
@@ -314,6 +365,11 @@ export function FieldRecorderView({
     return translate(locale, 'theTakeSSafetyCopyFailed', { message: issue.message })
   }
 
+  const elapsedMsRef = useRef(elapsedMs)
+  useEffect(() => {
+    elapsedMsRef.current = elapsedMs
+  }, [elapsedMs])
+
   // Keyboard shortcut 'M' to drop a field marker while recording
   useEffect(() => {
     if (phase !== 'recording') return
@@ -322,7 +378,7 @@ export function FieldRecorderView({
       const target = event.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
       event.preventDefault()
-      const offsetMs = sessionRef.current?.getElapsedMs() ?? elapsedMs
+      const offsetMs = sessionRef.current?.getElapsedMs() ?? elapsedMsRef.current
       setMarkers((current) => [
         ...current,
         {
@@ -334,9 +390,13 @@ export function FieldRecorderView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [elapsedMs, locale, phase])
+  }, [locale, phase])
 
   function startVisualizerLoop() {
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
     const canvas = canvasRef.current
     const session = sessionRef.current
     if (!canvas || !session) return

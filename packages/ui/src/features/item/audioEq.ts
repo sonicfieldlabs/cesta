@@ -1,4 +1,4 @@
-import type { ParametricEqOperation } from '@cesta/domain'
+import { EQ_MAX_PEAKING_BANDS, type ParametricEqOperation } from '@cesta/domain'
 
 export const BUTTERWORTH_Q_DB = 20 * Math.log10(Math.SQRT1_2) // -3.0103 dB for Web Audio HPF/LPF
 
@@ -194,8 +194,9 @@ export function createEqAudioChain(
   bypassed = false,
 ): EqAudioChain {
   const hpf = context.createBiquadFilter()
-  const bandNodes = Array.from({ length: Math.max(3, initialEq.bands.length) }, () =>
-    context.createBiquadFilter(),
+  const bandNodes = Array.from(
+    { length: Math.max(EQ_MAX_PEAKING_BANDS, initialEq.bands.length) },
+    () => context.createBiquadFilter(),
   )
   const lpf = context.createBiquadFilter()
 
@@ -206,9 +207,13 @@ export function createEqAudioChain(
 
   function apply(eq: ParametricEqOperation, isBypassed: boolean) {
     const nyquist = context.sampleRate / 2 - 100
+    // A peaking filter with 0 dB gain and Q = 1 has transfer function H(z) === 1
+    // (unity magnitude, zero phase shift, positive Q) for glitch-free true bypass.
     if (isBypassed || !eq.highpass.enabled) {
-      hpf.type = 'allpass'
-      hpf.frequency.value = 20
+      hpf.type = 'peaking'
+      hpf.gain.value = 0
+      hpf.frequency.value = Math.min(nyquist, clampEqFrequency(eq.highpass.frequencyHz))
+      hpf.Q.value = 1
     } else {
       hpf.type = 'highpass'
       hpf.frequency.value = Math.min(nyquist, clampEqFrequency(eq.highpass.frequencyHz))
@@ -232,8 +237,10 @@ export function createEqAudioChain(
     }
 
     if (isBypassed || !eq.lowpass.enabled) {
-      lpf.type = 'allpass'
-      lpf.frequency.value = Math.min(nyquist, 20_000)
+      lpf.type = 'peaking'
+      lpf.gain.value = 0
+      lpf.frequency.value = Math.min(nyquist, clampEqFrequency(eq.lowpass.frequencyHz))
+      lpf.Q.value = 1
     } else {
       lpf.type = 'lowpass'
       lpf.frequency.value = Math.min(nyquist, clampEqFrequency(eq.lowpass.frequencyHz))

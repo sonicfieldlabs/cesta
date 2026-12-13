@@ -25,6 +25,7 @@ import {
   compileFilters,
   FfmpegEditRenderer,
   FfmpegHostedMediaPipeline,
+  parseLoudnormJson,
   PeakAccumulator,
   processNextHostedJob,
   renderArguments,
@@ -579,6 +580,59 @@ describe('audio pipeline regressions (Phase 3)', () => {
     expect(peaks).toHaveLength(240)
     expect(peaks.at(-1)).toBe(1)
     expect(peaks[0]).toBeCloseTo(1_000 / 32_000, 3)
+    const resolution = accumulator.finishResolution(256)
+    expect(resolution.points).toBe(256)
+    expect(resolution.minimum).toHaveLength(256)
+    expect(resolution.maximum).toHaveLength(256)
+    expect(resolution.maximum.at(-1)).toBeCloseTo(32_000 / 32_768, 3)
+  })
+
+  it('rejects mono right-channel downmix and non-finite parameters, and parses noisy loudnorm stderr', () => {
+    const baseItem = structuredClone(seedItems[0]!)
+    const monoAsset = { ...baseItem.audioAssets[0]!, channels: 1, durationMs: 2_000 }
+    const recipeBase = {
+      id: createStableId(),
+      familyId: createStableId(),
+      itemId: baseItem.id,
+      sourceAssetId: monoAsset.id,
+      version: 1,
+      name: 'Invalid check',
+      operations: [],
+      output: {
+        container: 'wav' as const,
+        sampleRatePolicy: 'preserve' as const,
+        channelPolicy: 'preserve' as const,
+      },
+      createdByUserId: baseItem.ownerUserId,
+      createdAt: '2026-08-15T00:00:00.000Z',
+    }
+    expect(() =>
+      compileFilters(
+        { ...recipeBase, operations: [{ type: 'mono_downmix', strategy: 'right' }] },
+        monoAsset,
+      ),
+    ).toThrow(/at least 2 channels/)
+    expect(() =>
+      compileFilters(
+        { ...recipeBase, operations: [{ type: 'gain', db: Number.POSITIVE_INFINITY }] },
+        monoAsset,
+      ),
+    ).toThrow(/Invalid gain value/)
+
+    const noisyStderr = [
+      '[Parsed_loudnorm_0 @ 0x1] {',
+      '  "input_i" : "-23.10",',
+      '  "input_tp" : "-1.50",',
+      '  "input_lra" : "6.20",',
+      '  "input_thresh" : "-33.40",',
+      '  "target_offset" : "0.10"',
+      '}',
+      'trailing metadata note {not_loudnorm: true}',
+    ].join('\n')
+    expect(parseLoudnormJson(noisyStderr)).toMatchObject({
+      input_i: '-23.10',
+      target_offset: '0.10',
+    })
   })
 
   it('applies a result again when the Item was saved meanwhile', async () => {

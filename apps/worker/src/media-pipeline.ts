@@ -116,20 +116,34 @@ async function sha256File(path: string): Promise<string> {
   return hash.digest('hex')
 }
 
+export interface WaveformPeakResolution {
+  points: number
+  minimum: number[]
+  maximum: number[]
+}
+
+const WAVEFORM_RESOLUTIONS = [256, 1_024, 4_096] as const
+
 /**
  * Peak envelope of a 16-bit mono PCM stream of unknown length, in bounded memory. Samples go into
  * buckets of `samplesPerBucket`; when there are twice as many buckets as wanted, neighbours are
- * merged and the bucket size doubles. The result covers the whole stream.
+ * merged and the bucket size doubles. Tracks signed min/max so both normalized absolute `peaks`
+ * and desktop-compatible multi-resolution signed `resolutions` can be emitted from one pass.
  */
 export class PeakAccumulator {
-  private peaks: number[] = []
+  private mins: number[] = []
+  private maxs: number[] = []
   private samplesPerBucket = 1
   private inBucket = 0
-  private current = 0
+  private currentMin = 0
+  private currentMax = 0
   private carry: number | undefined
   private totalSamples = 0
+  private readonly maxBuckets: number
 
-  constructor(private readonly buckets = DEFAULT_PEAK_BUCKETS) {}
+  constructor(private readonly buckets = DEFAULT_PEAK_BUCKETS) {
+    this.maxBuckets = Math.max(buckets, 4_096)
+  }
 
   get samples(): number {
     return this.totalSamples
@@ -147,40 +161,88 @@ export class PeakAccumulator {
   }
 
   private addSample(sample: number): void {
-    const value = Math.abs(sample) / 32768
-    if (value > this.current) this.current = value
+    const value = Math.max(-1, Math.min(1, sample / 32768))
+    if (this.inBucket === 0) {
+      this.currentMin = value
+      this.currentMax = value
+    } else {
+      if (value < this.currentMin) this.currentMin = value
+      if (value > this.currentMax) this.currentMax = value
+    }
     this.inBucket += 1
     this.totalSamples += 1
     if (this.inBucket < this.samplesPerBucket) return
-    this.peaks.push(this.current)
-    this.current = 0
+    this.mins.push(this.currentMin)
+    this.maxs.push(this.currentMax)
+    this.currentMin = 0
+    this.currentMax = 0
     this.inBucket = 0
-    if (this.peaks.length >= this.buckets * 2) {
-      const merged: number[] = []
-      for (let index = 0; index < this.peaks.length; index += 2) {
-        merged.push(Math.max(this.peaks[index]!, this.peaks[index + 1] ?? 0))
+    if (this.mins.length >= this.maxBuckets * 2) {
+      const mergedMins: number[] = []
+      const mergedMaxs: number[] = []
+      for (let index = 0; index < this.mins.length; index += 2) {
+        const hasNext = index + 1 < this.mins.length
+        mergedMins.push(hasNext ? Math.min(this.mins[index]!, this.mins[index + 1]!) : this.mins[index]!)
+        mergedMaxs.push(hasNext ? Math.max(this.maxs[index]!, this.maxs[index + 1]!) : this.maxs[index]!)
       }
-      this.peaks = merged
+      this.mins = mergedMins
+      this.maxs = mergedMaxs
       this.samplesPerBucket *= 2
     }
   }
 
+  private rawBuckets(): { mins: number[]; maxs: number[] } {
+    return this.inBucket > 0
+      ? { mins: [...this.mins, this.currentMin], maxs: [...this.maxs, this.currentMax] }
+      : { mins: [...this.mins], maxs: [...this.maxs] }
+  }
+
   /** Normalised peaks (largest = 1), at most `buckets` long. */
   finish(): number[] {
-    const raw = this.inBucket > 0 ? [...this.peaks, this.current] : [...this.peaks]
-    if (raw.length === 0) return []
-    const count = Math.min(this.buckets, raw.length)
+    const { mins, maxs } = this.rawBuckets()
+    if (mins.length === 0) return []
+    const count = Math.min(this.buckets, mins.length)
     const peaks: number[] = []
     for (let index = 0; index < count; index += 1) {
-      const start = Math.floor((index * raw.length) / count)
-      const end = Math.max(start + 1, Math.floor(((index + 1) * raw.length) / count))
+      const start = Math.floor((index * mins.length) / count)
+      const end = Math.max(start + 1, Math.floor(((index + 1) * mins.length) / count))
       let peak = 0
-      for (let cursor = start; cursor < end; cursor += 1) peak = Math.max(peak, raw[cursor]!)
+      for (let cursor = start; cursor < end; cursor += 1) {
+        const mag = Math.max(Math.abs(mins[cursor]!), Math.abs(maxs[cursor]!))
+        if (mag > peak) peak = mag
+      }
       peaks.push(peak)
     }
     const globalMax = Math.max(...peaks)
     const scale = globalMax > 0 ? 1 / globalMax : 1
     return peaks.map((value) => Number(Math.min(1, value * scale).toFixed(3)))
+  }
+
+  /** Signed min/max waveform envelope at the requested point count, matching Desktop Rust. */
+  finishResolution(points: number): WaveformPeakResolution {
+    const { mins, maxs } = this.rawBuckets()
+    if (mins.length === 0) {
+      return {
+        points,
+        minimum: new Array<number>(points).fill(0),
+        maximum: new Array<number>(points).fill(0),
+      }
+    }
+    const minimum: number[] = []
+    const maximum: number[] = []
+    for (let index = 0; index < points; index += 1) {
+      const start = Math.floor((index * mins.length) / points)
+      const end = Math.min(mins.length, Math.max(start + 1, Math.floor(((index + 1) * mins.length) / points)))
+      let lo = 0
+      let hi = 0
+      for (let cursor = start; cursor < end; cursor += 1) {
+        if (mins[cursor]! < lo) lo = mins[cursor]!
+        if (maxs[cursor]! > hi) hi = maxs[cursor]!
+      }
+      minimum.push(Number(lo.toFixed(4)))
+      maximum.push(Number(hi.toFixed(4)))
+    }
+    return { points, minimum, maximum }
   }
 }
 
@@ -188,7 +250,7 @@ function streamPcmPeaks(
   command: string,
   args: string[],
   signal?: AbortSignal,
-): Promise<{ peaks: number[]; samples: number }> {
+): Promise<{ peaks: number[]; resolutions: WaveformPeakResolution[]; samples: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], signal })
     const accumulator = new PeakAccumulator()
@@ -209,7 +271,11 @@ function streamPcmPeaks(
     child.once('close', (code) => {
       clearTimeout(timeout)
       if (code === 0) {
-        resolve({ peaks: accumulator.finish(), samples: accumulator.samples })
+        resolve({
+          peaks: accumulator.finish(),
+          resolutions: WAVEFORM_RESOLUTIONS.map((points) => accumulator.finishResolution(points)),
+          samples: accumulator.samples,
+        })
       } else {
         reject(
           new Error(
@@ -435,7 +501,7 @@ export class FfmpegHostedMediaPipeline implements HostedMediaPipeline {
   ): Promise<MediaPipelineResult> {
     const { source, temporary, inputPath } = await this.downloadVerifiedSource(item, assetId)
     try {
-      const [{ peaks }, ffmpegVersion] = await Promise.all([
+      const [{ peaks, resolutions, samples }, ffmpegVersion] = await Promise.all([
         streamPcmPeaks(
           this.ffmpeg,
           [
@@ -462,10 +528,15 @@ export class FfmpegHostedMediaPipeline implements HostedMediaPipeline {
       const payload = Buffer.from(
         JSON.stringify({
           version: 1,
+          source_sha256: source.sha256,
+          sample_rate_hz: 8_000,
+          sample_count: samples,
+          channels: 1,
           buckets: peaks.length,
           sourceAssetId: source.id,
           sourceSha256: source.sha256,
           peaks,
+          resolutions,
         }),
         'utf8',
       )

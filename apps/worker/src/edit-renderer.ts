@@ -156,24 +156,41 @@ export function compileFilters(
 } {
   const filters: string[] = []
   let durationMs = source.durationMs
+  let currentChannels = source.channels && source.channels > 0 ? source.channels : undefined
   let normalization:
     Extract<EditOperation, { type: 'peak_normalize' | 'loudness_normalize' }> | undefined
   for (const operation of recipe.operations) {
     switch (operation.type) {
       case 'trim':
+        if (
+          !Number.isFinite(operation.startMs) ||
+          !Number.isFinite(operation.endMs) ||
+          operation.startMs < 0 ||
+          operation.endMs <= operation.startMs
+        ) {
+          throw new Error('Trim bounds must be finite with endMs > startMs >= 0.')
+        }
         filters.push(`atrim=start=${seconds(operation.startMs)}:end=${seconds(operation.endMs)}`)
         filters.push('asetpts=PTS-STARTPTS')
         durationMs = operation.endMs - operation.startMs
         break
       case 'fade_in':
+        if (!Number.isFinite(operation.durationMs) || operation.durationMs <= 0) {
+          throw new Error('Fade-in duration must be finite and positive.')
+        }
         filters.push(
           `afade=t=in:st=0:d=${seconds(operation.durationMs)}:curve=${ffmpegFadeCurve(operation.curve)}`,
         )
         break
       case 'fade_out':
-        if (durationMs === undefined) throw new Error('Fade-out requires a known source duration.')
+        if (!Number.isFinite(operation.durationMs) || operation.durationMs <= 0) {
+          throw new Error('Fade-out duration must be finite and positive.')
+        }
+        if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) {
+          throw new Error('Fade-out requires a known source duration.')
+        }
         filters.push(
-          `afade=t=out:st=${seconds(durationMs - operation.durationMs)}:d=${seconds(operation.durationMs)}:curve=${ffmpegFadeCurve(operation.curve)}`,
+          `afade=t=out:st=${seconds(Math.max(0, durationMs - operation.durationMs))}:d=${seconds(operation.durationMs)}:curve=${ffmpegFadeCurve(operation.curve)}`,
         )
         break
       case 'eq': {
@@ -210,16 +227,37 @@ export function compileFilters(
         break
       }
       case 'gain':
+        if (!Number.isFinite(operation.db) || operation.db < -96 || operation.db > 48) {
+          throw new Error(`Invalid gain value: ${operation.db} dB.`)
+        }
         filters.push(`volume=${operation.db.toFixed(4)}dB`)
         break
       case 'channel_select':
+        if (
+          operation.channels.length === 0 ||
+          operation.channels.some((channel) => !Number.isSafeInteger(channel) || channel < 1)
+        ) {
+          throw new Error('Channel selection must include positive integer channel numbers.')
+        }
+        if (
+          currentChannels !== undefined &&
+          operation.channels.some((channel) => channel > currentChannels!)
+        ) {
+          throw new Error(
+            `Cannot select channel above available channel count (${currentChannels}).`,
+          )
+        }
         filters.push(
           `pan=${operation.channels.length}c|${operation.channels
             .map((channel, index) => `c${index}=c${channel - 1}`)
             .join('|')}`,
         )
+        currentChannels = operation.channels.length
         break
       case 'mono_downmix':
+        if (operation.strategy === 'right' && currentChannels === 1) {
+          throw new Error('Right-channel mono downmix requires at least 2 channels.')
+        }
         filters.push(
           operation.strategy === 'left'
             ? 'pan=mono|c0=c0'
@@ -227,9 +265,33 @@ export function compileFilters(
               ? 'pan=mono|c0=c1'
               : 'aformat=channel_layouts=mono',
         )
+        currentChannels = 1
         break
       case 'peak_normalize':
+        if (
+          !Number.isFinite(operation.targetDbfs) ||
+          operation.targetDbfs < -60 ||
+          operation.targetDbfs > 0
+        ) {
+          throw new Error(`Invalid peak normalization target: ${operation.targetDbfs} dBFS.`)
+        }
+        normalization = operation
+        break
       case 'loudness_normalize':
+        if (
+          !Number.isFinite(operation.integratedLufs) ||
+          operation.integratedLufs < -70 ||
+          operation.integratedLufs > -5
+        ) {
+          throw new Error(`Invalid integrated loudness target: ${operation.integratedLufs} LUFS.`)
+        }
+        if (
+          !Number.isFinite(operation.truePeakDbtp) ||
+          operation.truePeakDbtp < -9 ||
+          operation.truePeakDbtp > 0
+        ) {
+          throw new Error(`Invalid true peak ceiling: ${operation.truePeakDbtp} dBTP.`)
+        }
         normalization = operation
         break
     }
@@ -241,13 +303,43 @@ export function compileFilters(
   return { filters, ...(normalization ? { normalization } : {}) }
 }
 
+export function parseLoudnormJson(stderr: string): LoudnessMeasurement | undefined {
+  let searchFrom = stderr.length
+  while (searchFrom > 0) {
+    const start = stderr.lastIndexOf('{', searchFrom - 1)
+    if (start < 0) break
+    const end = stderr.indexOf('}', start)
+    if (end > start) {
+      const candidate = stderr.slice(start, end + 1)
+      if (candidate.includes('"input_i"')) {
+        try {
+          const parsed = JSON.parse(candidate) as Partial<LoudnessMeasurement>
+          if (
+            typeof parsed.input_i === 'string' &&
+            typeof parsed.input_tp === 'string' &&
+            typeof parsed.input_lra === 'string' &&
+            typeof parsed.input_thresh === 'string' &&
+            typeof parsed.target_offset === 'string'
+          ) {
+            return parsed as LoudnessMeasurement
+          }
+        } catch {
+          // Keep scanning earlier `{ ... }` blocks.
+        }
+      }
+    }
+    searchFrom = start
+  }
+  return undefined
+}
+
 async function normalizationFilter(
   inputPath: string,
   filters: string[],
   operation: Extract<EditOperation, { type: 'peak_normalize' | 'loudness_normalize' }>,
   ffmpeg: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<string | undefined> {
   if (operation.type === 'peak_normalize') {
     const chain = [...filters, 'volumedetect'].join(',')
     const result = await processOutput(
@@ -255,11 +347,15 @@ async function normalizationFilter(
       ['-hide_banner', '-nostdin', '-v', 'info', '-i', inputPath, '-af', chain, '-f', 'null', '-'],
       signal,
     )
-    const match = result.stderr.match(/max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/u)
+    const match = result.stderr.match(/max_volume:\s*(-?(?:inf|\d+(?:\.\d+)?))\s*dB/iu)
     if (!match) throw new Error('FFmpeg did not report a measurable peak.')
-    return `volume=${(operation.targetDbfs - Number(match[1])).toFixed(4)}dB`
+    const measured = Number(match[1])
+    if (!Number.isFinite(measured) || measured <= -120) return undefined
+    const gainDb = operation.targetDbfs - measured
+    if (!Number.isFinite(gainDb) || Math.abs(gainDb) <= 1e-4) return undefined
+    return `volume=${gainDb.toFixed(4)}dB`
   }
-  const loudnorm = `loudnorm=I=${operation.integratedLufs}:TP=${operation.truePeakDbtp}:LRA=11:print_format=json`
+  const loudnorm = `loudnorm=I=${operation.integratedLufs.toFixed(4)}:TP=${operation.truePeakDbtp.toFixed(4)}:LRA=11:print_format=json`
   const result = await processOutput(
     ffmpeg,
     [
@@ -277,21 +373,20 @@ async function normalizationFilter(
     ],
     signal,
   )
-  const start = result.stderr.lastIndexOf('{')
-  const end = result.stderr.indexOf('}', start)
-  if (start < 0 || end < 0) throw new Error('FFmpeg loudness analysis did not return JSON.')
-  const measured = JSON.parse(result.stderr.slice(start, end + 1)) as LoudnessMeasurement
-  for (const key of [
-    'input_i',
-    'input_tp',
-    'input_lra',
-    'input_thresh',
-    'target_offset',
-  ] as const) {
-    if (!Number.isFinite(Number(measured[key])))
-      throw new Error(`Invalid loudness measurement ${key}.`)
+  const measured = parseLoudnormJson(result.stderr)
+  if (!measured) throw new Error('FFmpeg loudness analysis did not return JSON.')
+  if (measured.input_i.trim().toLowerCase() === '-inf') return undefined
+  const numeric = {
+    input_i: Number(measured.input_i),
+    input_tp: Number(measured.input_tp),
+    input_lra: Number(measured.input_lra),
+    input_thresh: Number(measured.input_thresh),
+    target_offset: Number(measured.target_offset),
   }
-  return `loudnorm=I=${operation.integratedLufs}:TP=${operation.truePeakDbtp}:LRA=11:measured_I=${measured.input_i}:measured_TP=${measured.input_tp}:measured_LRA=${measured.input_lra}:measured_thresh=${measured.input_thresh}:offset=${measured.target_offset}:linear=true:print_format=summary`
+  for (const [key, value] of Object.entries(numeric)) {
+    if (!Number.isFinite(value)) throw new Error(`Invalid loudness measurement ${key}.`)
+  }
+  return `loudnorm=I=${operation.integratedLufs.toFixed(4)}:TP=${operation.truePeakDbtp.toFixed(4)}:LRA=11:measured_I=${numeric.input_i.toFixed(4)}:measured_TP=${numeric.input_tp.toFixed(4)}:measured_LRA=${numeric.input_lra.toFixed(4)}:measured_thresh=${numeric.input_thresh.toFixed(4)}:offset=${numeric.target_offset.toFixed(4)}:linear=true:print_format=summary`
 }
 
 /**
@@ -390,15 +485,14 @@ export class FfmpegEditRenderer implements HostedEditRenderer {
           : undefined
       const compiled = compileFilters(recipe, source)
       if (compiled.normalization) {
-        compiled.filters.push(
-          await normalizationFilter(
-            inputPath,
-            compiled.filters,
-            compiled.normalization,
-            this.ffmpeg,
-            signal,
-          ),
+        const filter = await normalizationFilter(
+          inputPath,
+          compiled.filters,
+          compiled.normalization,
+          this.ffmpeg,
+          signal,
         )
+        if (filter) compiled.filters.push(filter)
       }
       await processOutput(
         this.ffmpeg,

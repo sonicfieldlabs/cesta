@@ -351,17 +351,12 @@ pub(crate) fn generate_peaks(
 fn generate_peaks_with_timeout(
     input: &Path,
     output: &Path,
-    duration_ms: Option<u64>,
+    _duration_ms: Option<u64>,
     source_sha256: &str,
     tools: &ToolPaths,
     timeout: Duration,
 ) -> Result<()> {
     const SAMPLE_RATE: usize = 8_000;
-    let estimated_samples = duration_ms
-        .and_then(|duration| usize::try_from(duration).ok())
-        .map_or(SAMPLE_RATE * 60, |duration| {
-            duration.saturating_mul(SAMPLE_RATE).div_ceil(1_000).max(1)
-        });
 
     let mut child = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-i"])
@@ -386,7 +381,7 @@ fn generate_peaks_with_timeout(
             tool: "ffmpeg".into(),
             message: "waveform process did not expose stdout".into(),
         })?;
-    let peak_reader = std::thread::spawn(move || read_peak_stream(stdout, estimated_samples));
+    let peak_reader = std::thread::spawn(move || read_peak_stream(stdout));
     let started = Instant::now();
     let mut timed_out = false;
     let status = loop {
@@ -405,7 +400,11 @@ fn generate_peaks_with_timeout(
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let (sample_index, peaks) = peak_reader
+    let PeakStreamResult {
+        sample_count: sample_index,
+        resolutions,
+        normalized_peaks,
+    } = peak_reader
         .join()
         .map_err(|_| CestaNativeError::ToolFailed {
             tool: "ffmpeg".into(),
@@ -436,37 +435,47 @@ fn generate_peaks_with_timeout(
         "sample_rate_hz": SAMPLE_RATE,
         "sample_count": sample_index,
         "channels": 1,
-        "resolutions": peaks,
+        "buckets": normalized_peaks.len(),
+        "peaks": normalized_peaks,
+        "resolutions": resolutions,
     });
     write_json_atomic(output, &value)
 }
 
-fn read_peak_stream(
-    stdout: impl Read,
-    estimated_samples: usize,
-) -> std::io::Result<(usize, Vec<PeakAccumulator>)> {
+struct PeakStreamResult {
+    sample_count: usize,
+    resolutions: Vec<PeakResolution>,
+    normalized_peaks: Vec<f64>,
+}
+
+fn read_peak_stream(stdout: impl Read) -> std::io::Result<PeakStreamResult> {
     const RESOLUTIONS: [usize; 3] = [256, 1_024, 4_096];
+    const NORMALIZED_BUCKETS: usize = 240;
     let mut reader = BufReader::new(stdout);
-    let mut peaks = RESOLUTIONS
-        .iter()
-        .map(|points| PeakAccumulator::new(*points))
-        .collect::<Vec<_>>();
+    let mut accumulator = PeakAccumulator::new(4_096);
     let mut sample_index = 0_usize;
     let mut sample = [0_u8; 4];
     loop {
         match reader.read_exact(&mut sample) {
             Ok(()) => {
                 let value = f32::from_le_bytes(sample).clamp(-1.0, 1.0);
-                for accumulator in &mut peaks {
-                    accumulator.push(sample_index, estimated_samples, value);
-                }
+                accumulator.push(value);
                 sample_index += 1;
             }
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error),
         }
     }
-    Ok((sample_index, peaks))
+    let resolutions = RESOLUTIONS
+        .iter()
+        .map(|&points| accumulator.finish_resolution(points))
+        .collect::<Vec<_>>();
+    let normalized_peaks = accumulator.finish_normalized_peaks(NORMALIZED_BUCKETS);
+    Ok(PeakStreamResult {
+        sample_count: sample_index,
+        resolutions,
+        normalized_peaks,
+    })
 }
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String> {
@@ -662,30 +671,160 @@ fn normalize_ffprobe(value: &Value) -> NormalizedAudioMetadata {
     }
 }
 
-#[derive(Serialize)]
-struct PeakAccumulator {
+#[derive(Debug, Clone, Serialize)]
+struct PeakResolution {
     points: usize,
     minimum: Vec<f32>,
     maximum: Vec<f32>,
 }
 
+/// Streaming peak envelope over a mono PCM stream of arbitrary length in bounded O(points) memory.
+/// When the accumulated buckets reach `2 * max_buckets`, adjacent pairs fold via min/max and the
+/// bucket stride doubles, so streams of any duration keep uniform time resolution without tail clamping.
+struct PeakAccumulator {
+    max_buckets: usize,
+    min_buckets: Vec<f32>,
+    max_buckets_vals: Vec<f32>,
+    samples_per_bucket: usize,
+    in_bucket: usize,
+    cur_min: f32,
+    cur_max: f32,
+}
+
 impl PeakAccumulator {
-    fn new(points: usize) -> Self {
+    fn new(max_buckets: usize) -> Self {
+        let cap = max_buckets.max(1);
         Self {
-            points,
-            minimum: vec![0.0; points],
-            maximum: vec![0.0; points],
+            max_buckets: cap,
+            min_buckets: Vec::with_capacity(cap * 2),
+            max_buckets_vals: Vec::with_capacity(cap * 2),
+            samples_per_bucket: 1,
+            in_bucket: 0,
+            cur_min: 0.0,
+            cur_max: 0.0,
         }
     }
 
-    fn push(&mut self, sample_index: usize, estimated_samples: usize, value: f32) {
-        let bucket = sample_index
-            .saturating_mul(self.points)
-            .checked_div(estimated_samples.max(1))
-            .unwrap_or(0)
-            .min(self.points - 1);
-        self.minimum[bucket] = self.minimum[bucket].min(value);
-        self.maximum[bucket] = self.maximum[bucket].max(value);
+    fn push(&mut self, value: f32) {
+        if self.in_bucket == 0 {
+            self.cur_min = value;
+            self.cur_max = value;
+        } else {
+            self.cur_min = self.cur_min.min(value);
+            self.cur_max = self.cur_max.max(value);
+        }
+        self.in_bucket += 1;
+        if self.in_bucket < self.samples_per_bucket {
+            return;
+        }
+        self.min_buckets.push(self.cur_min);
+        self.max_buckets_vals.push(self.cur_max);
+        self.in_bucket = 0;
+        self.cur_min = 0.0;
+        self.cur_max = 0.0;
+        if self.min_buckets.len() >= self.max_buckets * 2 {
+            let mut write = 0;
+            let len = self.min_buckets.len();
+            let mut read = 0;
+            while read < len {
+                let min_a = self.min_buckets[read];
+                let max_a = self.max_buckets_vals[read];
+                let (merged_min, merged_max) = if read + 1 < len {
+                    (
+                        min_a.min(self.min_buckets[read + 1]),
+                        max_a.max(self.max_buckets_vals[read + 1]),
+                    )
+                } else {
+                    (min_a, max_a)
+                };
+                self.min_buckets[write] = merged_min;
+                self.max_buckets_vals[write] = merged_max;
+                write += 1;
+                read += 2;
+            }
+            self.min_buckets.truncate(write);
+            self.max_buckets_vals.truncate(write);
+            self.samples_per_bucket = self.samples_per_bucket.saturating_mul(2);
+        }
+    }
+
+    fn raw_slices(&self) -> (Vec<f32>, Vec<f32>) {
+        let mut mins = self.min_buckets.clone();
+        let mut maxs = self.max_buckets_vals.clone();
+        if self.in_bucket > 0 {
+            mins.push(self.cur_min);
+            maxs.push(self.cur_max);
+        }
+        (mins, maxs)
+    }
+
+    fn finish_resolution(&self, points: usize) -> PeakResolution {
+        let (mins, maxs) = self.raw_slices();
+        if mins.is_empty() {
+            return PeakResolution {
+                points,
+                minimum: vec![0.0; points],
+                maximum: vec![0.0; points],
+            };
+        }
+        let len = mins.len();
+        let mut minimum = Vec::with_capacity(points);
+        let mut maximum = Vec::with_capacity(points);
+        for index in 0..points {
+            let start = (index.saturating_mul(len)) / points;
+            let end = (((index + 1).saturating_mul(len)) / points)
+                .max(start + 1)
+                .min(len);
+            let mut lo = 0.0_f32;
+            let mut hi = 0.0_f32;
+            for cursor in start..end {
+                lo = lo.min(mins[cursor]);
+                hi = hi.max(maxs[cursor]);
+            }
+            minimum.push(lo);
+            maximum.push(hi);
+        }
+        PeakResolution {
+            points,
+            minimum,
+            maximum,
+        }
+    }
+
+    fn finish_normalized_peaks(&self, buckets: usize) -> Vec<f64> {
+        let (mins, maxs) = self.raw_slices();
+        if mins.is_empty() {
+            return Vec::new();
+        }
+        let len = mins.len();
+        let count = buckets.min(len);
+        let mut raw = Vec::with_capacity(count);
+        let mut global_max = 0.0_f64;
+        for index in 0..count {
+            let start = (index.saturating_mul(len)) / count;
+            let end = (((index + 1).saturating_mul(len)) / count)
+                .max(start + 1)
+                .min(len);
+            let mut peak = 0.0_f64;
+            for cursor in start..end {
+                let mag = f64::from(mins[cursor].abs().max(maxs[cursor].abs()));
+                if mag > peak {
+                    peak = mag;
+                }
+            }
+            if peak > global_max {
+                global_max = peak;
+            }
+            raw.push(peak);
+        }
+        let scale = if global_max > 0.0 {
+            1.0 / global_max
+        } else {
+            1.0
+        };
+        raw.into_iter()
+            .map(|value| ((value * scale).min(1.0) * 1_000.0).round() / 1_000.0)
+            .collect()
     }
 }
 
@@ -724,6 +863,43 @@ mod tests {
                 .contains("timeout")
         );
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn streaming_peak_accumulator_handles_long_streams_without_tail_clamping() {
+        let mut acc = PeakAccumulator::new(256);
+        // Push 1,000,000 samples (125 s at 8 kHz, well past the legacy 60 s fallback).
+        // Put a loud pulse near 75% of the stream and quiet level everywhere else.
+        let total = 1_000_000_usize;
+        let pulse_at = 750_000_usize;
+        for i in 0..total {
+            let sample = if (pulse_at..pulse_at + 100).contains(&i) {
+                0.9_f32
+            } else {
+                0.05_f32
+            };
+            acc.push(sample);
+        }
+        let res = acc.finish_resolution(256);
+        assert_eq!(res.points, 256);
+        assert_eq!(res.maximum.len(), 256);
+        // Pulse around 75% => bucket ~192; final bucket 255 must stay quiet (no tail clamping).
+        let peak_around_75: f32 = res.maximum[188..196]
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        assert!(
+            peak_around_75 > 0.85,
+            "expected pulse near 75%, got {peak_around_75}"
+        );
+        assert!(
+            res.maximum[255] < 0.1,
+            "final bucket should stay quiet, got {}",
+            res.maximum[255]
+        );
+        let normalized = acc.finish_normalized_peaks(240);
+        assert_eq!(normalized.len(), 240);
+        assert!(normalized[178..184].iter().any(|&v| (v - 1.0).abs() < 1e-3));
     }
 
     #[cfg(unix)]

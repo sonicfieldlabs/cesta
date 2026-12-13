@@ -38,18 +38,26 @@ function ascii(view: DataView, offset: number): string {
 export async function readWavLayout(source: Blob): Promise<WavLayout | null> {
   if (source.size < 12) return null
   const head = new DataView(await source.slice(0, 12).arrayBuffer())
-  if (ascii(head, 0) !== 'RIFF' || ascii(head, 8) !== 'WAVE') return null
+  const containerTag = ascii(head, 0)
+  const isRf64 = containerTag === 'RF64'
+  if ((containerTag !== 'RIFF' && !isRf64) || ascii(head, 8) !== 'WAVE') return null
   let offset = 12
   let format: WavLayout['format'] | undefined
   let channelCount = 0
   let sampleRate = 0
   let bitsPerSample = 0
+  let rf64DataSize: number | undefined
   while (offset + 8 <= source.size) {
     const header = new DataView(await source.slice(offset, offset + 8).arrayBuffer())
     const id = ascii(header, 0)
     const size = header.getUint32(4, true)
     const body = offset + 8
-    if (id === 'fmt ') {
+    if (isRf64 && id === 'ds64' && size >= 28 && body + 28 <= source.size) {
+      const ds64 = new DataView(await source.slice(body, body + 28).arrayBuffer())
+      const lo = ds64.getUint32(8, true)
+      const hi = ds64.getUint32(12, true)
+      rf64DataSize = hi * 4_294_967_296 + lo
+    } else if (id === 'fmt ') {
       if (size < 16) return null
       const fmt = new DataView(await source.slice(body, body + Math.min(size, 40)).arrayBuffer())
       let tag = fmt.getUint16(0, true)
@@ -66,11 +74,15 @@ export async function readWavLayout(source: Blob): Promise<WavLayout | null> {
       else return null
     } else if (id === 'data') {
       if (!format || channelCount < 1 || channelCount > 8 || sampleRate < 1) return null
-      // A streamed or RF64-style header may declare more than the file holds.
-      const dataBytes = Math.min(size, source.size - body)
+      // RF64 stores the true 64-bit data size in `ds64` when the chunk header holds 0xFFFFFFFF.
+      const declaredSize =
+        isRf64 && size === 0xffffffff && rf64DataSize !== undefined ? rf64DataSize : size
+      const dataBytes = Math.min(declaredSize, Math.max(0, source.size - body))
       return { format, channelCount, sampleRate, bitsPerSample, dataOffset: body, dataBytes }
     }
-    offset = body + size + (size % 2)
+    const nextOffset = body + size + (size % 2)
+    if (nextOffset <= offset) break
+    offset = nextOffset
   }
   return null
 }

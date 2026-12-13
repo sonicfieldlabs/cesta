@@ -575,12 +575,15 @@ function probeWavAudioMetadata(bytes: ArrayBuffer): ProbedBrowserAudioMetadata |
   let byteRate = 0
   let blockAlign = 0
   let bitDepth: number | undefined
+  let rf64DataSize: number | undefined
   let dataBytes: number | undefined
   while (offset + 8 <= bytes.byteLength) {
     const id = readAscii4(view, offset)
     const size = view.getUint32(offset + 4, true)
     const body = offset + 8
-    if (id === 'fmt ' && size >= 16 && body + 16 <= bytes.byteLength) {
+    if (riff === 'RF64' && id === 'ds64' && size >= 28 && body + 28 <= bytes.byteLength) {
+      rf64DataSize = view.getUint32(body + 12, true) * 4_294_967_296 + view.getUint32(body + 8, true)
+    } else if (id === 'fmt ' && size >= 16 && body + 16 <= bytes.byteLength) {
       let tag = view.getUint16(body, true)
       channels = view.getUint16(body + 2, true)
       sampleRateHz = view.getUint32(body + 4, true)
@@ -595,7 +598,12 @@ function probeWavAudioMetadata(bytes: ArrayBuffer): ProbedBrowserAudioMetadata |
       }
     } else if (id === 'data') {
       const remaining = Math.max(0, bytes.byteLength - body)
-      dataBytes = riff === 'RF64' && size === 0xffffffff ? remaining : Math.min(size, remaining)
+      const declared =
+        riff === 'RF64' && size === 0xffffffff && rf64DataSize !== undefined ? rf64DataSize : size
+      dataBytes =
+        riff === 'RF64' && size === 0xffffffff && rf64DataSize === undefined
+          ? remaining
+          : Math.min(declared, remaining)
       if (sampleRateHz > 0) break
     }
     const nextOffset = body + size + (size % 2)

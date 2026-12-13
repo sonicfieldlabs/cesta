@@ -1054,6 +1054,7 @@ export function ItemEditor({
               }
             >
               <AudioRecipeEditor
+                key={original.id}
                 onDirtyChange={setRecipeDirty}
                 item={item}
                 original={original}

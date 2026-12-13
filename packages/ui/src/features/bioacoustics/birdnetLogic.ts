@@ -66,33 +66,98 @@ export const NON_AVIAN_LABELS: Readonly<Record<string, { en: string; es: string 
   Siren: { en: 'Siren', es: 'Sirena' },
 }
 
+type LowpassStage = {
+  b0: number
+  b1: number
+  b2: number
+  a1: number
+  a2: number
+  x1: number
+  x2: number
+  y1: number
+  y2: number
+}
+
+function createButterworthLowpass(cutoffHz: number, sampleRate: number, q: number): LowpassStage {
+  const w0 = (2 * Math.PI * Math.min(cutoffHz, sampleRate * 0.49)) / sampleRate
+  const cosW0 = Math.cos(w0)
+  const alpha = Math.sin(w0) / (2 * q)
+  const a0 = 1 + alpha
+  return {
+    b0: (1 - cosW0) / (2 * a0),
+    b1: (1 - cosW0) / a0,
+    b2: (1 - cosW0) / (2 * a0),
+    a1: (-2 * cosW0) / a0,
+    a2: (1 - alpha) / a0,
+    x1: 0,
+    x2: 0,
+    y1: 0,
+    y2: 0,
+  }
+}
+
 export function createMonoResampler(sampleRate: number, channels: number) {
+  const safeChannels = Math.max(1, Math.floor(channels))
   const step = sampleRate / BIRDNET_RATE
+  // When downsampling (e.g. 96 kHz / 192 kHz field recordings -> 48 kHz), apply a 4th-order
+  // Butterworth anti-aliasing low-pass filter at 0.44 * targetRate (21.12 kHz) so ultrasonic
+  // content does not alias into BirdNET's 0-15 kHz band.
+  const antiAlias: [LowpassStage, LowpassStage] | null =
+    step > 1 + 1e-6
+      ? [
+          createButterworthLowpass(BIRDNET_RATE * 0.44, sampleRate, 0.541_196_1),
+          createButterworthLowpass(BIRDNET_RATE * 0.44, sampleRate, 1.306_562_96),
+        ]
+      : null
   let position = 0
   let previous = 0
   return (samples: Int16Array | Float32Array): Float32Array => {
-    const frames = Math.floor(samples.length / channels)
+    const frames = Math.floor(samples.length / safeChannels)
     const mono = new Float32Array(frames)
     const isInt16 = samples instanceof Int16Array
+    const invScale = isInt16 ? 1 / (safeChannels * 32_768) : 1 / safeChannels
     for (let frame = 0; frame < frames; frame += 1) {
       let sum = 0
-      for (let ch = 0; ch < channels; ch += 1) {
-        sum += samples[frame * channels + ch]!
+      const baseIndex = frame * safeChannels
+      for (let ch = 0; ch < safeChannels; ch += 1) {
+        sum += samples[baseIndex + ch]!
       }
-      mono[frame] = isInt16 ? sum / channels / 32_768 : sum / channels
+      mono[frame] = sum * invScale
+    }
+    if (antiAlias) {
+      const [s1, s2] = antiAlias
+      for (let i = 0; i < frames; i += 1) {
+        const x = mono[i]!
+        const y1 = s1.b0 * x + s1.b1 * s1.x1 + s1.b2 * s1.x2 - s1.a1 * s1.y1 - s1.a2 * s1.y2
+        s1.x2 = s1.x1
+        s1.x1 = x
+        s1.y2 = s1.y1
+        s1.y1 = y1
+        const y2 = s2.b0 * y1 + s2.b1 * s2.x1 + s2.b2 * s2.x2 - s2.a1 * s2.y1 - s2.a2 * s2.y2
+        s2.x2 = s2.x1
+        s2.x1 = y1
+        s2.y2 = s2.y1
+        s2.y1 = y2
+        mono[i] = y2
+      }
     }
     if (Math.abs(step - 1) < 1e-6) return mono
-    const out: number[] = []
+    if (frames === 0) return new Float32Array(0)
+    const capacity =
+      position < frames - 1 ? Math.max(1, Math.ceil((frames - 1 - position) / step) + 1) : 0
+    const out = new Float32Array(capacity)
+    let written = 0
     const at = (index: number) => (index < 0 ? previous : mono[index]!)
     while (position < frames - 1) {
       const base = Math.floor(position)
       const fraction = position - base
-      out.push(at(base) + (at(base + 1) - at(base)) * fraction)
+      out[written] = at(base) + (at(base + 1) - at(base)) * fraction
+      written += 1
       position += step
     }
-    previous = frames > 0 ? mono[frames - 1]! : previous
+    previous = mono[frames - 1]!
     position -= frames
-    return Float32Array.from(out)
+    return written === out.length ? out : out.subarray(0, written)
   }
 }
 
@@ -125,11 +190,15 @@ export function createWindower(windowSize = BIRDNET_WINDOW) {
   }
 }
 
+/**
+ * Maps a calendar date to BirdNET's 48-week year (4 weeks per month: Jan = 1..4, Dec = 45..48),
+ * matching BirdNET-Analyzer's geographic metadata model.
+ */
 export function birdnetWeek(date = new Date()): number {
-  const startOfYear = new Date(date.getFullYear(), 0, 1)
-  startOfYear.setDate(startOfYear.getDate() + (1 - (startOfYear.getDay() % 7)))
-  const raw = Math.round((date.getTime() - startOfYear.getTime()) / 604_800_000) + 1
-  return Math.max(1, Math.min(48, raw))
+  const month = date.getMonth()
+  const day = date.getDate()
+  const weekInMonth = Math.min(4, Math.floor((day - 1) / 7.75) + 1)
+  return Math.max(1, Math.min(48, month * 4 + weekInMonth))
 }
 
 export function parseLabels(text: string): BirdnetLabel[] {

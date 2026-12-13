@@ -13,6 +13,20 @@ import { buildFieldRecordingFilename, wavParts, takeCapacity } from './wavEncode
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
 import { createRandomUuid } from '../../utils.js'
 
+const COMPRESSED_MIME_CANDIDATES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+] as const
+
+export function selectCompressedRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined') return undefined
+  if (typeof MediaRecorder.isTypeSupported !== 'function') return ''
+  return COMPRESSED_MIME_CANDIDATES.find((candidate) => MediaRecorder.isTypeSupported(candidate))
+}
+
 export type CaptureFormat = 'wav' | 'webm'
 
 export interface AudioInputOption {
@@ -153,6 +167,7 @@ export class FieldRecorderSession {
   private workletNode: AudioWorkletNode | null = null
   private analyser: AnalyserNode | null = null
   private workletBlobUrl: string | null = null
+  private silentSink: GainNode | null = null
   private mediaRecorder: MediaRecorder | null = null
   private webmChunks: Blob[] = []
   private pcmChunks: Int16Array[] = []
@@ -279,7 +294,8 @@ export class FieldRecorderSession {
         await context.audioWorklet.addModule(blobUrl)
         const worklet = new AudioWorkletNode(context, CAPTURE_WORKLET_PROCESSOR_NAME, {
           numberOfInputs: 1,
-          numberOfOutputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
           // 'max' keeps the source's own channel count; 'explicit' up-mixed a mono mic to two.
           channelCountMode: 'max',
           processorOptions: {
@@ -289,6 +305,15 @@ export class FieldRecorderSession {
         worklet.onprocessorerror = () => this.callbacks.onInterrupt?.('disconnected')
         worklet.port.onmessage = ({ data }) => this.handleWorkletMessage(data)
         source.connect(worklet)
+        // Route through a muted sink to destination so Safari/Chromium never suspend or GC
+        // an unconnected AudioWorkletNode during background/screen-locked field capture.
+        if (typeof context.createGain === 'function') {
+          const sink = context.createGain()
+          sink.gain.value = 0
+          worklet.connect(sink)
+          sink.connect(context.destination)
+          this.silentSink = sink
+        }
         this.workletNode = worklet
       } catch {
         // Fall back to AnalyserNode metering + MediaRecorder if AudioWorklet fails.
@@ -419,12 +444,10 @@ export class FieldRecorderSession {
       await navigator.storage?.estimate?.().catch(() => undefined),
     )
     if (budget.seconds < 3) throw new DOMException('Recording space', 'QuotaExceededError')
-    if (
-      options.format === 'webm' &&
-      (typeof MediaRecorder === 'undefined' ||
-        !MediaRecorder.isTypeSupported('audio/webm;codecs=opus'))
-    )
-      throw new DOMException('WebM Opus', 'NotSupportedError')
+    const compressedMimeType =
+      options.format === 'webm' ? selectCompressedRecorderMimeType() : undefined
+    if (options.format === 'webm' && compressedMimeType === undefined)
+      throw new DOMException('Compressed audio recording is not supported.', 'NotSupportedError')
     this.recordingChannels = channels
     this.recordingFormat = options.format
     this.pcmChunks = []
@@ -475,7 +498,9 @@ export class FieldRecorderSession {
       return { channels, seconds: budget.seconds }
     }
 
-    const recorder = new MediaRecorder(this.stream, { mimeType: 'audio/webm;codecs=opus' })
+    const recorder = compressedMimeType
+      ? new MediaRecorder(this.stream, { mimeType: compressedMimeType })
+      : new MediaRecorder(this.stream)
     let bytes = 0
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) this.webmChunks.push(event.data)
@@ -675,7 +700,6 @@ export class FieldRecorderSession {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange)
     }
-    await this.releaseWakeLock()
     if (this.fallbackTimer !== null) {
       window.clearInterval(this.fallbackTimer)
       this.fallbackTimer = null
@@ -685,21 +709,29 @@ export class FieldRecorderSession {
       this.mediaRecorder.stop()
     }
     this.mediaRecorder = null
-    if (this.workletNode) {
-      this.workletNode.onprocessorerror = null
-      this.workletNode.port.onmessage = null
-    }
-    this.workletNode?.disconnect()
+    const worklet = this.workletNode
     this.workletNode = null
+    if (worklet) {
+      worklet.onprocessorerror = null
+      worklet.port.onmessage = null
+      worklet.disconnect()
+    }
+    this.silentSink?.disconnect()
+    this.silentSink = null
     this.analyser?.disconnect()
     this.analyser = null
+    if (this.stopResolver) {
+      const resolve = this.stopResolver
+      this.stopResolver = null
+      resolve(this.finalizeWorkletTake(true))
+    }
     if (this.workletBlobUrl) {
       URL.revokeObjectURL(this.workletBlobUrl)
       this.workletBlobUrl = null
     }
-    await this.context?.close().catch(() => undefined)
+    const context = this.context
     this.context = null
-    this.stream?.getTracks().forEach((track) => track.stop())
+    const stream = this.stream
     this.stream = null
     this.inputChannels = 0
     this.focus?.release()
@@ -709,6 +741,9 @@ export class FieldRecorderSession {
     // A take interrupted here keeps its crash-safe copy with status 'recording'.
     const lease = this.lease
     this.lease = undefined
+    await this.releaseWakeLock()
+    await context?.close().catch(() => undefined)
+    stream?.getTracks().forEach((track) => track.stop())
     await this.persistQueue
     await lease?.release().catch(() => undefined)
   }
