@@ -129,8 +129,11 @@ export function canDecode(
   rate = asset.sampleRateHz ?? 48000,
   size = asset.fileSizeBytes,
 ) {
+  if (asset.durationMs === undefined) {
+    return size > 0 && size * 9 <= DECODE_BUDGET
+  }
   const decoded =
-    Math.ceil(((asset.durationMs ?? 0) * Math.max(rate, asset.sampleRateHz ?? 0)) / 1000) *
+    Math.ceil((asset.durationMs * Math.max(rate, asset.sampleRateHz ?? 0)) / 1000) *
     (asset.channels ?? 2) *
     4
   return decoded > 0 && size + decoded * 4 <= DECODE_BUDGET
@@ -162,6 +165,10 @@ async function decodeSource(
     } finally {
       await decodeCtx.close().catch(() => undefined)
     }
+  }
+  const decodedBytes = decoded.length * decoded.numberOfChannels * 4
+  if (source.size + decodedBytes * 4 > DECODE_BUDGET) {
+    throw new RangeError('Decode capacity exceeded.')
   }
   return {
     sampleRate: decoded.sampleRate,

@@ -1,6 +1,7 @@
 import {
   assertValidItem,
   createStableId,
+  deriveItemKind,
   isListeningRecordHead,
   isStableId,
   provenanceForAgent,
@@ -711,11 +712,16 @@ export function importListeningRecordFromAkousma(input: {
     updatedAt: timestamp,
     revision: previous ? previous.revision + 1 : 1,
   }
+  const listeningRecords = [...input.item.listeningRecords, record]
   const next = assertValidItem({
     ...input.item,
     locations: location ? [...input.item.locations, location] : input.item.locations,
-    listeningRecords: [...input.item.listeningRecords, record],
-    derivedKind: input.item.audioAssets.length ? 'mixed' : 'listening',
+    listeningRecords,
+    derivedKind: deriveItemKind({
+      audioAssets: input.item.audioAssets,
+      listeningRecords,
+      attachments: input.item.attachments,
+    }),
     revision: input.item.revision + 1,
     updatedAt: timestamp,
   })

@@ -249,6 +249,47 @@ describe('Acousmata adapter', () => {
     expect(importedRevision.item.listeningRecords[0]).toEqual(importedOriginal.record)
   })
 
+  it('imports an Akousma record into a media-only Item and derives mixed kind', () => {
+    const listeningOnly = cloneSeedItems().find(
+      (candidate) => candidate.audioAssets.length === 0 && candidate.listeningRecords.length > 0,
+    )!
+    const original = listeningOnly.listeningRecords[0]!
+    const exported = exportListeningRecordToAkousma({
+      item: listeningOnly,
+      recordId: original.id,
+    })
+    const mediaOnly = {
+      ...listeningOnly,
+      audioAssets: [],
+      listeningRecords: [],
+      attachments: [
+        {
+          id: createStableId(1_723_000_000_401),
+          itemId: listeningOnly.id,
+          kind: 'image' as const,
+          originalFilename: 'field-photo.jpg',
+          storageUri: 'browser-media://photo',
+          mimeType: 'image/jpeg',
+          fileSizeBytes: 1024,
+          sha256: 'd'.repeat(64),
+          visibility: 'private' as const,
+          order: 0,
+          createdAt: '2026-08-11T12:00:00.000Z',
+        },
+      ],
+      derivedKind: 'media' as const,
+    }
+    const imported = importListeningRecordFromAkousma({
+      item: mediaOnly,
+      akousma: exported,
+      authorIdentityId: original.authorIdentityId,
+      now: new Date('2026-08-11T14:30:00.000Z'),
+    })
+    expect(imported.item.derivedKind).toBe('mixed')
+    expect(imported.item.attachments).toHaveLength(1)
+    expect(imported.item.listeningRecords).toHaveLength(1)
+  })
+
   it('omits location unless an explicit export scope is requested', () => {
     const item = cloneSeedItems()[0]!
     const record = item.listeningRecords.find((candidate) => candidate.locationId)!

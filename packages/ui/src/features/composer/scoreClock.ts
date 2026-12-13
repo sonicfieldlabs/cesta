@@ -35,10 +35,17 @@ export async function mixScore(
       const source = resolve(cue.audioAssetId)
       if (!source) throw new ScoreSourceError(cue.id)
       const { asset } = source
-      if (!asset.durationMs) throw new ScoreCapacityError()
-      bytes +=
-        asset.fileSizeBytes +
-        Math.ceil((asset.durationMs * RATE) / 1000) * (asset.channels ?? 2) * 4
+      if (asset.durationMs !== undefined) {
+        if (asset.durationMs <= 0) throw new ScoreCapacityError()
+        bytes +=
+          asset.fileSizeBytes +
+          Math.ceil((asset.durationMs * RATE) / 1000) * (asset.channels ?? 2) * 4
+      } else {
+        if (asset.fileSizeBytes <= 0 || asset.fileSizeBytes * 9 > BUDGET) {
+          throw new ScoreCapacityError()
+        }
+        bytes += asset.fileSizeBytes
+      }
       sources.set(cue.audioAssetId, { source, cue })
     }
   }

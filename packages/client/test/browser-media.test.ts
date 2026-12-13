@@ -13,6 +13,7 @@ import {
   subscribeBrowserAudio,
 } from '../src/browser-media.js'
 import { subscribeBrowserStorageErrors } from '../src/browser-storage.js'
+import { createBrowserAudioReference } from '../src/repository.js'
 
 afterEach(() => {
   clearBrowserAudioRegistry()
@@ -139,5 +140,44 @@ describe('browser media identity', () => {
     await vi.waitFor(() => expect(reported).toHaveBeenCalledOnce())
     unsubscribe()
     vi.restoreAllMocks()
+  })
+
+  it('extracts WAV duration, sample rate, channels, and bit depth in createBrowserAudioReference', async () => {
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:wav', revokeObjectURL: vi.fn() })
+    const sampleRate = 48_000
+    const channels = 2
+    const bitDepth = 16
+    const frames = 24_000 // 500 ms
+    const dataBytes = frames * channels * (bitDepth / 8)
+    const buffer = new ArrayBuffer(44 + dataBytes)
+    const view = new DataView(buffer)
+    const writeAscii = (offset: number, text: string) => {
+      for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i))
+    }
+    writeAscii(0, 'RIFF')
+    view.setUint32(4, 36 + dataBytes, true)
+    writeAscii(8, 'WAVE')
+    writeAscii(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true) // PCM
+    view.setUint16(22, channels, true)
+    view.setUint32(24, sampleRate, true)
+    view.setUint32(28, sampleRate * channels * (bitDepth / 8), true)
+    view.setUint16(32, channels * (bitDepth / 8), true)
+    view.setUint16(34, bitDepth, true)
+    writeAscii(36, 'data')
+    view.setUint32(40, dataBytes, true)
+
+    const file = new File([buffer], 'river-take.wav', { type: 'audio/wav' })
+    const item = cloneSeedItems()[0]!
+    const asset = await createBrowserAudioReference(file, item.id)
+
+    expect(asset.container).toBe('wav')
+    expect(asset.durationMs).toBe(500)
+    expect(asset.sampleRateHz).toBe(48_000)
+    expect(asset.channels).toBe(2)
+    expect(asset.bitDepth).toBe(16)
+    expect(asset.ingestStatus).toBe('metadata_only')
+    releaseBrowserAudio(item.id, asset.id)
   })
 })

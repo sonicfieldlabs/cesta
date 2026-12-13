@@ -11,6 +11,7 @@ import {
 } from './takeStore.js'
 import { buildFieldRecordingFilename, wavParts, takeCapacity } from './wavEncoder.js'
 import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus.js'
+import { createRandomUuid } from '../../utils.js'
 
 export type CaptureFormat = 'wav' | 'webm'
 
@@ -442,7 +443,7 @@ export class FieldRecorderSession {
 
     if (options.format === 'wav' && this.workletNode) {
       if (takeStoreAvailable()) {
-        const takeId = crypto.randomUUID()
+        const takeId = createRandomUuid()
         try {
           this.lease = await beginStoredTake({
             id: takeId,

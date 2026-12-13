@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyActivityInheritance,
   applyBulkMetadata,
+  assertPreservedItemHistory,
   addCaptureEvent,
   addEditRecipe,
   addListeningAnnotation,
@@ -17,6 +18,7 @@ import {
   createItemDraft,
   createStableId,
   deriveItemKind,
+  DomainInvariantError,
   isStableId,
   removeAudioAsset,
   removeListeningRecord,
@@ -1061,5 +1063,146 @@ describe('Phase 2 media attachments and parametric EQ', () => {
       ],
     }
     expect(collectItemIssues(invalidItem).join(' ')).toContain('EQ')
+  })
+
+  it('validates controlled vocabulary values on optional template fields when populated', () => {
+    const base = draft()
+    const item = attachAudioAsset(base, audioAsset(base.id))
+    const template = createDefaultProjectTemplate(projectId, userId)
+    template.fields.push({
+      key: 'custom:habitat',
+      label: { en: 'Habitat', es: 'Hábitat' },
+      visible: true,
+      requirement: 'optional',
+      editableBy: 'participant',
+      vocabulary: [
+        { value: 'forest', label: { en: 'Forest', es: 'Bosque' } },
+        { value: 'river', label: { en: 'River', es: 'Río' } },
+      ],
+    })
+
+    // Empty optional field stays valid.
+    expect(
+      collectItemReadinessIssues(item, template, 'submission').some(
+        (issue) => issue.code === 'vocabulary_value_invalid',
+      ),
+    ).toBe(false)
+
+    // Populated optional field with out-of-vocabulary value is flagged.
+    const invalidOptional: Item = {
+      ...item,
+      customFields: { ...item.customFields, habitat: 'glacier' },
+    }
+    const issues = collectItemReadinessIssues(invalidOptional, template, 'submission')
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: 'vocabulary_value_invalid',
+        field: 'custom:habitat',
+      }),
+    )
+  })
+
+  it('protects preservation_master assets in persisted item history', () => {
+    const base = draft()
+    const master: AudioAsset = {
+      ...audioAsset(base.id),
+      role: 'preservation_master',
+    }
+    const saved = attachAudioAsset(base, master)
+    const stripped: Item = {
+      ...saved,
+      audioAssets: [],
+      derivedKind: undefined,
+      revision: saved.revision + 1,
+    }
+    let caught: unknown
+    try {
+      assertPreservedItemHistory(saved, stripped)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(DomainInvariantError)
+    expect((caught as DomainInvariantError).issues.join(' ')).toContain('Preservation Master')
+  })
+
+  it('refuses removeAudioAsset when referenced by an Edit Recipe or derived Audio Asset', () => {
+    const base = draft()
+    const source = audioAsset(base.id)
+    const withSource = attachAudioAsset(base, source)
+    const recipe = createEditRecipe(withSource, {
+      sourceAssetId: source.id,
+      name: 'Trimmed master',
+      operations: [{ type: 'trim', startMs: 0, endMs: 500 }],
+      output: { container: 'wav', sampleRatePolicy: 'preserve', channelPolicy: 'preserve' },
+      createdByUserId: userId,
+    })
+    const withRecipe = addEditRecipe(withSource, recipe)
+    expect(() => removeAudioAsset(withRecipe, source.id, withRecipe.revision)).toThrow(
+      /used by an Edit Recipe/,
+    )
+
+    const preview: AudioAsset = {
+      ...audioAsset(base.id),
+      id: createStableId(1_723_000_000_091),
+      role: 'web_preview',
+      sourceAssetId: source.id,
+    }
+    const withDerivative = attachAudioAsset(withSource, preview)
+    expect(() => removeAudioAsset(withDerivative, source.id, withDerivative.revision)).toThrow(
+      /used by a derived Asset/,
+    )
+  })
+
+  it('rejects duplicate IDs in reorderMediaAttachments', () => {
+    const base = draft()
+    const first: MediaAttachment = {
+      id: createStableId(1_723_000_000_092),
+      itemId: base.id,
+      kind: 'image',
+      originalFilename: 'a.jpg',
+      storageUri: 'browser-media://a',
+      mimeType: 'image/jpeg',
+      fileSizeBytes: 120,
+      sha256: 'b'.repeat(64),
+      visibility: 'project',
+      order: 0,
+      createdAt: '2026-08-09T00:00:00.000Z',
+    }
+    const second: MediaAttachment = {
+      ...first,
+      id: createStableId(1_723_000_000_093),
+      originalFilename: 'b.jpg',
+      order: 1,
+    }
+    const withTwo = addMediaAttachment(addMediaAttachment(base, first), second)
+    expect(() =>
+      reorderMediaAttachments(withTwo, [first.id, first.id], withTwo.revision),
+    ).toThrow(DomainInvariantError)
+  })
+
+  it('bumps item revision by exactly +1 when applyBulkMetadata combines activity inheritance and patches', () => {
+    const empty = draft()
+    const base = attachAudioAsset(empty, audioAsset(empty.id))
+    const walk: Activity = {
+      id: createStableId(1_723_000_000_094),
+      projectId,
+      title: { en: 'Morning Walk' },
+      defaultTags: ['walk'],
+      defaultVisibility: 'project',
+      createdByUserId: userId,
+      revision: 1,
+      createdAt: '2026-08-09T00:00:00.000Z',
+      updatedAt: '2026-08-09T00:00:00.000Z',
+    }
+    const updated = applyBulkMetadata(
+      base,
+      { activity: walk, addTags: ['dawn'], visibility: 'restricted' },
+      base.revision,
+      userId,
+    )
+    expect(updated.revision).toBe(base.revision + 1)
+    expect(updated.activityId).toBe(walk.id)
+    expect(updated.tags).toEqual(expect.arrayContaining(['walk', 'dawn']))
+    expect(updated.visibility).toBe('restricted')
   })
 })

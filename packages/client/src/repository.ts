@@ -524,6 +524,130 @@ function bytesToHex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+interface ProbedBrowserAudioMetadata {
+  container?: string
+  durationMs?: number
+  sampleRateHz?: number
+  channels?: number
+  bitDepth?: number
+}
+
+const MAX_BROWSER_DECODE_PROBE_BYTES = 64 * 1024 * 1024
+
+function readAscii4(view: DataView, offset: number): string {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  )
+}
+
+function inferAudioContainer(filename: string, mimeType: string): string | undefined {
+  const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/u)?.[1]
+  if (ext === 'wav' || ext === 'wave') return 'wav'
+  if (ext === 'flac') return 'flac'
+  if (ext === 'mp3') return 'mp3'
+  if (ext === 'ogg' || ext === 'oga' || ext === 'opus') return 'ogg'
+  if (ext === 'm4a' || ext === 'aac' || ext === 'mp4') return 'm4a'
+  if (ext === 'webm') return 'webm'
+  if (ext === 'aif' || ext === 'aiff') return 'aiff'
+  const lowerMime = mimeType.toLowerCase()
+  if (lowerMime.includes('wav')) return 'wav'
+  if (lowerMime.includes('flac')) return 'flac'
+  if (lowerMime.includes('mpeg') || lowerMime.includes('mp3')) return 'mp3'
+  if (lowerMime.includes('ogg') || lowerMime.includes('opus')) return 'ogg'
+  if (lowerMime.includes('mp4') || lowerMime.includes('m4a') || lowerMime.includes('aac'))
+    return 'm4a'
+  if (lowerMime.includes('webm')) return 'webm'
+  if (lowerMime.includes('aiff')) return 'aiff'
+  return undefined
+}
+
+function probeWavAudioMetadata(bytes: ArrayBuffer): ProbedBrowserAudioMetadata | undefined {
+  if (bytes.byteLength < 12) return undefined
+  const view = new DataView(bytes)
+  const riff = readAscii4(view, 0)
+  if ((riff !== 'RIFF' && riff !== 'RF64') || readAscii4(view, 8) !== 'WAVE') return undefined
+  let offset = 12
+  let channels = 0
+  let sampleRateHz = 0
+  let byteRate = 0
+  let blockAlign = 0
+  let bitDepth: number | undefined
+  let dataBytes: number | undefined
+  while (offset + 8 <= bytes.byteLength) {
+    const id = readAscii4(view, offset)
+    const size = view.getUint32(offset + 4, true)
+    const body = offset + 8
+    if (id === 'fmt ' && size >= 16 && body + 16 <= bytes.byteLength) {
+      let tag = view.getUint16(body, true)
+      channels = view.getUint16(body + 2, true)
+      sampleRateHz = view.getUint32(body + 4, true)
+      byteRate = view.getUint32(body + 8, true)
+      blockAlign = view.getUint16(body + 12, true)
+      const bitsPerSample = view.getUint16(body + 14, true)
+      if (tag === 0xfffe && size >= 40 && body + 40 <= bytes.byteLength) {
+        tag = view.getUint16(body + 24, true)
+      }
+      if ((tag === 1 || tag === 3) && bitsPerSample > 0) {
+        bitDepth = bitsPerSample
+      }
+    } else if (id === 'data') {
+      const remaining = Math.max(0, bytes.byteLength - body)
+      dataBytes = riff === 'RF64' && size === 0xffffffff ? remaining : Math.min(size, remaining)
+      if (sampleRateHz > 0) break
+    }
+    const nextOffset = body + size + (size % 2)
+    if (nextOffset <= offset) break
+    offset = nextOffset
+  }
+  if (channels < 1 || sampleRateHz < 1) return undefined
+  let durationMs: number | undefined
+  if (dataBytes !== undefined) {
+    if (blockAlign > 0) {
+      durationMs = Math.round((dataBytes / blockAlign / sampleRateHz) * 1000)
+    } else if (byteRate > 0) {
+      durationMs = Math.round((dataBytes / byteRate) * 1000)
+    }
+  }
+  return {
+    container: 'wav',
+    ...(durationMs !== undefined && durationMs > 0 ? { durationMs } : {}),
+    sampleRateHz,
+    channels,
+    ...(bitDepth ? { bitDepth } : {}),
+  }
+}
+
+async function probeBrowserAudioMetadata(
+  file: File,
+  bytes: ArrayBuffer,
+): Promise<ProbedBrowserAudioMetadata> {
+  const wav = probeWavAudioMetadata(bytes)
+  if (wav) return wav
+  const container = inferAudioContainer(file.name, file.type)
+  if (typeof AudioContext !== 'undefined' && bytes.byteLength <= MAX_BROWSER_DECODE_PROBE_BYTES) {
+    let context: AudioContext | undefined
+    try {
+      context = new AudioContext()
+      const decoded = await context.decodeAudioData(bytes.slice(0))
+      const durationMs = Math.round(decoded.duration * 1000)
+      return {
+        ...(container ? { container } : {}),
+        ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationMs } : {}),
+        ...(decoded.sampleRate > 0 ? { sampleRateHz: decoded.sampleRate } : {}),
+        ...(decoded.numberOfChannels > 0 ? { channels: decoded.numberOfChannels } : {}),
+      }
+    } catch {
+      // Unrecognized/corrupt audio or headless runtime: keep container hint and degrade gracefully.
+    } finally {
+      await context?.close().catch(() => undefined)
+    }
+  }
+  return container ? { container } : {}
+}
+
 /**
  * Stores the file in this browser profile and describes it as an original
  * Asset. Rejects (with a `BrowserStorageError`) when the bytes could not be
@@ -533,7 +657,11 @@ export async function createBrowserAudioReference(
   file: File,
   itemId: StableId,
 ): Promise<AudioAsset> {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  const bytes = await file.arrayBuffer()
+  const [digest, probed] = await Promise.all([
+    crypto.subtle.digest('SHA-256', bytes),
+    probeBrowserAudioMetadata(file, bytes),
+  ])
   const now = new Date().toISOString()
   const id = createStableId()
   await registerBrowserAudio(itemId, id, file)
@@ -544,8 +672,13 @@ export async function createBrowserAudioReference(
     originalFilename: file.name,
     storageUri: browserMediaUri(id),
     mimeType: file.type || 'application/octet-stream',
+    ...(probed.container ? { container: probed.container } : {}),
     fileSizeBytes: file.size,
     sha256: bytesToHex(new Uint8Array(digest)),
+    ...(probed.durationMs !== undefined ? { durationMs: probed.durationMs } : {}),
+    ...(probed.sampleRateHz !== undefined ? { sampleRateHz: probed.sampleRateHz } : {}),
+    ...(probed.channels !== undefined ? { channels: probed.channels } : {}),
+    ...(probed.bitDepth !== undefined ? { bitDepth: probed.bitDepth } : {}),
     embeddedMetadata: {},
     rawExtraction: {
       source: 'browser-file-reference',

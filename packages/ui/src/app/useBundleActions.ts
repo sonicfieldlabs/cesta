@@ -219,7 +219,7 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
           { ...PROJECT_BUNDLE_LIMITS, signal, onProgress },
         )
       })
-      setItems(await repository.list())
+      setItems(repository.reload ? await repository.reload() : await repository.list())
       setSelectedId(imported.items[0]?.id)
       const payloadCount = imported.descriptor.manifest.filter(
         (entry) => entry.kind === 'asset' || entry.kind === 'attachment',

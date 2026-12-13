@@ -59,10 +59,13 @@ export function MediaSurface({
     if (audio.error) failed()
     return () => audio.removeEventListener('error', failed)
   }, [audioUrl])
+  const lastSeekNonce = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (!seekRequest || !audioUrl) return
+    if (lastSeekNonce.current === seekRequest.nonce) return
     const audio = audioRef.current
     if (!audio) return
+    lastSeekNonce.current = seekRequest.nonce
     const targetSec = Math.max(0, seekRequest.ms / 1_000)
     const maxSec = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration
     audio.currentTime = maxSec > 0 ? Math.min(maxSec, targetSec) : targetSec
@@ -156,7 +159,9 @@ export function MediaSurface({
               {asset.bitDepth ? `${asset.bitDepth}-bit` : '—'} ·{' '}
               {asset.channels === 2
                 ? translate(locale, 'stereo')
-                : `${asset.channels ?? 0} ${translate(locale, 'channelsShort')}`}{' '}
+                : asset.channels && asset.channels > 0
+                  ? `${asset.channels} ${translate(locale, 'channelsShort')}`
+                  : '—'}{' '}
               · {formatDuration(asset.durationMs)}
             </span>
           </div>

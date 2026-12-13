@@ -271,6 +271,31 @@ describe('Cesta portable project bundles', () => {
     expect(imported.items[0]?.attachments).toEqual([attachment])
     expect(projectBundlePayload(imported, 'attachment', attachment.id)).toBeUndefined()
   })
+
+  it('preserves Activity defaultRights.downloadPolicy across Project Bundle round-trips', async () => {
+    const { item } = await itemWithSmallAsset()
+    const project = seedProjects.find((candidate) => candidate.id === item.projectId)!
+    const baseActivity = seedActivities.find((activity) => activity.projectId === project.id)!
+    const activityWithPolicy = {
+      ...baseActivity,
+      defaultRights: {
+        ...baseActivity.defaultRights,
+        downloadPolicy: 'preview_only' as const,
+      },
+    }
+    const created = await createProjectBundle({
+      bundleId,
+      contentMode: 'metadata_only',
+      project,
+      projectTemplate: seedProjectTemplates.find(
+        (candidate) => candidate.projectId === project.id,
+      )!,
+      activities: [activityWithPolicy],
+      items: [item],
+    })
+    const imported = await readProjectBundle(created.bytes, { acceptsAssetPayloads: false })
+    expect(imported.activities[0]?.defaultRights?.downloadPolicy).toBe('preview_only')
+  })
 })
 
 describe('Cesta public datasets', () => {

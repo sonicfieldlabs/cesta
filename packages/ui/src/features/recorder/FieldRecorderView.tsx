@@ -151,7 +151,13 @@ export function FieldRecorderView({
   const calibrationReadings = useRef<Array<number | null> | null>(null)
   const [take, setTake] = useState<FieldTake | null>(null)
   const [title, setTitle] = useState('')
-  const [projectId, setProjectId] = useState<StableId>(() => projects[0]?.id ?? ('' as StableId))
+  const [selectedProjectId, setProjectId] = useState<StableId>(
+    () => projects[0]?.id ?? ('' as StableId),
+  )
+  const projectId =
+    selectedProjectId && projects.some((project) => project.id === selectedProjectId)
+      ? selectedProjectId
+      : (projects[0]?.id ?? ('' as StableId))
   const [activityId, setActivityId] = useState('')
   const [notes, setNotes] = useState('')
   const [coordinates, setCoordinates] = useState<{
@@ -523,7 +529,7 @@ export function FieldRecorderView({
     if (review) {
       setCoordinates(review.coordinates)
       setNotes(review.notes)
-      const project = projects.find((p) => p.id === review.projectId)
+      const project = projects.find((p) => p.id === review.projectId) ?? projects[0]
       setProjectId(project?.id ?? ('' as StableId))
       setActivityId(
         activities.find((a) => a.id === review.activityId && a.projectId === project?.id)?.id ?? '',

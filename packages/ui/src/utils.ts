@@ -25,11 +25,29 @@ export function formatDuration(milliseconds?: number): string {
 
 export function formatDate(value: string | undefined, locale: Locale, short = false): string {
   if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.valueOf())) return '—'
   return new Intl.DateTimeFormat(localeTag(locale), {
     day: 'numeric',
     month: short ? 'short' : 'long',
     year: 'numeric',
-  }).format(new Date(value))
+  }).format(date)
+}
+
+/**
+ * Generates an RFC 4122 UUID string without requiring `crypto.randomUUID`
+ * (which browsers omit in non-secure HTTP contexts such as LAN workshops).
+ */
+export function createRandomUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 /**

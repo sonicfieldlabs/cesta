@@ -6,6 +6,7 @@ import type {
   ListeningExercise,
 } from './studyTypes.js'
 import type { Locale } from '@cesta/domain'
+import { createRandomUuid } from '../../utils.js'
 
 const CUSTOM_EXERCISES_STORAGE_KEY = 'cesta.study.customExercises.v1'
 
@@ -79,7 +80,7 @@ export function upsertCustomExercise(
 ): ListeningExercise[] {
   const state = readCustomExercises()
   const existing = state.available ? state.exercises : backup
-  const id = input.id?.trim() || `custom-${crypto.randomUUID()}`
+  const id = input.id?.trim() || `custom-${createRandomUuid()}`
   const previous = existing.find((entry) => entry.id === id)
   const language = input.language
   const written = (value: string, before?: BilingualString): BilingualString => {
@@ -116,7 +117,7 @@ export function upsertCustomExercise(
       if (!value && !old?.[other]) return
       if (old) used.add(position)
       rows.push(written(value, old))
-      keys.push((old && previousIds[position]) || key || crypto.randomUUID())
+      keys.push((old && previousIds[position]) || key || createRandomUuid())
     })
     before.forEach((row, i) => {
       if (!used.has(i) && row[other]) review.push(row)

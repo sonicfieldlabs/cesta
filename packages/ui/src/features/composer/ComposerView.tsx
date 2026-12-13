@@ -1887,30 +1887,6 @@ export function ComposerView({
                       </strong>
                     </div>
                   </div>
-                  {selectedCue?.kind === 'listening' &&
-                    selectedListeningLatest &&
-                    selectedListeningLatest.id !== selectedCue.listeningRecordId && (
-                      <div className="daw-listening-revision">
-                        <p>{translate(locale, 'thisCuePreservesAnEarlierListening')}</p>
-                        <button
-                          className="button button--quiet"
-                          type="button"
-                          onClick={() =>
-                            updateCue(selectedCue.id, (cue) =>
-                              cue.kind === 'listening'
-                                ? {
-                                    ...cue,
-                                    listeningRecordId: selectedListeningLatest.id,
-                                    sourceRevision: selectedListeningLatest.revision,
-                                  }
-                                : cue,
-                            )
-                          }
-                        >
-                          {translate(locale, 'relinkExplicitlyToCurrentVersion')}
-                        </button>
-                      </div>
-                    )}
                   <NumberField
                     label={translate(locale, 'time')}
                     value={selectedAutomation.timeMs / 1_000}
@@ -1992,6 +1968,30 @@ export function ComposerView({
                       </strong>
                     </div>
                   </div>
+                  {selectedCue?.kind === 'listening' &&
+                    selectedListeningLatest &&
+                    selectedListeningLatest.id !== selectedCue.listeningRecordId && (
+                      <div className="daw-listening-revision">
+                        <p>{translate(locale, 'thisCuePreservesAnEarlierListening')}</p>
+                        <button
+                          className="button button--quiet"
+                          type="button"
+                          onClick={() =>
+                            updateCue(selectedCue.id, (cue) =>
+                              cue.kind === 'listening'
+                                ? {
+                                    ...cue,
+                                    listeningRecordId: selectedListeningLatest.id,
+                                    sourceRevision: selectedListeningLatest.revision,
+                                  }
+                                : cue,
+                            )
+                          }
+                        >
+                          {translate(locale, 'relinkExplicitlyToCurrentVersion')}
+                        </button>
+                      </div>
+                    )}
                   <NumberField
                     label={translate(locale, 'composerStart')}
                     value={(selectedCue?.startMs ?? selectedSilence!.startMs) / 1_000}

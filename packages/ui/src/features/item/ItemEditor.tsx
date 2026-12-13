@@ -208,6 +208,9 @@ export function ItemEditor({
   const [institutionalCode, setInstitutionalCode] = useState(item.institutionalCode ?? '')
   const [rightsHolder, setRightsHolder] = useState(item.rights.rightsHolder ?? '')
   const [license, setLicense] = useState(normalizeLicense(item.rights.license))
+  const [customLicenseOpen, setCustomLicenseOpen] = useState(
+    () => !isLicenseId(normalizeLicense(item.rights.license)),
+  )
   const [consentStatus, setConsentStatus] = useState(item.rights.consentStatus)
   const [sensitivity, setSensitivity] = useState<Sensitivity>(item.rights.sensitivity)
   const [publicLocationPolicy, setPublicLocationPolicy] = useState<LocationPrivacy>(
@@ -271,7 +274,8 @@ export function ItemEditor({
     JSON.stringify(normalizedParticipants) !== JSON.stringify(item.participants ?? []) ||
     institutionalCode.trim() !== (item.institutionalCode ?? '') ||
     rightsHolder.trim() !== (item.rights.rightsHolder ?? '') ||
-    normalizeLicense(license) !== normalizeLicense(item.rights.license) ||
+    (normalizeLicense(license) || normalizeLicense(item.rights.license)) !==
+      normalizeLicense(item.rights.license) ||
     consentStatus !== item.rights.consentStatus ||
     sensitivity !== item.rights.sensitivity ||
     publicLocationPolicy !== item.rights.publicLocationPolicy ||
@@ -336,7 +340,9 @@ export function ItemEditor({
     setParticipantsText((item.participants ?? []).join(', '))
     setInstitutionalCode(item.institutionalCode ?? '')
     setRightsHolder(item.rights.rightsHolder ?? '')
-    setLicense(normalizeLicense(item.rights.license))
+    const normalizedLicense = normalizeLicense(item.rights.license)
+    setLicense(normalizedLicense)
+    setCustomLicenseOpen(!isLicenseId(normalizedLicense))
     setConsentStatus(item.rights.consentStatus)
     setSensitivity(item.rights.sensitivity)
     setPublicLocationPolicy(item.rights.publicLocationPolicy)
@@ -442,6 +448,9 @@ export function ItemEditor({
       const patch = capturePatch(captureEvent, currentUser.actorId, captureDraft, locale)
       next = updateCaptureEvent(next, captureEvent.id, patch, next.revision, currentUser.actorId)
     }
+    if (next.revision > item.revision + 1) {
+      next = { ...next, revision: item.revision + 1 }
+    }
     return next
   }
 
@@ -517,6 +526,9 @@ export function ItemEditor({
           new Date(record.updatedAt),
         )
       : addListeningRecord(next, record, new Date(record.updatedAt))
+    if (next.revision > item.revision + 1) {
+      next = { ...next, revision: item.revision + 1 }
+    }
     await saveAggregate(next, item.revision, translate(locale, 'savedLocally'))
   }
 
@@ -1663,7 +1675,7 @@ export function ItemEditor({
                       </p>
                       <code>{asset.sha256}</code>
                     </div>
-                    {asset.role === 'original' ? (
+                    {asset.role === 'original' || asset.role === 'preservation_master' ? (
                       <small>{translate(locale, 'preservedOriginal')}</small>
                     ) : referencedAssets?.has(asset.id) ||
                       item.listeningRecords.some(
@@ -1734,9 +1746,15 @@ export function ItemEditor({
                 <label className="field">
                   <span>{translate(locale, 'license')}</span>
                   <select
-                    value={isLicenseId(license) ? license : '__custom__'}
+                    value={!customLicenseOpen && isLicenseId(license) ? license : '__custom__'}
                     onChange={(event) => {
-                      if (event.target.value !== '__custom__') setLicense(event.target.value)
+                      if (event.target.value === '__custom__') {
+                        setCustomLicenseOpen(true)
+                        if (isLicenseId(license)) setLicense('')
+                      } else {
+                        setCustomLicenseOpen(false)
+                        setLicense(event.target.value)
+                      }
                     }}
                   >
                     {LICENSE_IDS.map((id) => (
@@ -1747,7 +1765,7 @@ export function ItemEditor({
                     <option value="__custom__">{translate(locale, 'customLicense')}</option>
                   </select>
                 </label>
-                {!isLicenseId(license) && (
+                {(customLicenseOpen || !isLicenseId(license)) && (
                   <label className="field">
                     <span>{translate(locale, 'itemCustomLicense')}</span>
                     <input value={license} onChange={(event) => setLicense(event.target.value)} />

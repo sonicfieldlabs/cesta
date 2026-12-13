@@ -91,13 +91,14 @@ export function AppRoutes() {
               <button
                 type="button"
                 className="button button--quiet"
-                onClick={() =>
+                onClick={() => {
+                  if (!localStateValueRef.current) return
                   downloadBytes(
                     new TextEncoder().encode(JSON.stringify(localStateValueRef.current)),
                     'private-cesta-recovery.json',
                     'application/json',
                   )
-                }
+                }}
               >
                 {translate(locale, 'downloadMyCopy')}
               </button>

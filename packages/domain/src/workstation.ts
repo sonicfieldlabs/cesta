@@ -315,6 +315,39 @@ export function collectWorkstationNoteIssues(note: WorkstationNote): string[] {
   if (!Number.isSafeInteger(note.revision) || note.revision < 1) {
     issues.push(`Workstation Note ${note.id} revision must be a positive integer.`)
   }
+  const attachments = note.attachments ?? []
+  const seenAttachmentIds = new Set<StableId>()
+  let coverCount = 0
+  for (const attachment of attachments) {
+    if (seenAttachmentIds.has(attachment.id)) {
+      issues.push(`Media Attachment ${attachment.id} is repeated.`)
+    }
+    seenAttachmentIds.add(attachment.id)
+    if (attachment.itemId !== note.id) {
+      issues.push(`Media Attachment ${attachment.id} points to a different Workstation Note.`)
+    }
+    if (!/^[a-f0-9]{64}$/i.test(attachment.sha256)) {
+      issues.push(`Media Attachment ${attachment.id} must preserve a complete SHA-256 checksum.`)
+    }
+    if (!Number.isSafeInteger(attachment.fileSizeBytes) || attachment.fileSizeBytes < 0) {
+      issues.push(`Media Attachment ${attachment.id} has an invalid file size.`)
+    }
+    if (!Number.isSafeInteger(attachment.order) || attachment.order < 0) {
+      issues.push(`Media Attachment ${attachment.id} order must be a non-negative integer.`)
+    }
+    if (
+      (attachment.width !== undefined &&
+        (!Number.isSafeInteger(attachment.width) || attachment.width <= 0)) ||
+      (attachment.height !== undefined &&
+        (!Number.isSafeInteger(attachment.height) || attachment.height <= 0))
+    ) {
+      issues.push(`Media Attachment ${attachment.id} dimensions must be positive integers.`)
+    }
+    if (attachment.isCover) coverCount += 1
+  }
+  if (coverCount > 1) {
+    issues.push(`Workstation Note ${note.id} cannot mark more than one Media Attachment as cover.`)
+  }
   return issues
 }
 

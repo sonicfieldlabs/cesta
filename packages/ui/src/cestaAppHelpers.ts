@@ -55,6 +55,7 @@ export function collectExistingIds(
     ids.add(item.id)
     for (const location of item.locations) ids.add(location.id)
     for (const asset of item.audioAssets) ids.add(asset.id)
+    for (const attachment of item.attachments ?? []) ids.add(attachment.id)
     for (const recipe of item.editRecipes ?? []) ids.add(recipe.id)
     for (const event of item.captureEvents) ids.add(event.id)
     for (const record of item.listeningRecords) {

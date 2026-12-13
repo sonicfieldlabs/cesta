@@ -370,21 +370,24 @@ export function collectItemReadinessIssues(
   }
 
   for (const field of template.fields) {
-    if (!requirementApplies(field.requirement, phase)) continue
+    const required = requirementApplies(field.requirement, phase)
     const value = metadataFieldValue(item, field.key)
     if (isMissingMetadata(value)) {
-      issues.push(
-        readinessIssue(
-          phase,
-          'required_field_missing',
-          field.key,
-          field.label,
-          `Required ${phase} field ${field.key} is missing.`,
-        ),
-      )
+      if (required) {
+        issues.push(
+          readinessIssue(
+            phase,
+            'required_field_missing',
+            field.key,
+            field.label,
+            `Required ${phase} field ${field.key} is missing.`,
+          ),
+        )
+      }
       continue
     }
     if (
+      required &&
       field.key === 'consentStatus' &&
       ['pending', 'unknown', 'withdrawn'].includes(String(value))
     ) {
@@ -1433,7 +1436,7 @@ export function applyBulkMetadata(
     }
   }
   if (Object.keys(patch).length === 0) return next
-  next = assertValidItem(revise(next, { ...patch, provenance }, now))
+  next = assertValidItem(revise({ ...next, revision: item.revision }, { ...patch, provenance }, now))
   return next
 }
 
@@ -1593,7 +1596,11 @@ export function reorderMediaAttachments(
   }
   const existing = item.attachments ?? []
   const byId = new Map(existing.map((candidate) => [candidate.id, candidate]))
-  if (orderedIds.length !== existing.length || orderedIds.some((id) => !byId.has(id))) {
+  if (
+    orderedIds.length !== existing.length ||
+    new Set(orderedIds).size !== existing.length ||
+    orderedIds.some((id) => !byId.has(id))
+  ) {
     throw new DomainInvariantError('Cannot reorder Media Attachments with mismatched IDs.', [
       `Expected ${existing.length} attachment IDs matching Item ${item.id}.`,
     ])
@@ -1681,6 +1688,20 @@ export function removeAudioAsset(
   if (referencedBy) {
     throw new DomainInvariantError('Cannot remove an Audio Asset used by a Listening Record.', [
       `Audio Asset ${assetId} is part of immutable Listening Record ${referencedBy.id}.`,
+    ])
+  }
+  const referencedByRecipe = item.editRecipes?.find((recipe) => recipe.sourceAssetId === assetId)
+  if (referencedByRecipe) {
+    throw new DomainInvariantError('Cannot remove an Audio Asset used by an Edit Recipe.', [
+      `Audio Asset ${assetId} is the source for Edit Recipe ${referencedByRecipe.id}.`,
+    ])
+  }
+  const referencedByDerivative = item.audioAssets.find(
+    (asset) => asset.id !== assetId && asset.sourceAssetId === assetId,
+  )
+  if (referencedByDerivative) {
+    throw new DomainInvariantError('Cannot remove an Audio Asset used by a derived Asset.', [
+      `Audio Asset ${assetId} is the source for Audio Asset ${referencedByDerivative.id}.`,
     ])
   }
   return assertValidItem(

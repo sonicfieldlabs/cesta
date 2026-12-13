@@ -33,7 +33,9 @@ export function assertPreservedItemHistory(previous: Item, next: Item): void {
         issues.push(`Listening Record ${record.id} is immutable history.`)
     }
   }
-  for (const asset of previous.audioAssets.filter((candidate) => candidate.role === 'original')) {
+  for (const asset of previous.audioAssets.filter(
+    (candidate) => candidate.role === 'original' || candidate.role === 'preservation_master',
+  )) {
     const replacement = next.audioAssets.find((candidate) => candidate.id === asset.id)
     for (const key of [
       'role',
@@ -43,7 +45,8 @@ export function assertPreservedItemHistory(previous: Item, next: Item): void {
       'originalFilename',
     ] as const) {
       if (!replacement || !sameArchiveValue(asset[key], replacement[key])) {
-        issues.push(`Original Asset ${asset.id} cannot be replaced or removed.`)
+        const label = asset.role === 'preservation_master' ? 'Preservation Master' : 'Original'
+        issues.push(`${label} Asset ${asset.id} cannot be replaced or removed.`)
         break
       }
     }

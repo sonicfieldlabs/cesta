@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import type { Item } from '@cesta/domain'
+import { describe, expect, it, vi } from 'vitest'
+import { createStableId, type Item } from '@cesta/domain'
 import {
+  createRandomUuid,
   currentListeningRecords,
   formatBytes,
+  formatDate,
   localDateKey,
   preservedOriginalBytes,
 } from '../src/utils.js'
+import { collectExistingIds } from '../src/cestaAppHelpers.js'
 
 describe('shared archive helpers', () => {
   it('keys dates by the local calendar day, not the UTC day', () => {
@@ -51,5 +54,41 @@ describe('shared archive helpers', () => {
       { audioAssets: [{ role: 'original', sha256: 'cc', fileSizeBytes: 25 }] },
     ] as unknown as Item[]
     expect(preservedOriginalBytes(items)).toBe(125)
+  })
+
+  it('returns an em-dash from formatDate when given an invalid date string', () => {
+    expect(formatDate(undefined, 'en')).toBe('—')
+    expect(formatDate('not-a-date', 'en')).toBe('—')
+    expect(formatDate('2026-08-15T12:00:00Z', 'en', true)).toContain('2026')
+  })
+
+  it('generates RFC 4122 UUIDs via getRandomValues when crypto.randomUUID is unavailable', () => {
+    const originalCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', {
+      getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
+    })
+    try {
+      const uuid = createRandomUuid()
+      expect(uuid).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('includes item attachment IDs in collectExistingIds for bundle collision checks', () => {
+    const attachmentId = createStableId(1_723_000_000_601)
+    const item = {
+      id: createStableId(1_723_000_000_600),
+      locations: [],
+      audioAssets: [],
+      attachments: [{ id: attachmentId }],
+      editRecipes: [],
+      captureEvents: [],
+      listeningRecords: [],
+    } as unknown as Item
+    const ids = collectExistingIds([], [], [], [item])
+    expect(ids.has(attachmentId)).toBe(true)
   })
 })

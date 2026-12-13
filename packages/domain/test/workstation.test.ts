@@ -191,6 +191,43 @@ describe('workstation record types', () => {
     expect(collectWorkstationNoteIssues({ ...note, body: '' })).toEqual([])
     expect(collectWorkstationNoteIssues(invalid).join(' ')).toContain('tags must be unique')
     expect(() => assertValidWorkstationNote(invalid)).toThrowError(DomainInvariantError)
+
+    const validAttachment = {
+      id: createStableId(1_723_000_000_250),
+      itemId: note.id,
+      kind: 'image' as const,
+      originalFilename: 'sketch.png',
+      storageUri: 'browser-media://sketch',
+      mimeType: 'image/png',
+      fileSizeBytes: 512,
+      sha256: 'c'.repeat(64),
+      visibility: 'private' as const,
+      order: 0,
+      isCover: true,
+      createdAt: '2026-08-12T12:00:00.000Z',
+    }
+    expect(collectWorkstationNoteIssues({ ...note, attachments: [validAttachment] })).toEqual([])
+
+    const badAttachmentsNote = {
+      ...note,
+      attachments: [
+        { ...validAttachment, sha256: 'not-a-hash', fileSizeBytes: -5, width: 0 },
+        {
+          ...validAttachment,
+          id: createStableId(1_723_000_000_251),
+          itemId: createStableId(1_723_000_000_252),
+          order: -1,
+          isCover: true,
+        },
+      ],
+    }
+    const attachmentIssues = collectWorkstationNoteIssues(badAttachmentsNote).join(' ')
+    expect(attachmentIssues).toContain('SHA-256 checksum')
+    expect(attachmentIssues).toContain('invalid file size')
+    expect(attachmentIssues).toContain('dimensions must be positive integers')
+    expect(attachmentIssues).toContain('points to a different Workstation Note')
+    expect(attachmentIssues).toContain('non-negative integer')
+    expect(attachmentIssues).toContain('more than one Media Attachment as cover')
   })
 })
 

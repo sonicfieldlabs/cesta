@@ -1,4 +1,5 @@
 import { describeStorageFailure, requestPersistentStorage } from '@cesta/client'
+import { createRandomUuid } from '../../utils.js'
 import type { LevelStatsSummary } from './levels.js'
 import type { FieldMarker } from './recorderEngine.js'
 
@@ -168,7 +169,7 @@ async function own(
 ): Promise<TakeLease> {
   const id = initial.id
   const unlock = await reserve(id)
-  const writer = crypto.randomUUID()
+  const writer = createRandomUuid()
   const renewal = () => ({ writer, expires: Date.now() + LEASE_MS, webLock: Boolean(unlock) })
   try {
     await withStore(

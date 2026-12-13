@@ -82,6 +82,7 @@ interface RightsData {
   publication_allowed?: boolean
   machine_processing_allowed?: boolean
   public_location_policy?: RightsRecord['publicLocationPolicy']
+  download_policy?: RightsRecord['downloadPolicy']
   notes?: string
 }
 
@@ -219,6 +220,7 @@ function serializeRights(rights: Partial<RightsRecord>): RightsData {
       ? { machine_processing_allowed: rights.machineProcessingAllowed }
       : {}),
     ...(rights.publicLocationPolicy ? { public_location_policy: rights.publicLocationPolicy } : {}),
+    ...(rights.downloadPolicy ? { download_policy: rights.downloadPolicy } : {}),
     ...(rights.notes ? { notes: rights.notes } : {}),
   }
 }
@@ -238,6 +240,7 @@ function deserializeRights(rights: RightsData): Partial<RightsRecord> {
     ...(rights.public_location_policy
       ? { publicLocationPolicy: rights.public_location_policy }
       : {}),
+    ...(rights.download_policy ? { downloadPolicy: rights.download_policy } : {}),
     ...(rights.notes ? { notes: rights.notes } : {}),
   }
 }

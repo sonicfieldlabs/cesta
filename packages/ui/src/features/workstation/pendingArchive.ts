@@ -1,4 +1,5 @@
 import type { LocalArchiveState, MediaRelease } from '@cesta/client'
+import { createRandomUuid } from '../../utils.js'
 
 export interface PendingArchive {
   writer?: string
@@ -22,13 +23,13 @@ function storage(): Storage | undefined {
 export function pendingTabId(): string {
   try {
     if (window.name.startsWith('cesta-pending:')) return window.name.slice('cesta-pending:'.length)
-    const created = crypto.randomUUID()
+    const created = createRandomUuid()
     // window.name survives a reload but is not copied from the opener's
     // sessionStorage into a second tab. Keep an existing host-provided name.
     if (!window.name) window.name = `cesta-pending:${created}`
     return created
   } catch {
-    return crypto.randomUUID()
+    return createRandomUuid()
   }
 }
 
@@ -126,7 +127,7 @@ export function prunePendingArchives(
       if (!raw) continue
       // Stale copies can contain the only copy of an edit. Retire them from
       // automatic replay but keep them discoverable for explicit recovery.
-      store.setItem(entryKey.replace(PREFIX, CONFLICT_PREFIX) + '.' + crypto.randomUUID(), raw)
+      store.setItem(entryKey.replace(PREFIX, CONFLICT_PREFIX) + '.' + createRandomUuid(), raw)
       store.removeItem(entryKey)
     }
   } catch {

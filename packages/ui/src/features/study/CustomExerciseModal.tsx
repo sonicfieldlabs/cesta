@@ -15,6 +15,7 @@ import type {
 } from './studyTypes.js'
 import { translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { createRandomUuid } from '../../utils.js'
 
 export interface CustomExerciseModalProps {
   initial?: ListeningExercise
@@ -291,7 +292,7 @@ export function CustomExerciseModal({
 }
 
 type Row = { id: string; value: string; other: string }
-const newRow = (): Row => ({ id: crypto.randomUUID(), value: '', other: '' })
+const newRow = (): Row => ({ id: createRandomUuid(), value: '', other: '' })
 function makeRows(
   values: BilingualString[] | undefined,
   ids: string[] | undefined,
