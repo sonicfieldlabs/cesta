@@ -17,13 +17,13 @@
     "@cesta/export": "workspace:*",
     "@cesta/integrations": "workspace:*",
     "@cesta/server": "workspace:*",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.9",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@cesta/client": "workspace:*",
     "@cesta/testing": "workspace:*",
     "@types/pg": "^8.23.1",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }
