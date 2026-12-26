@@ -6,6 +6,7 @@ interface ConfirmDeleteButtonProps {
   locale: Locale
   label: string
   className?: string
+  disabled?: boolean
   children: ReactNode
   onConfirm: () => void
 }
@@ -19,6 +20,7 @@ export function ConfirmDeleteButton({
   locale,
   label,
   className,
+  disabled,
   children,
   onConfirm,
 }: ConfirmDeleteButtonProps) {
@@ -34,6 +36,7 @@ export function ConfirmDeleteButton({
   return (
     <button
       type="button"
+      disabled={disabled}
       className={className}
       data-confirming={arming || undefined}
       aria-label={arming ? confirmLabel : label}

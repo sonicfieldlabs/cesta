@@ -4,6 +4,7 @@ import { captureDefaults } from '@cesta/domain'
 import type { Activity, Item, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { formatDate, projectName } from '../../utils.js'
+import { useFormDraft } from '../../components/draftGuard.js'
 
 export function ActivitiesView({
   activities,
@@ -33,6 +34,19 @@ export function ActivitiesView({
     selectedProjectId && projects.some((project) => project.id === selectedProjectId)
       ? selectedProjectId
       : projects[0]?.id
+  function resetDraft() {
+    setAudience(undefined)
+    setSelectedProjectId(projects[0]?.id)
+    setTitle('')
+    setAdding(false)
+  }
+  const defaultAudience = captureDefaults(projects.find((p) => p.id === projectId)).visibility
+  const draft = useFormDraft(
+    locale,
+    adding &&
+      Boolean(title || (audience && audience !== defaultAudience) || projectId !== projects[0]?.id),
+    resetDraft,
+  )
   return (
     <section
       className={embedded ? 'inbox-activities activities-page' : 'standard-page activities-page'}
@@ -62,13 +76,13 @@ export function ActivitiesView({
       {adding && projectId && (
         <form
           className="inline-create"
+          onKeyDown={draft.escape}
+          onFocusCapture={draft.rememberField}
           onSubmit={(event) => {
             event.preventDefault()
             if (title.trim()) {
               onCreate(title.trim(), projectId, audience)
-              setAudience(undefined)
-              setTitle('')
-              setAdding(false)
+              resetDraft()
             }
           }}
         >
@@ -92,20 +106,18 @@ export function ActivitiesView({
           <label className="field">
             {translate(locale, 'visibility')}
             <select
-              value={
-                audience ?? captureDefaults(projects.find((p) => p.id === projectId)).visibility
-              }
+              value={audience ?? defaultAudience}
               onChange={(e) => setAudience(e.target.value as 'private' | 'project')}
             >
               <option value="private">{translate(locale, 'private')}</option>
               <option value="project">{translate(locale, 'project')}</option>
             </select>
           </label>
-          <button className="button button--primary" type="submit">
+          <button className="button button--primary" type="submit" disabled={!title.trim()}>
             {translate(locale, 'createActivity')}
           </button>
-          <button className="text-button" type="button" onClick={() => setAdding(false)}>
-            {translate(locale, 'close')}
+          <button className="text-button" type="button" onClick={draft.close}>
+            {translate(locale, draft.dirty ? 'discardDraft' : 'close')}
           </button>
         </form>
       )}

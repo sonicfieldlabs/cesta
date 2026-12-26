@@ -789,6 +789,21 @@ describe('Milestone 6 project readiness', () => {
     })
   })
 
+  it('does not attribute inherited consent or publication to someone editing rights notes', () => {
+    const item = draft()
+    const rights = { ...item.rights, consentStatus: 'granted' as const, publicationAllowed: true }
+    const edited = updateItem(
+      { ...item, rights },
+      { rights: { ...rights, notes: 'Check original agreement' } },
+      item.revision,
+      new Date(),
+      userId,
+    )
+    expect(edited.provenance['/rights/notes']?.acceptedByUser).toBe(true)
+    expect(edited.provenance['/rights/publicationAllowed']).toBeUndefined()
+    expect(edited.provenance['/rights/consentStatus']).toBeUndefined()
+  })
+
   it('validates bilingual template labels and publication rights independently', () => {
     const template = requiredTemplate()
     const invalidTemplate = {

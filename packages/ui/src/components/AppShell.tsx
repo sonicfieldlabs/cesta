@@ -113,7 +113,7 @@ export function AppShell({
       </a>
       <aside className="side-rail" aria-label={translate(locale, 'primaryNavigation')}>
         <span className="wordmark">Cesta</span>
-        <nav className="side-navigation">
+        <nav className="side-navigation" aria-label={translate(locale, 'primaryNavigation')}>
           {groups.map((group) => (
             <div className="nav-group" key={group.label}>
               <span className="nav-group-label">{group.label}</span>
@@ -150,7 +150,7 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="mobile-topbar">
+      <header className="mobile-topbar" aria-label={translate(locale, 'workstation')}>
         <span className="wordmark">Cesta</span>
         <button
           type="button"
@@ -163,7 +163,7 @@ export function AppShell({
             {profileInitials(contributorName)}
           </span>
         </button>
-      </div>
+      </header>
 
       <main className="app-main" id="cesta-main-content" tabIndex={-1}>
         {children}

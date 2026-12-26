@@ -1,7 +1,17 @@
 import { Bird, Download, MapPin, RotateCcw, Save, Trash2 } from 'lucide-react'
 import type { RefObject } from 'react'
-import type { Activity as CestaActivity, Locale, Project, StableId } from '@cesta/domain'
+import type {
+  Activity as CestaActivity,
+  Locale,
+  LocationPrivacy,
+  Project,
+  StableId,
+} from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
+import { localeTag } from '../../utils.js'
+import { CaptureAudienceFields } from '../create/CaptureAudienceFields.js'
+import type { CaptureAudience, CaptureVisibility } from '../create/captureAudience.js'
+import type { useTakeLocation } from './useTakeLocation.js'
 import { FocusedAudio } from '../../playback/FocusedAudio.js'
 import type { BirdnetAnalysisResult } from '../bioacoustics/birdnetLogic.js'
 import { birdnetAnalysisAvailable } from '../bioacoustics/birdnetManifest.js'
@@ -24,9 +34,13 @@ export interface RecorderReviewPanelProps {
   onActivityChange: (id: string) => void
   notes: string
   onNotesChange: (value: string) => void
-  coordinates: { lat: number; lng: number; accuracyM?: number } | null | undefined
-  locating: boolean
-  onCaptureGps: () => void
+  audience: CaptureAudience
+  activityLimit: boolean
+  audienceLimit: CaptureVisibility
+  onAudienceChange: (audience: CaptureAudience) => void
+  locationPolicy: LocationPrivacy
+  location: ReturnType<typeof useTakeLocation>
+  onSaveWithoutLocation: () => void
   birdnetInstalled: boolean
   machineAllowed: boolean
   onMachineAllowedChange: (allowed: boolean) => void
@@ -55,9 +69,13 @@ export function RecorderReviewPanel({
   onActivityChange,
   notes,
   onNotesChange,
-  coordinates,
-  locating,
-  onCaptureGps,
+  audience,
+  activityLimit,
+  audienceLimit,
+  onAudienceChange,
+  locationPolicy,
+  location,
+  onSaveWithoutLocation,
   birdnetInstalled,
   machineAllowed,
   onMachineAllowedChange,
@@ -70,6 +88,9 @@ export function RecorderReviewPanel({
   onUpdateMarkerLabel,
   onRemoveMarker,
 }: RecorderReviewPanelProps) {
+  const { coordinates, previous, locating } = location
+  const fix = coordinates ?? previous
+  const disabled = saving || birdnetRunning || !title.trim() || !projectId
   return (
     <section className="recorder-panel recorder-review">
       <div className="section-heading">
@@ -171,6 +192,7 @@ export function RecorderReviewPanel({
         <label className="field">
           <span>{translate(locale, 'project')}</span>
           <select
+            disabled={saving}
             value={projectId}
             onChange={(event) => onProjectChange(event.target.value as StableId)}
           >
@@ -183,7 +205,11 @@ export function RecorderReviewPanel({
         </label>
         <label className="field">
           <span>{translate(locale, 'activity')}</span>
-          <select value={activityId} onChange={(event) => onActivityChange(event.target.value)}>
+          <select
+            disabled={saving}
+            value={activityId}
+            onChange={(event) => onActivityChange(event.target.value)}
+          >
             <option value="">—</option>
             {activities
               .filter((activity) => activity.projectId === projectId)
@@ -199,16 +225,49 @@ export function RecorderReviewPanel({
           <button
             type="button"
             className="button button--quiet"
-            disabled={locating}
-            onClick={onCaptureGps}
+            disabled={locating || saving || birdnetRunning}
+            onClick={location.capture}
           >
             <MapPin aria-hidden="true" />
-            {locating
-              ? translate(locale, 'locating')
-              : coordinates
-                ? `${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)}`
-                : translate(locale, 'useCurrentLocation')}
+            {translate(locale, 'useCurrentLocation')}
           </button>
+          <div role="status">
+            {locating && <p>{translate(locale, 'locating')}</p>}
+            {fix && (
+              <p>
+                {translate(
+                  locale,
+                  coordinates ? 'recorderLocationSelected' : 'recorderLocationPrevious',
+                )}{' '}
+                · {fix.lat.toFixed(5)}, {fix.lng.toFixed(5)} ·{' '}
+                {fix.accuracyM !== undefined && <>±{fix.accuracyM} m · </>}
+                {fix.capturedAt
+                  ? new Date(fix.capturedAt).toLocaleString(localeTag(locale))
+                  : translate(locale, 'recorderLocationUnknownTime')}
+              </p>
+            )}
+            {coordinates && (
+              <p>
+                {translate(locale, 'recorderLocationPolicy', {
+                  policy: translate(
+                    locale,
+                    locationPolicy === 'area_only' ? 'areaOnly' : locationPolicy,
+                  ),
+                })}
+              </p>
+            )}
+          </div>
+          {location.error && <small role="alert">{translate(locale, location.error)}</small>}
+          {(fix || locating) && (
+            <button
+              type="button"
+              className="button button--quiet"
+              disabled={saving || birdnetRunning}
+              onClick={() => location.reset()}
+            >
+              {translate(locale, 'recorderRemoveLocation')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -221,6 +280,19 @@ export function RecorderReviewPanel({
           placeholder={translate(locale, 'fieldContextPlaceholder')}
         />
       </label>
+
+      <div className="recorder-config-grid">
+        <CaptureAudienceFields
+          locale={locale}
+          className="field"
+          activity={activityLimit}
+          limit={audienceLimit}
+          audience={audience}
+          onChange={onAudienceChange}
+          disabled={saving}
+          hasRecord={Boolean(notes.trim() || take.markers.length)}
+        />
+      </div>
 
       <div className="recorder-review__actions">
         {birdnetAnalysisAvailable() && birdnetInstalled && (
@@ -247,10 +319,20 @@ export function RecorderReviewPanel({
             </button>
           </>
         )}
+        {(locating || coordinates) && (
+          <button
+            type="button"
+            className="button button--quiet"
+            disabled={disabled}
+            onClick={onSaveWithoutLocation}
+          >
+            {translate(locale, 'recorderSaveWithoutLocation')}
+          </button>
+        )}
         <button
           type="button"
           className="button button--primary"
-          disabled={saving || birdnetRunning || !title.trim() || !projectId}
+          disabled={disabled || locating}
           onClick={onSave}
         >
           <Save aria-hidden="true" />

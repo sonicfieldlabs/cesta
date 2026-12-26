@@ -1161,7 +1161,10 @@ function markChangedFields(
   const provenance = { ...item.provenance }
   for (const key of Object.keys(changes) as Array<keyof typeof changes>) {
     if (key === 'rights') {
-      for (const rightKey of Object.keys(changes.rights ?? {})) {
+      for (const rightKey of Object.keys(changes.rights ?? {}) as (keyof RightsRecord)[]) {
+        // The editor submits the full rights record. Editing the licence or
+        // notes is not individual approval of an unchanged imported grant.
+        if (changes.rights?.[rightKey] === item.rights[rightKey]) continue
         provenance[`/rights/${pointerSegment(rightKey)}`] = userProvenance(
           actorId,
           'metadata_editor',

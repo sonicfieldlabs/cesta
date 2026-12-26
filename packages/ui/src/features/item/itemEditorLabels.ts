@@ -9,6 +9,7 @@ import {
   type StableId,
   type UserProfile,
 } from '@cesta/domain'
+import { ScoreReferenceError } from '@cesta/client'
 import { translate, type MessageKey } from '@cesta/i18n'
 
 export const RECORDING_CATEGORIES: readonly RecordingCategory[] = [
@@ -138,6 +139,9 @@ export function editorErrorMessage(
   locale: Locale,
   fallback: MessageKey = 'unableToSaveItem',
 ): string {
+  if (caught instanceof ScoreReferenceError) {
+    return translate(locale, 'scoreSourcesConflict') + ' ' + caught.scores.join(' · ')
+  }
   if (caught instanceof ItemChangedElsewhereError || caught instanceof RevisionConflictError) {
     return translate(locale, 'itemChangedElsewhere')
   }

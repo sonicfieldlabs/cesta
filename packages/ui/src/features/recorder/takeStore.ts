@@ -1,5 +1,6 @@
 import { describeStorageFailure, openPooledDatabase, requestPersistentStorage } from '@cesta/client'
 import { createRandomUuid } from '../../utils.js'
+import type { CaptureAudience } from '../create/captureAudience.js'
 import type { LevelStatsSummary } from './levels.js'
 import type { FieldMarker } from './recorderEngine.js'
 
@@ -43,12 +44,20 @@ const CHUNKS = 'chunks'
 
 export type StoredTakeStatus = 'recording' | 'stopped'
 
-export interface TakeReview {
+export interface TakeCoordinates {
+  lat: number
+  lng: number
+  accuracyM?: number
+  /** ISO time of the fix, absent on older recovery copies. */
+  capturedAt?: string
+}
+
+export interface TakeReview extends CaptureAudience {
   title: string
   notes: string
   projectId: string
   activityId: string
-  coordinates: { lat: number; lng: number; accuracyM?: number } | null
+  coordinates: TakeCoordinates | null
 }
 export interface StoredTake {
   review?: TakeReview

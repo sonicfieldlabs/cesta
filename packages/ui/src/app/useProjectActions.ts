@@ -12,6 +12,7 @@ import {
 } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { serializeWorkstationState } from '../features/workstation/index.js'
+import { newProjectSlug } from '../features/projects/projectSlug.js'
 import { createEphemeralWorkstationState } from './archiveHelpers.js'
 import type { ArchiveCore } from './useArchiveCore.js'
 import type { LocalArchivePersistence } from './useLocalArchivePersistence.js'
@@ -68,15 +69,11 @@ export function useProjectActions(
     const owner = localContributor
     if (!owner) return
     const now = new Date().toISOString()
+    const id = createStableId()
     const project: Project = {
-      id: createStableId(),
+      id,
       workspaceId: workspace.id,
-      slug: (value.title.en ?? value.title.es ?? 'project')
-        .toLocaleLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, ''),
+      slug: newProjectSlug(value.title, id, projects),
       title: value.title,
       ...(value.description ? { description: value.description } : {}),
       status: 'active',

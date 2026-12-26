@@ -7,6 +7,7 @@ import {
   type Locale,
   type StableId,
 } from '@cesta/domain'
+import { reviewedVisibility } from '../create/captureAudience.js'
 import { bilingualText } from './studyTypes.js'
 import type { ExerciseResponsePayload } from './studyTypes.js'
 
@@ -41,7 +42,7 @@ export function buildExerciseListeningRecord({
     listenedAt: situatedNow(now),
     method: payload.method,
     ...(payload.conditions ? { context: payload.conditions } : {}),
-    visibility: item.visibility,
+    visibility: reviewedVisibility(item.visibility, payload.recordVisibility),
     epistemicSummary: ['heard', 'response'],
     statements: [],
     annotations: [],

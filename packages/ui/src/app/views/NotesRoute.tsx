@@ -4,6 +4,8 @@ import { NotesView } from '../lazyViews.js'
 export function NotesRoute() {
   const {
     workspace,
+    archiveScope,
+    pendingWriter,
     localLibrary,
     attachNativeFileToItem,
     localContributor,
@@ -16,6 +18,9 @@ export function NotesRoute() {
   } = useArchive()
   return (
     <NotesView
+      key={archiveScope ?? workspace.id}
+      recoveryScope={archiveScope ?? workspace.id}
+      recoveryWriter={pendingWriter}
       projects={projects}
       attachFile={
         localLibrary?.mode === 'native'

@@ -16,6 +16,9 @@ import {
 } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
+import { useDraftGuard } from '../../components/draftGuard.js'
+import { pendingTabId } from '../workstation/pendingArchive.js'
+import { downloadNoteDraft, noteRecovery, type NoteDraft } from './noteRecovery.js'
 import { localeTag } from '../../utils.js'
 import { AttachmentsPanel } from '../item/AttachmentsPanel.js'
 
@@ -25,6 +28,8 @@ export interface NotesViewProps {
   projects: Project[]
   locale: Locale
   workspaceId?: StableId
+  recoveryScope?: string
+  recoveryWriter?: string
   createdByUserId?: StableId
   notes?: WorkstationNote[]
   activeNoteId?: StableId
@@ -40,6 +45,8 @@ export function NotesView({
   projects,
   locale,
   workspaceId,
+  recoveryScope,
+  recoveryWriter,
   createdByUserId,
   notes: controlledNotes,
   activeNoteId,
@@ -56,7 +63,17 @@ export function NotesView({
     controlledNotes ? [] : loadLegacyNotes(locale),
   )
   const notes = controlledNotes ?? localNotes
-  const [localActiveId, setLocalActiveId] = useState<StableId | ''>(() => notes[0]?.id ?? '')
+  const [recovery] = useState(() =>
+    noteRecovery(
+      recoveryScope ?? workspaceId ?? notes[0]?.workspaceId ?? 'notes',
+      recoveryWriter ?? pendingTabId(),
+    ),
+  )
+  const [copies, setCopies] = useState(recovery.otherCopies)
+  const [draft, setDraft] = useState<NoteDraft | undefined>(recovery.load)
+  const [localActiveId, setLocalActiveId] = useState<StableId | ''>(
+    () => draft?.id ?? notes[0]?.id ?? '',
+  )
   const activeId = activeNoteId ?? localActiveId
   const [view, setView] = useState<'write' | 'preview' | 'split'>('split')
   const editorRef = useRef<HTMLTextAreaElement>(null)
@@ -69,13 +86,9 @@ export function NotesView({
   // Keystrokes edit a local draft; the shared workstation state receives one
   // debounced commit per edit burst, so the whole app does not re-render per
   // keystroke and note revisions count edit sessions rather than characters.
-  const [draft, setDraft] = useState<{
-    id: StableId
-    title: string
-    body: string
-    baseRevision: number
-  }>()
-  const [draftConflict, setDraftConflict] = useState('')
+  const [draftConflict, setDraftConflict] = useState(Boolean(draft))
+  const conflicted = useRef(draftConflict)
+  const [storageFailed, setStorageFailed] = useState(false)
   const draftRef = useRef(draft)
   const updateNoteRef = useRef(onUpdateNote)
   useEffect(() => {
@@ -90,6 +103,7 @@ export function NotesView({
     }
     const pending = draftRef.current
     if (!pending) return true
+    if (conflicted.current) return false
     if (updateNoteRef.current) {
       try {
         updateNoteRef.current(
@@ -99,16 +113,16 @@ export function NotesView({
         )
         draftRef.current = undefined
         setDraft(undefined)
-        setDraftConflict('')
         return true
-      } catch (caught) {
-        setDraftConflict(
-          caught instanceof Error ? caught.message : 'This Note changed in another tab.',
-        )
+      } catch {
+        conflicted.current = true
+        setDraftConflict(true)
+        setStorageFailed(!recovery.store(pending))
         return false
       }
     }
     draftRef.current = undefined
+    setDraft(undefined)
     setLocalNotes((current) =>
       current.map((note) =>
         note.id === pending.id
@@ -123,7 +137,16 @@ export function NotesView({
       ),
     )
     return true
-  }, [])
+  }, [recovery])
+
+  useDraftGuard(Boolean(draft), undefined, false, () => {
+    if (commitDraft()) return true
+    const saved = !!draftRef.current && recovery.store(draftRef.current)
+    setStorageFailed(!saved)
+    if (saved && window.confirm(translate(locale, 'leaveNoteDraft'))) return true
+    editorRef.current?.focus()
+    return false
+  })
 
   useEffect(() => {
     const flush = () => commitDraft()
@@ -139,7 +162,7 @@ export function NotesView({
   const displayBody = draft && active && draft.id === active.id ? draft.body : (active?.body ?? '')
 
   function editDraft(update: Partial<{ title: string; body: string }>) {
-    if (!active) return
+    if (!active || (draft && draft.id !== active.id)) return
     const activeNote = active
     const current = draftRef.current ?? draft
     const next = {
@@ -152,6 +175,10 @@ export function NotesView({
     }
     draftRef.current = next
     setDraft(next)
+    if (conflicted.current) {
+      setStorageFailed(!recovery.store(next))
+      return
+    }
     if (commitTimer.current !== undefined) window.clearTimeout(commitTimer.current)
     commitTimer.current = window.setTimeout(commitDraft, 350)
   }
@@ -250,42 +277,40 @@ export function NotesView({
     })
   }
 
-  if (!active) return null
+  const detached = draft && draft.id !== active?.id
+  const conflict = draftConflict && draft && (
+    <div className="notes-draft-conflict" role="alert">
+      <p>{translate(locale, detached ? 'noteDraftRemoved' : 'noteDraftChanged')}</p>
+      {storageFailed && <p>{translate(locale, 'noteDraftStorageFailed')}</p>}
+      {detached && <pre>{draft.title + '\n' + draft.body}</pre>}
+      <button type="button" onClick={() => downloadNoteDraft(draft)}>
+        {translate(locale, 'downloadMyDraft')}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const stored = recovery.load()
+          if (stored && !recovery.clear(stored)) {
+            setStorageFailed(true)
+            return
+          }
+          draftRef.current = undefined
+          conflicted.current = false
+          setDraft(undefined)
+          setDraftConflict(false)
+          setStorageFailed(false)
+        }}
+      >
+        {translate(locale, detached ? 'discardDraft' : 'loadSavedNote')}
+      </button>
+    </div>
+  )
+
+  if (!active) return conflict || null
 
   return (
     <section className="notes-page">
-      {draftConflict && (
-        <div className="notes-draft-conflict" role="alert">
-          <p>{draftConflict}</p>
-          <button
-            type="button"
-            onClick={() => {
-              const pending = draftRef.current
-              if (!pending) return
-              const url = URL.createObjectURL(
-                new Blob([JSON.stringify(pending, null, 2)], { type: 'application/json' }),
-              )
-              const link = document.createElement('a')
-              link.href = url
-              link.download = `cesta-note-conflict-${pending.id.slice(-8)}.json`
-              link.click()
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-            }}
-          >
-            {translate(locale, 'downloadMyDraft')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              draftRef.current = undefined
-              setDraft(undefined)
-              setDraftConflict('')
-            }}
-          >
-            {translate(locale, 'loadSavedNote')}
-          </button>
-        </div>
-      )}
+      {conflict}
       <aside className="notes-index" aria-label={translate(locale, 'notes')}>
         <div className="notes-index-heading">
           <div>
@@ -296,6 +321,29 @@ export function NotesView({
             <FilePlus2 aria-hidden="true" />
           </button>
         </div>
+        {copies.length > 0 && (
+          <details>
+            <summary>{translate(locale, 'otherNoteDrafts')}</summary>
+            {copies.map((copy) => (
+              <div key={copy.key}>
+                <strong>{copy.draft.title || translate(locale, 'untitledNote')}</strong>
+                <button type="button" onClick={() => downloadNoteDraft(copy.draft)}>
+                  {translate(locale, 'downloadMyDraft')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!window.confirm(translate(locale, 'confirmDiscardNoteDraft'))) return
+                    recovery.clear(copy.draft, copy.key)
+                    setCopies(recovery.otherCopies())
+                  }}
+                >
+                  {translate(locale, 'discardDraft')}
+                </button>
+              </div>
+            ))}
+          </details>
+        )}
         <div className="notes-list">
           {notes.map((note) => (
             <button
@@ -320,10 +368,12 @@ export function NotesView({
 
       <div className="notes-workspace">
         <header className="notes-header">
+          <h2 className="sr-only">{displayTitle || translate(locale, 'untitledNote')}</h2>
           <div>
             <span className="eyebrow">Markdown</span>
             <input
               aria-label={translate(locale, 'noteTitle')}
+              readOnly={detached}
               value={displayTitle}
               onChange={(event) => editDraft({ title: event.target.value })}
             />
@@ -332,6 +382,7 @@ export function NotesView({
             <span>{translate(locale, 'project')}</span>
             <select
               aria-label={translate(locale, 'linkedProject')}
+              disabled={draftConflict}
               value={active.projectId ?? ''}
               onChange={(event) =>
                 updateActive(
@@ -422,6 +473,7 @@ export function NotesView({
             <textarea
               ref={editorRef}
               aria-label={translate(locale, 'noteContent')}
+              readOnly={detached}
               value={displayBody}
               onChange={(event) => editDraft({ body: event.target.value })}
               placeholder={translate(locale, 'listeningWriteHere')}
@@ -502,10 +554,18 @@ export function NotesView({
 }
 
 function MarkdownPreview({ source }: { source: string }) {
+  let level = 2
   return source.split('\n').map((line, index) => {
-    if (line.startsWith('### ')) return <h3 key={index}>{renderInline(line.slice(4))}</h3>
-    if (line.startsWith('## ')) return <h2 key={index}>{renderInline(line.slice(3))}</h2>
-    if (line.startsWith('# ')) return <h1 key={index}>{renderInline(line.slice(2))}</h1>
+    const heading = /^#{1,3} /u.exec(line)?.[0]
+    if (heading) {
+      level = Math.min(level + 1, heading.length + 1)
+      const Heading = `h${level}` as 'h3' | 'h4' | 'h5'
+      return (
+        <Heading data-depth={heading.length - 1} key={index}>
+          {renderInline(line.slice(heading.length))}
+        </Heading>
+      )
+    }
     if (/^[-*]\s/u.test(line))
       return (
         <div className="markdown-list-item" key={index}>

@@ -1,8 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { updateItem, createStableId } from '@cesta/domain'
-import { cloneSeedItems, seedActivities, seedProjects, seedUsers } from '@cesta/testing'
+import {
+  cloneSeedItems,
+  seedActivities,
+  seedProjects,
+  seedUsers,
+  seedWorkspace,
+} from '@cesta/testing'
+import { InMemoryItemRepository } from '@cesta/client'
+import { CestaApp } from '../src/CestaApp.js'
+import * as helpers from '../src/cestaAppHelpers.js'
 import { ItemEditor } from '../src/features/item/ItemEditor.js'
 
 it('keeps a stale form from rebasing its fields over an edit from another tab', async () => {
@@ -106,4 +115,69 @@ it('saves the visible metadata before marking an Item ready for local review', a
   await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
   expect(onSave.mock.calls[0]?.[0].title).toBe('Visible revised title')
   expect(onSubmit.mock.calls[0]?.[0].title).toBe('Visible revised title')
+})
+
+it('keeps a subscribed editor and its private draft through deletion and same-ID restoration', async () => {
+  const item = cloneSeedItems()[0]!
+  const repository = new InMemoryItemRepository([item])
+  let broadcast = () => {}
+  const observable = Object.assign(repository, {
+    subscribe(listener: () => void) {
+      broadcast = listener
+      return () => {
+        broadcast = () => {}
+      }
+    },
+  })
+  const download = vi.spyOn(helpers, 'downloadBytes').mockImplementation(() => undefined)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  window.history.replaceState(null, '', '/?view=library&item=' + item.id)
+  try {
+    render(
+      <CestaApp
+        repository={observable}
+        workspace={seedWorkspace}
+        projects={seedProjects}
+        activities={seedActivities}
+        users={seedUsers}
+      />,
+    )
+    const title = await screen.findByRole('textbox', { name: 'Title' })
+    fireEvent.change(title, { target: { value: '   Preserve input   ' } })
+    await act(async () => {
+      await repository.remove(item.id, item.revision)
+      broadcast()
+    })
+    expect(await screen.findByText(/removed in another tab/)).toBeVisible()
+    expect(title).toHaveValue('   Preserve input   ')
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    expect(document.querySelector('.item-tools .danger-button:enabled')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Download private draft' }))
+    expect(download).toHaveBeenCalledTimes(1)
+    const [bytes, filename] = download.mock.calls[0]!
+    expect(filename).toBe('private-cesta-item-draft.json')
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({
+      title: '   Preserve input   ',
+      itemId: item.id,
+      baseRevision: item.revision,
+      capture: { captureId: item.captureEvents[0]!.id },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Close draft' }))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(title).toBeInTheDocument()
+    await act(async () => {
+      await repository.reset()
+      broadcast()
+    })
+    expect(await screen.findByRole('button', { name: 'Load saved version' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    confirm.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Load saved version' }))
+    expect(title).toHaveValue(item.title)
+    fireEvent.change(title, { target: { value: 'New edit' } })
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  } finally {
+    confirm.mockRestore()
+    download.mockRestore()
+  }
 })

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   averageCalibrationReadings,
   CALIBRATION_MAX_SPREAD_DB,
+  parseReferenceSpl,
 } from '../src/features/recorder/levels.js'
 import { effectiveRecordingChannels } from '../src/features/recorder/recorderEngine.js'
 import { frequencyToSlider, sliderToFrequency } from '../src/features/item/audioEq.js'
@@ -18,6 +19,13 @@ describe('recorder channels', () => {
 })
 
 describe('SPL calibration window', () => {
+  it('requires an explicit finite reference in the supported range', () => {
+    for (const value of ['', '   ', 'NaN', 'Infinity', '94dB', '-1', '0', '0.99', '160.1']) {
+      expect(parseReferenceSpl(value)).toBeNull()
+    }
+    for (const value of [1, 94.5, 160]) expect(parseReferenceSpl(String(value))).toBe(value)
+  })
+
   it('power-averages steady A-weighted readings', () => {
     const result = averageCalibrationReadings([-30, -30.5, -29.5, -30])
     expect(result.ok).toBe(true)

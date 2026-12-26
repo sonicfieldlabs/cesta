@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   encodeWorkshopJoinUri,
@@ -53,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
 
 describe('Phase 6 — LAN Shared Pool Transport, URI Codec & Offline QR Encoder', () => {
@@ -196,7 +197,11 @@ describe('Shared Pool section', () => {
     expect(loadOrCreateDeviceKey(undefined, 'https://pool.example.test:8443')).toBe(
       joinArgs.deviceKey,
     )
-    expect(loadPoolConnection()).toMatchObject({ userId: USER_ID, role: 'contributor' })
+    expect(loadPoolConnection(NOW)).toMatchObject({
+      userId: USER_ID,
+      role: 'contributor',
+      sessionToken: 'session-contributor',
+    })
     expect(screen.queryByRole('button', { name: /Generate join code/i })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
@@ -501,6 +506,317 @@ describe('Shared Pool section', () => {
     expect(saved.title).toBe('Bells (pool)')
     expect(revision).toBe(local.revision)
     await waitFor(() => expect(screen.queryByTestId('pool-conflicts')).toBeNull())
+  })
+
+  function connect(role = 'contributor') {
+    const config = {
+      id: 'review',
+      label: 'Synthetic',
+      serverUrl: 'https://pool.example.test',
+      projectId: PROJECT_ID,
+      localProjectId: LOCAL_PROJECT,
+      userId: USER_ID,
+      sessionToken: 'test-session',
+      displayName: 'Ana',
+      role,
+      connectedAt: NOW.toISOString(),
+    }
+    savePoolConnection(config)
+    return config
+  }
+
+  it('shows just the outgoing requests and waits for approval even with a rejected write', async () => {
+    connect()
+    const active = { ...makeItem('Eligible', 'project'), projectId: LOCAL_PROJECT }
+    const archived = {
+      ...makeItem('Archive', 'project'),
+      projectId: LOCAL_PROJECT,
+      status: 'archived' as const,
+    }
+    const privateItem = { ...makeItem('Secret', 'private'), projectId: LOCAL_PROJECT }
+    const matched = { ...makeItem('Matched', 'project'), projectId: LOCAL_PROJECT }
+    const transport = transportStub({
+      listRemoteItems: vi.fn().mockResolvedValue([{ ...matched, projectId: PROJECT_ID }]),
+      upsertItem: vi.fn().mockRejectedValue(new PoolRequestError('Synthetic refusal', 403)),
+    })
+    const { container } = render(
+      <SharedPoolSection
+        locale="en"
+        items={[active, archived, privateItem, matched]}
+        projects={projects}
+        transport={transport}
+        syncContext={syncContext}
+        onSaveLocalItem={vi.fn()}
+        now={() => NOW}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    expect(await screen.findByText('Review outgoing Items · 1')).toBeInTheDocument()
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    expect(container.querySelectorAll('.pool-review details')).toHaveLength(1)
+    expect(container.querySelector('.pool-review pre')).toBeNull()
+    fireEvent.click(screen.getByText(/Eligible ·/))
+    await waitFor(() => expect(container.querySelector('.pool-review pre')).toBeInTheDocument())
+    const preview = JSON.parse(container.querySelector('.pool-review pre')!.textContent!)
+    expect(preview).toMatchObject({ projectId: PROJECT_ID, title: active.title, locations: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'Skip uploads' }))
+    await screen.findByText(/Sync complete/)
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Send reviewed Items/ }))
+    expect(await screen.findByText('Synthetic refusal')).toBeInTheDocument()
+    const [config, id, payload] = vi.mocked(transport.upsertItem).mock.calls[0]!
+    expect(id).toBe(active.id)
+    expect({ projectId: config.projectId, ...payload }).toEqual(preview)
+  })
+
+  it('stops an approved batch when another tab turns off exact sharing', async () => {
+    const config = connect()
+    savePoolConnection({ ...config, shareExactLocations: true })
+    const local = { ...makeItem('Review me', 'project'), projectId: LOCAL_PROJECT }
+    const transport = transportStub()
+    render(
+      <SharedPoolSection
+        locale="en"
+        items={[local]}
+        projects={projects}
+        transport={transport}
+        syncContext={syncContext}
+        onSaveLocalItem={vi.fn()}
+        now={() => NOW}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    const approve = await screen.findByRole('button', { name: /Send reviewed Items/ })
+    savePoolConnection(config)
+    fireEvent.click(approve)
+    await screen.findByText(/Sync again to review the latest values/)
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    expect(loadPoolConnection(NOW)?.shareExactLocations).toBeUndefined()
+  })
+
+  it('keeps a viewer read-only even with a local Item and an old receipt', async () => {
+    connect('viewer')
+    const local = { ...makeItem('Read only', 'project'), projectId: LOCAL_PROJECT }
+    const transport = transportStub({
+      listRemoteItems: vi
+        .fn()
+        .mockResolvedValueOnce([{ ...local, projectId: PROJECT_ID }])
+        .mockResolvedValue([]),
+      withdrawItem: vi.fn(),
+    })
+    render(
+      <SharedPoolSection
+        locale="en"
+        items={[local]}
+        projects={projects}
+        transport={transport}
+        syncContext={syncContext}
+        onSaveLocalItem={vi.fn()}
+        now={() => NOW}
+      />,
+    )
+    expect(screen.getByText(/Read-only connection · 0 outgoing/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /Share exact/ })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    await screen.findByText(/Sync complete/)
+    expect(screen.queryByRole('button', { name: /Withdraw Pool copy/ })).toBeNull()
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    expect(transport.withdrawItem).not.toHaveBeenCalled()
+  })
+
+  it('shows safe side-by-side values, saves mixed choices, and refuses a newer remote revision', async () => {
+    connect()
+    const location = {
+      id: createStableId(),
+      label: 'Private label',
+      role: 'capture' as const,
+      privacy: 'blurred' as const,
+      source: 'manual' as const,
+      geometry: { type: 'Point' as const, coordinates: [-74.0721, 4.711] as [number, number] },
+      notes: 'Sensitive place note',
+      createdAt: NOW.toISOString(),
+      updatedAt: NOW.toISOString(),
+    }
+    const local = {
+      ...makeItem('Local bells', 'project'),
+      projectId: LOCAL_PROJECT,
+      tags: ['local'],
+      locations: [location],
+    }
+    const remote = {
+      ...local,
+      projectId: PROJECT_ID,
+      title: 'Pool bells',
+      tags: ['remote'],
+      locations: [],
+      rights: { ...local.rights, publicationAllowed: false, notes: 'Internal rights text' },
+    }
+    const list = vi.fn().mockResolvedValue([remote])
+    const save = vi.fn(async (item: Item) => item)
+    render(
+      <SharedPoolSection
+        locale="en"
+        items={[local]}
+        projects={projects}
+        transport={transportStub({ listRemoteItems: list })}
+        syncContext={syncContext}
+        onSaveLocalItem={save}
+        now={() => NOW}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    const card = await screen.findByTestId('pool-conflicts')
+    expect(card).toHaveTextContent('Pool bells')
+    expect(card).toHaveTextContent('local')
+    expect(card).toHaveTextContent('remote')
+    expect(card).not.toHaveTextContent(
+      /Sensitive place note|Private label|Internal rights text|-74.0721/,
+    )
+    expect(within(card).getAllByRole('group')).toHaveLength(3)
+    list.mockResolvedValueOnce([{ ...remote, revision: remote.revision + 1 }])
+    fireEvent.click(within(card).getByRole('button', { name: /Use the pool's version/ }))
+    await screen.findByText(/Sync again to review the latest values/)
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    const fresh = within(await screen.findByTestId('pool-conflicts'))
+    fireEvent.click(
+      within(fresh.getByRole('group', { name: 'Title' })).getByRole('radio', { name: /Pool/ }),
+    )
+    fireEvent.click(
+      within(fresh.getByRole('group', { name: 'Tags' })).getByRole('radio', {
+        name: /This device/,
+      }),
+    )
+    fireEvent.click(
+      within(fresh.getByRole('group', { name: /Rights.*Locations/ })).getByRole('radio', {
+        name: /This device/,
+      }),
+    )
+    fireEvent.click(fresh.getByRole('button', { name: 'Apply selected values' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0]![0]).toMatchObject({
+      title: remote.title,
+      tags: local.tags,
+      locations: [location],
+      rights: local.rights,
+    })
+  })
+
+  it('recovers a withdrawal after a lost response and restart, preserving the acted-on revision through another sync', async () => {
+    const config = connect()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const local = { ...makeItem('Synthetic title', 'project'), projectId: LOCAL_PROJECT }
+    const remote = { ...local, projectId: PROJECT_ID, revision: 3 }
+    const withdrawn = {
+      ...remote,
+      revision: 5,
+      visibility: 'private',
+      rights: { ...remote.rights, publicationAllowed: false },
+    }
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce([remote])
+      .mockResolvedValueOnce([{ ...remote, revision: 4 }])
+      .mockRejectedValueOnce(new PoolRequestError('Offline', 0, 'network'))
+      .mockResolvedValue([withdrawn])
+    const withdraw = vi
+      .fn()
+      .mockRejectedValueOnce(new PoolRequestError('Stale', 409))
+      .mockRejectedValueOnce(new PoolRequestError('Lost', 0, 'network'))
+    const transport = transportStub({ listRemoteItems: list, withdrawItem: withdraw })
+    const open = () =>
+      render(
+        <SharedPoolSection
+          locale="en"
+          items={[local]}
+          projects={projects}
+          transport={transport}
+          syncContext={syncContext}
+          onSaveLocalItem={vi.fn()}
+          now={() => NOW}
+        />,
+      )
+    open()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    const button = await screen.findByRole('button', { name: /Withdraw Pool copy/ })
+    const stale = loadPoolLedger(config)
+    fireEvent.click(button)
+    await screen.findByText(/Withdrawal needs verification/)
+    expect(withdraw.mock.calls.map((call) => call[2])).toEqual([3, 4])
+    cleanup()
+    open()
+    expect(
+      screen.getByText(/Last known revision 3 · Withdrawal requested against revision 4/),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    expect(await screen.findByText(/Withdrawn · .* · revision 5/)).toBeInTheDocument()
+    expect(savePoolLedger(config, stale)).toBe(true)
+    cleanup()
+    open()
+    expect(screen.getByText(/Withdrawn · .* · revision 5/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Withdraw Pool copy/ })).toBeNull()
+    expect(loadPoolLedger(config)[local.id]).toMatchObject({
+      remoteRevision: 5,
+      withdrawal: {
+        requestedRevision: 3,
+        appliedRevision: 4,
+        receipt: { revision: 5 },
+      },
+    })
+    expect(JSON.stringify(loadPoolLedger(config))).not.toContain('Synthetic title')
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    await screen.findByText(/Sync complete/)
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    expect(withdraw).toHaveBeenCalledTimes(2)
+  })
+
+  it('still withdraws under storage pressure and saves the receipt when space returns', async () => {
+    const config = connect()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const item = { ...makeItem('Synthetic quota', 'project'), projectId: LOCAL_PROJECT }
+    const remote = { ...item, projectId: PROJECT_ID }
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce([remote])
+      .mockResolvedValue([
+        {
+          ...remote,
+          revision: 2,
+          visibility: 'private',
+          rights: { ...item.rights, publicationAllowed: false },
+        },
+      ])
+    const withdrawItem = vi
+      .fn()
+      .mockResolvedValue({ id: item.id, revision: 2, withdrawnAt: NOW.toISOString() })
+    const transport = transportStub({ listRemoteItems: list, withdrawItem })
+    render(
+      <SharedPoolSection
+        locale="en"
+        items={[item]}
+        projects={projects}
+        transport={transport}
+        syncContext={syncContext}
+        onSaveLocalItem={vi.fn()}
+        now={() => NOW}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    const withdraw = await screen.findByRole('button', { name: /Withdraw Pool copy/ })
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Synthetic quota', 'QuotaExceededError')
+    })
+    fireEvent.click(withdraw)
+    expect(await screen.findByText(/Private draft confirmed/)).toBeInTheDocument()
+    expect(screen.getByText(/Device storage is unavailable/)).toBeInTheDocument()
+    expect(withdrawItem).toHaveBeenCalledTimes(1)
+    quota.mockRestore()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/i }))
+    await screen.findByText(/Sync complete/)
+    expect(transport.upsertItem).not.toHaveBeenCalled()
+    expect(loadPoolLedger(config)[item.id]?.withdrawal?.receipt?.revision).toBe(2)
+    expect(Object.keys(localStorage).some((key) => key.endsWith(item.id))).toBe(true)
   })
 
   it('forgetPoolDevice removes pool ledgers and receipts for the target library only', () => {

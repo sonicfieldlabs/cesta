@@ -1,10 +1,10 @@
-import { dependsOnItem } from '../../features/composer/scoreReferences.js'
+import { dependsOnItem, listeningDependencies } from '../../features/composer/scoreReferences.js'
 import { type Item } from '@cesta/domain'
 import { primaryAudioAsset } from '../../utils.js'
 import { useArchive } from '../ArchiveContext.js'
 import { ItemEditor } from '../lazyViews.js'
 
-export function ItemEditorRoute({ openItem }: { openItem: Item }) {
+export function ItemEditorRoute({ openItem, missing }: { openItem: Item; missing: boolean }) {
   const {
     demoMediaBaseUrl,
     localLibrary,
@@ -19,7 +19,7 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
     locale,
     effectiveUsers,
     setEditorDirty,
-    setOpenItemId,
+    returnFromItem,
     saveItem,
     exportItem,
     submitItem,
@@ -32,7 +32,9 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
   return (
     <ItemEditor
       item={openItem}
+      missing={missing}
       archiveItems={items}
+      referencedRecords={listeningDependencies(workstationState.scores)}
       referencedAssets={
         new Set(
           workstationState.scores.flatMap((score) =>
@@ -50,16 +52,14 @@ export function ItemEditorRoute({ openItem }: { openItem: Item }) {
       locale={locale}
       mediaBaseUrl={demoMediaBaseUrl}
       mediaSources={(() => {
+        if (missing) return undefined
         const primary = primaryAudioAsset(openItem)
         return primary ? mediaResolver?.(openItem, primary) : undefined
       })()}
-      resolveMediaSources={mediaResolver}
-      resolveAttachmentUrl={attachmentResolver}
+      resolveMediaSources={missing ? undefined : mediaResolver}
+      resolveAttachmentUrl={missing ? undefined : attachmentResolver}
       nativeStorage={localLibrary?.mode === 'native'}
-      onBack={() => {
-        setEditorDirty(false)
-        setOpenItemId(undefined)
-      }}
+      onBack={returnFromItem}
       onDirtyChange={setEditorDirty}
       onSave={saveItem}
       dependentScores={workstationState.scores

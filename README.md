@@ -50,9 +50,17 @@ lock-in — see [`docs/lan-workshop-hosting.md`](./docs/lan-workshop-hosting.md)
   areas alongside live generalized public grid cells, and publish embeddable Public Maps and
   Public Players with playback speed controls, tag filters, and archival citations.
 - **Shared Pool (Local Network / Self-Hosted):** connect optionally to a local Wi-Fi or self-hosted
-  pool via short Workshop Join Codes and offline-generated SVG QR codes, and sync Item metadata by
-  id with per-field conflict review. Use sample data until the privacy checks pass and a
-  workshop between devices has verified the sharing controls.
+  pool via short Workshop Join Codes and offline-generated SVG QR codes. Review outgoing metadata
+  before sending. Resolve text and tag conflicts individually and choose related visibility,
+  rights and location changes together. Keep a local receipt when you withdraw a Pool copy.
+  Use sample data until the privacy checks pass and a workshop between devices
+  has verified the sharing controls.
+- **Editing and recovery.** If another tab changes or deletes an Item, download your private
+  draft before reloading. Remove dependent cues in Composer before deleting a linked recording
+  or Listening Record. See [recovery steps](docs/architecture/local-backup-restore.md#recover-records-or-exercises)
+  for conflicting imports and unreadable Study entries.
+- **Sharing a credit.** Save edits first. Copy credit uses the public place policy. A private
+  credit preview in Rights can include details that should stay in the archive.
 - Open a workstation Home that frames composition through sound, place, memory, and attention and
   links directly to Composer, Sounds, Listening Records, Notes, and Study.
 - Author a Listening Score through three semantic track types: Text cues reference shared Notes,

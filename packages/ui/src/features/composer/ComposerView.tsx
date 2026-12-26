@@ -1,6 +1,7 @@
 import {
   AudioLines,
   Download,
+  FileArchive,
   FileText,
   Headphones,
   Layers3,
@@ -453,6 +454,7 @@ export function ComposerView({
         cached &&
         cached.score === score &&
         cached.runtime === activeRuntime &&
+        cached.buffer.sampleRate === ctx.sampleRate &&
         cached.audioSignature === scoreAudioSignature
       )
         buffer = cached.buffer
@@ -481,6 +483,7 @@ export function ComposerView({
           },
           (id) => runtimeForCue(id, activeRuntime),
           signal,
+          ctx.sampleRate,
         )
         signal.throwIfAborted()
         mixCache.current = {
@@ -1182,7 +1185,13 @@ export function ComposerView({
   const [packing, setPacking] = useState(false)
   const [packageError, setPackageError] = useState('')
   async function packageActive() {
-    if (!active || !onPackage || !window.confirm(translate(locale, 'scorePackageConfirm'))) return
+    if (
+      packing ||
+      !active ||
+      !onPackage ||
+      !window.confirm(translate(locale, 'scorePackageConfirm'))
+    )
+      return
     setPacking(true)
     setPackageError('')
     try {
@@ -1436,9 +1445,12 @@ export function ComposerView({
               <button
                 type="button"
                 className="button button--quiet"
-                disabled={packing || issues.length > 0}
+                disabled={issues.length > 0}
+                aria-disabled={packing || undefined}
+                aria-busy={packing || undefined}
                 onClick={() => void packageActive()}
               >
+                <FileArchive aria-hidden="true" />
                 {translate(locale, 'scorePortable')}
               </button>
             )}
@@ -1458,9 +1470,9 @@ export function ComposerView({
             {translate(locale, 'scoreReviewReferences')}
             <ul>
               {issues.map((issue) => {
-                const trackName =
-                  active.tracks.find((candidate) => candidate.id === issue.track)?.name ??
-                  translate(locale, 'track')
+                const track = active.tracks.find((candidate) => candidate.id === issue.track)
+                const trackName = track?.name ?? translate(locale, 'track')
+                const target = track?.cues.find((cue) => cue.id === issue.cue)
                 const noteTitle = notes.find((candidate) => candidate.id === issue.source)?.title
                 const itemSource = items.find(
                   (candidate) =>
@@ -1480,6 +1492,18 @@ export function ComposerView({
                       issue.status === 'missing' ? 'scoreMissing' : 'scoreChanged',
                     )}{' '}
                     · {trackName} · {sourceLabel}
+                    {target && issue.status === 'missing' && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => {
+                          setMode('edit')
+                          selectCue(target)
+                        }}
+                      >
+                        {translate(locale, 'selectCue')}
+                      </button>
+                    )}
                   </li>
                 )
               })}

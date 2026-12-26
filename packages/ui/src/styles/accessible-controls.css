@@ -1,0 +1,255 @@
+/* Use the theme foreground for focus inside the editor and tab groups. */
+.editor-main,
+[role='tablist'],
+[role='tabpanel'] {
+  --focus: var(--forest);
+}
+
+/* The active panel and its tab need an inset focus ring inside scrolling containers. */
+:is(.editor-tabs, .inspector-tabs) button:focus-visible,
+[role='tabpanel']:focus-visible {
+  outline-offset: -3px;
+}
+
+.editor-header .breadcrumb h1 {
+  margin: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.editor-tabs {
+  /* Edge shadows disappear as each end of the strip comes into view. */
+  background:
+    linear-gradient(to right, var(--bg) 40%, transparent) left / 28px 100% local no-repeat,
+    linear-gradient(to left, var(--bg) 40%, transparent) right / 28px 100% local no-repeat,
+    linear-gradient(to right, var(--line), transparent) left / 12px 100% scroll no-repeat,
+    linear-gradient(to left, var(--line), transparent) right / 12px 100% scroll no-repeat;
+}
+
+.editor-tabs button,
+.inspector-tabs button {
+  min-height: 44px;
+}
+
+.raw-report summary {
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.raw-report summary i {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.raw-report summary i:is([data-status='unavailable'], [data-status='error']) {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.raw-report summary i:is([data-status='unavailable'], [data-status='error'])::before {
+  content: '';
+  display: inline-block;
+  width: 0.6em;
+  height: 0.6em;
+  margin-inline-end: 0.5em;
+  border-radius: 50%;
+  background: var(--bad);
+}
+
+.audio-editor__region > span {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+
+.file-list article {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+}
+
+.file-list article:has(> small) {
+  grid-template-columns: 28px minmax(0, 1fr);
+  row-gap: 6px;
+}
+
+.file-list article > small {
+  grid-column: 2;
+}
+
+/* MapLibre's zoom glyphs are fixed dark SVGs in both themes. */
+.maplibre-canvas
+  .maplibregl-ctrl-group
+  button:is(.maplibregl-ctrl-zoom-in, .maplibregl-ctrl-zoom-out) {
+  background-color: #fffdf8;
+}
+
+.home-page .heading-actions {
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.home-page .heading-actions > span {
+  white-space: nowrap;
+}
+
+.map-compact-controls,
+.bulk-fields[hidden] {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .home-page .page-heading,
+  .inbox-page .bulk-editor > header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .editor-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .editor-header .editor-title-row {
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-areas: 'back title' 'status status' 'save save' 'tools tools';
+    padding-block: 0 8px;
+    align-items: center;
+  }
+
+  .editor-header .back-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .editor-header .status-label {
+    justify-self: start;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
+  }
+
+  .editor-header .editor-title-input {
+    font-size: 1.25rem;
+    text-overflow: ellipsis;
+  }
+
+  /* The preview follows the tabs so a blur cannot move a tab out from under a tap. */
+  .editor-header .breadcrumb {
+    display: block;
+    grid-row: 3;
+    padding-block: 8px;
+    font: inherit;
+    color: var(--ink);
+  }
+
+  .editor-header .breadcrumb > :not(h1) {
+    display: none;
+  }
+
+  .editor-header:not(:has(.editor-title-input:focus)) .breadcrumb {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .editor-header .item-tools {
+    gap: 4px;
+  }
+
+  .editor-header .item-tools :is(.button, summary, .icon-button) {
+    min-height: 44px;
+    min-width: 44px;
+    padding-inline: 8px;
+  }
+
+  .editor-section .section-heading,
+  .editor-status-line {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .editor-section .section-heading .button {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .map-page-v2 .map-page-header {
+    min-height: 0;
+    align-items: center;
+    padding: 10px 12px 0;
+  }
+
+  .map-page-v2[data-tools-open='false']
+    :is(.map-header-actions, .map-filterbar > label, .map-page-header p, .eyebrow) {
+    display: none;
+  }
+
+  .map-page-v2 .map-filterbar {
+    min-height: 0;
+  }
+
+  .map-compact-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+  }
+
+  .map-compact-controls .button,
+  .map-page-v2 .map-scope-control button,
+  .inbox-page .bulk-editor .text-button {
+    min-height: 44px;
+    white-space: normal;
+  }
+
+  .map-page-v2 .map-place-jump__popover {
+    left: 0;
+    right: auto;
+    width: min(360px, 100vw - 28px);
+  }
+
+  .inbox-page :is(.bulk-editor, .bulk-fields, .bulk-fields .field) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .inbox-page .bulk-editor {
+    padding: 12px;
+  }
+
+  .inbox-page .bulk-editor > header :is(strong, span) {
+    font-size: 0.8125rem;
+  }
+
+  /* Leave both the navigation and the last controls reachable during playback. */
+  :root {
+    --mobile-player-height: min(13rem, 32dvh);
+    scroll-padding-block: 65px var(--mobile-nav-height);
+  }
+
+  :root:has(.mini-player) {
+    scroll-padding-bottom: calc(var(--mobile-nav-height) + var(--mobile-player-height));
+  }
+
+  .app-main:has(.mini-player) {
+    padding-bottom: var(--mobile-player-height);
+  }
+
+  .app-main .mini-player {
+    bottom: var(--mobile-nav-height);
+    z-index: var(--z-mobile-topbar);
+    grid-template-columns: minmax(0, 1fr);
+    max-height: var(--mobile-player-height);
+    overflow-y: auto;
+    background: var(--ctl);
+  }
+
+  .app-shell:has(.mini-player) .mobile-navigation .mobile-add {
+    transform: none;
+  }
+}

@@ -4,7 +4,7 @@ export function sourceReport(score: ListeningScore, items: Item[], notes: Workst
   const audio = new Map(items.flatMap((i) => i.audioAssets.map((a) => [a.id, a] as const)))
   const text = new Map(notes.map((n) => [n.id, n]))
   const result: {
-    track: string
+    track: StableId
     cue: StableId
     source: StableId
     status: 'missing' | 'changed'
@@ -26,13 +26,28 @@ export function sourceReport(score: ListeningScore, items: Item[], notes: Workst
       const expected = cue.kind === 'sound' ? cue.sourceSha256 : cue.sourceRevision
       if (actual === undefined || (expected !== undefined && expected !== actual))
         result.push({
-          track: track.name,
+          track: track.id,
           cue: cue.id,
           source: id,
           status: actual === undefined ? 'missing' : 'changed',
         })
     }
   return result
+}
+
+export function listeningDependencies(scores: ListeningScore[]) {
+  const titles = new Map<StableId, Set<string>>()
+  for (const score of scores) {
+    for (const track of score.tracks) {
+      if (track.kind !== 'listening') continue
+      for (const cue of track.cues) {
+        const linked = titles.get(cue.listeningRecordId) ?? new Set<string>()
+        linked.add(score.title)
+        titles.set(cue.listeningRecordId, linked)
+      }
+    }
+  }
+  return titles
 }
 
 export function dependsOnItem(score: ListeningScore, item: Item) {

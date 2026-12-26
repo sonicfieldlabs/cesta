@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ATTACHMENT_MAX_BYTES,
   createBrowserAudioReference,
@@ -65,11 +65,13 @@ import {
 } from '@cesta/domain'
 import { stringField, captureHasChanges, capturePatch, editorDirty } from './captureDraft.js'
 import { getLocalizedText, translate } from '@cesta/i18n'
+import { TabList, TabPanels } from '../../components/Tabs.js'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { MediaSurface } from '../../components/MediaSurface.js'
 import { StatusLabel } from '../../components/StatusLabel.js'
 import { currentListeningRecords, formatBytes, primaryAudioAsset, userName } from '../../utils.js'
 import { AddListeningDialog, type ListeningRecordSubmission } from './AddListeningDialog.js'
+import { audienceAfterMove, type AudienceChoice } from './itemAudience.js'
 import { formatItemCredit } from './itemCredit.js'
 import { ListeningRecords } from './ListeningRecords.js'
 import { ItemContextRail } from './ItemContextRail.js'
@@ -97,6 +99,7 @@ import {
   pickerValueFromLocation,
   type MapPickerValue,
 } from '../map/mapPickerUtils.js'
+import { downloadBytes } from '../../cestaAppHelpers.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
 
 const AudioRecipeEditor = lazy(() =>
@@ -109,7 +112,9 @@ interface ItemEditorProps {
   archiveItems?: Item[]
   dependentScores?: string[]
   referencedAssets?: Set<StableId>
+  referencedRecords?: ReadonlyMap<string, ReadonlySet<string>>
   item: Item
+  missing?: boolean
   projects: Project[]
   activities: Activity[]
   users: UserProfile[]
@@ -124,7 +129,7 @@ interface ItemEditorProps {
   onBack: () => void
   onDirtyChange?: (dirty: boolean) => void
   onSave: (item: Item, expectedRevision: number) => Promise<Item>
-  onArchive?: (id: StableId) => Promise<void>
+  onArchive?: (id: StableId, expectedRevision: number) => Promise<void>
   onAttachNativeAudio?: (item: Item, file: File) => Promise<Item>
   onAttachNativeFile?: (item: Item, file: File) => Promise<MediaAttachment>
   onPlayInMiniPlayer?: (item: Item) => void
@@ -139,10 +144,12 @@ interface ItemEditorProps {
 }
 
 export function ItemEditor({
-  item,
+  item: liveItem,
+  missing = false,
   archiveItems,
   dependentScores = [],
   referencedAssets,
+  referencedRecords,
   projects,
   activities,
   users,
@@ -166,6 +173,13 @@ export function ItemEditor({
   onExport,
   onBeforeAttachAudio,
 }: ItemEditorProps) {
+  // Keep the exact revision being edited. Even a detached audio asset can own
+  // an unsaved recipe, and comparing fields against the live row loses that baseline.
+  const [item, setBaseItem] = useState(liveItem)
+  const [removed, setRemoved] = useState(missing)
+  if (missing && !removed) setRemoved(true)
+  const baseRevision = item.revision
+  const remoteRevision = missing || removed || liveItem.revision !== baseRevision
   const [tab, setTab] = useState<EditorTab>('listen')
   // Images shown in the strip under the player, resolved once per change of the attachments.
   const stripImages = useMemo(
@@ -186,13 +200,15 @@ export function ItemEditor({
     [item, resolveAttachmentUrl],
   )
   const [seekRequest, setSeekRequest] = useState<{ ms: number; nonce: number }>()
-  const [baseRevision, setBaseRevision] = useState(item.revision)
   const [title, setTitle] = useState(item.title)
   const [summary, setSummary] = useState(item.summary)
   const [projectId, setProjectId] = useState(item.projectId)
   const [activityId, setActivityId] = useState(item.activityId ?? '')
   const [ownerUserId, setOwnerUserId] = useState(item.ownerUserId)
   const [visibility, setVisibility] = useState(item.visibility)
+  const [visibilityEdited, setVisibilityEdited] = useState(false)
+  const [inheritedAudience, setInheritedAudience] = useState<AudienceChoice['inheritedFrom']>()
+  const [manualCopy, setManualCopy] = useState<{ credit: string; revision: number }>()
   const [tags, setTags] = useState<string[]>(() => [...item.tags])
   const [tagDraft, setTagDraft] = useState('')
   const [recordingCategory, setRecordingCategory] = useState<RecordingCategory | ''>(
@@ -227,6 +243,14 @@ export function ItemEditor({
   const [captureId, setCaptureId] = useState(item.captureEvents[0]?.id)
   const captureEvent = item.captureEvents.find((c) => c.id === captureId) ?? item.captureEvents[0]
   const [recipeDirty, setRecipeDirty] = useState(false)
+  const recipeDraft = useRef<unknown>(undefined)
+  const rememberRecipe = useCallback(
+    (dirty: boolean, draft: unknown) => {
+      recipeDraft.current = dirty ? draft : undefined
+      setRecipeDirty(dirty)
+    },
+    [setRecipeDirty],
+  )
   const [originalPicker, setOriginalPicker] = useState('')
   const [captureLocal, setCaptureLocal] = useState(situatedLocalInputValue(captureEvent?.startedAt))
   const [recordistId, setRecordistId] = useState(
@@ -249,8 +273,24 @@ export function ItemEditor({
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const audioInput = useRef<HTMLInputElement>(null)
+  // Attachment captions normally commit on blur. A concurrent removal can
+  // invalidate that write while the field is still focused.
+  const [attachmentText, setAttachmentText] = useState<
+    Record<string, Partial<Pick<MediaAttachment, 'caption' | 'altText'>>>
+  >({})
+  const attachmentDrafts = remoteRevision
+    ? (item.attachments ?? []).flatMap((file) => {
+        const text = attachmentText[file.id]
+        if (
+          !text ||
+          ((text.caption ?? file.caption) === file.caption &&
+            (text.altText ?? file.altText) === file.altText)
+        )
+          return []
+        return [{ id: file.id, ...text }]
+      })
+    : []
   const noticeTimer = useRef<number | undefined>(undefined)
-  const remoteRevision = item.revision !== baseRevision
   const normalizedParticipants = participantsText
     .split(',')
     .map((entry) => entry.trim())
@@ -283,15 +323,20 @@ export function ItemEditor({
     JSON.stringify(customFields) !== JSON.stringify(item.customFields) ||
     captureDirty
   const locationDirty = !!locationDraft && JSON.stringify(locationDraft) !== originalPicker
-  const dirty = editorDirty(metadataDirty, recipeDirty, locationDirty)
+  const dirty =
+    editorDirty(metadataDirty, recipeDirty, locationDirty) || attachmentDrafts.length > 0
   useDraftGuard(false, undefined, saving || submitting || savingLocation)
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
   function canDiscard(changed: boolean) {
     return !changed || window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))
   }
   function changeTab(next: EditorTab) {
+    if (tab === 'files' && next !== tab) {
+      if (!canDiscard(attachmentDrafts.length > 0)) return false
+      setAttachmentText({})
+    }
     if (tab === 'edit' && next !== tab) {
-      if (!canDiscard(recipeDirty)) return
+      if (!canDiscard(recipeDirty)) return false
       setRecipeDirty(false)
     }
     setTab(next)
@@ -323,13 +368,70 @@ export function ItemEditor({
     onBack()
   }
 
+  function downloadDraft(listeningDraft?: unknown) {
+    // Export raw controls, including incomplete input that a sidecar would reject or trim.
+    const draft = {
+      format: 'cesta-private-item-draft@1',
+      itemId: item.id,
+      workspaceId: item.workspaceId,
+      baseRevision,
+      title,
+      summary,
+      projectId,
+      activityId,
+      ownerUserId,
+      visibility,
+      tags,
+      tagDraft,
+      recordingCategory,
+      acousticEnvironment,
+      participantsText,
+      institutionalCode,
+      rights: {
+        rightsHolder,
+        license,
+        consentStatus,
+        sensitivity,
+        publicLocationPolicy,
+        downloadPolicy,
+        publicationAllowed,
+        machineProcessingAllowed,
+        notes: rightsNotes,
+      },
+      customFields,
+      capture: { captureId, ...captureDraft },
+      location: locationDraft && { editingLocationId, ...locationDraft },
+      recipe: recipeDirty ? recipeDraft.current : undefined,
+      listeningDraft,
+      attachmentDrafts,
+    }
+    downloadBytes(
+      new TextEncoder().encode(JSON.stringify(draft, null, 2)),
+      'private-cesta-item-draft.json',
+      'application/json',
+    )
+  }
+
   function reloadEditorFields() {
+    const item = liveItem
+    setBaseItem(item)
+    setRemoved(false)
+    setAttachmentText({})
+    setLocationDraft(null)
+    setEditingLocationId(null)
+    setLocationNotice('')
+    setRecipeDirty(false)
+    setTab('listen')
+    setNotice('')
     setTitle(item.title)
     setSummary(item.summary)
     setProjectId(item.projectId)
     setActivityId(item.activityId ?? '')
     setOwnerUserId(item.ownerUserId)
     setVisibility(item.visibility)
+    setVisibilityEdited(false)
+    setInheritedAudience(undefined)
+    setManualCopy(undefined)
     setTags([...item.tags])
     setTagDraft('')
     setRecordingCategory(item.recordingCategory ?? '')
@@ -354,7 +456,6 @@ export function ItemEditor({
     setRecorder(stringField(item.captureEvents[0]?.equipment, 'recorder'))
     setMicrophones(stringField(item.captureEvents[0]?.equipment, 'microphones'))
     setFieldContext(item.captureEvents[0]?.fieldContext ?? '')
-    setBaseRevision(item.revision)
     setError('')
   }
 
@@ -377,7 +478,7 @@ export function ItemEditor({
         throw new ItemChangedElsewhereError()
       }
       const saved = await onSave(next, expectedRevision)
-      setBaseRevision(saved.revision)
+      setBaseItem(saved)
       setNotice(message)
       if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
       noticeTimer.current = window.setTimeout(() => setNotice(''), 2400)
@@ -395,7 +496,7 @@ export function ItemEditor({
       throw new ItemChangedElsewhereError()
     }
     const saved = await onSave(next, expectedRevision)
-    setBaseRevision(saved.revision)
+    setBaseItem(saved)
     return saved
   }
 
@@ -441,6 +542,20 @@ export function ItemEditor({
     let next = Object.keys(changes).length
       ? updateItem(item, changes, item.revision, new Date(), currentUser.actorId)
       : item
+    if (inheritedAudience && changes.visibility) {
+      next = {
+        ...next,
+        provenance: {
+          ...next.provenance,
+          '/visibility': {
+            source: 'inherited',
+            sourceField: inheritedAudience.field,
+            inheritedFromId: inheritedAudience.id,
+            updatedAt: next.updatedAt,
+          },
+        },
+      }
+    }
     if (captureEvent && captureDirty) {
       const patch = capturePatch(captureEvent, currentUser.actorId, captureDraft, locale)
       next = updateCaptureEvent(next, captureEvent.id, patch, next.revision, currentUser.actorId)
@@ -451,13 +566,31 @@ export function ItemEditor({
     return next
   }
 
+  async function commitMetadata() {
+    const next = buildMetadataItem()
+    if (next === item) return item
+    const saved = await saveAggregate(next, item.revision, translate(locale, 'savedLocally'))
+    // Reconcile only the submitted values. A user may already be typing the next edit.
+    setTitle((current) => (current === title ? saved.title : current))
+    setTags((current) => (current === tags ? saved.tags : current))
+    setTagDraft((current) => (current === tagDraft ? '' : current))
+    setInstitutionalCode((current) =>
+      current === institutionalCode ? (saved.institutionalCode ?? '') : current,
+    )
+    setRightsHolder((current) =>
+      current === rightsHolder ? (saved.rights.rightsHolder ?? '') : current,
+    )
+    setRightsNotes((current) => (current === rightsNotes ? (saved.rights.notes ?? '') : current))
+    setRecorder((current) => (current === recorder ? recorder.trim() : current))
+    setMicrophones((current) => (current === microphones ? microphones.trim() : current))
+    setInheritedAudience((current) => (current === inheritedAudience ? undefined : current))
+    setNotice(translate(locale, 'savedLocally'))
+    return saved
+  }
+
   async function saveMetadata() {
     try {
-      const next = buildMetadataItem()
-      if (next === item) return
-      await saveAggregate(next, item.revision, translate(locale, 'savedLocally'))
-      setTags(next.tags)
-      setTagDraft('')
+      await commitMetadata()
     } catch (caught) {
       setError(editorErrorMessage(caught, locale, 'unableToSaveItem'))
     }
@@ -468,11 +601,9 @@ export function ItemEditor({
     setError('')
     try {
       if (remoteRevision) throw new ItemChangedElsewhereError()
-      const latest = metadataDirty
-        ? await saveAggregate(buildMetadataItem(), item.revision, translate(locale, 'savedLocally'))
-        : item
+      const latest = metadataDirty ? await commitMetadata() : item
       const submitted = await onSubmit(latest)
-      setBaseRevision(submitted.revision)
+      setBaseItem(submitted)
       setNotice(translate(locale, 'readyForLocalReview'))
     } catch (caught) {
       setError(
@@ -542,6 +673,8 @@ export function ItemEditor({
   async function removeRecord(recordId: ListeningRecord['id']) {
     const record = item.listeningRecords.find((candidate) => candidate.id === recordId)
     if (!record) return
+    if (referencedRecords?.get(recordId)?.size)
+      throw new Error(translate(locale, 'scoreDetachRecord'))
     const next = removeListeningRecord(
       item,
       recordId,
@@ -555,10 +688,11 @@ export function ItemEditor({
     setError('')
     let assetId: Item['audioAssets'][number]['id'] | undefined
     try {
+      if (remoteRevision) throw new ItemChangedElsewhereError()
       onBeforeAttachAudio?.(file)
       if (nativeStorage && onAttachNativeAudio) {
         const updated = await onAttachNativeAudio(item, file)
-        setBaseRevision(updated.revision)
+        setBaseItem(updated)
         setNotice(translate(locale, 'savedLocally'))
         return
       }
@@ -610,6 +744,7 @@ export function ItemEditor({
   }
 
   async function addAttachmentFiles(files: File[]) {
+    if (remoteRevision) throw new ItemChangedElsewhereError()
     // Checked before anything is stored, in the browser as on desktop.
     if (files.some((file) => file.size > ATTACHMENT_MAX_BYTES)) {
       throw new Error(translate(locale, 'attachmentTooLarge'))
@@ -778,37 +913,75 @@ export function ItemEditor({
     }
   }
 
-  async function copyCredit() {
-    const credit = formatItemCredit(
-      metadataDirty
-        ? {
-            ...item,
-            title: title.trim() || item.title,
-            institutionalCode: institutionalCode.trim() || undefined,
-            rights: {
-              ...item.rights,
-              rightsHolder: rightsHolder.trim() || undefined,
-              license: normalizeLicense(license) || normalizeLicense(item.rights.license),
-            },
-          }
-        : item,
-      projects,
-      users,
-      locale,
-    )
+  function canUseSavedItem() {
+    if (remoteRevision || dirty || saving || submitting || savingLocation) {
+      setError(translate(locale, remoteRevision ? 'itemChangedElsewhere' : 'saveBeforeSharing'))
+      return false
+    }
+    return true
+  }
+
+  async function copyCredit(privateCopy = false) {
+    if (!canUseSavedItem()) return
+    const credit = formatItemCredit(item, projects, users, locale, { privateCopy, template })
+    setManualCopy(undefined)
+    setError('')
+    setNotice('')
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(credit)
-      }
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+      await navigator.clipboard.writeText(credit)
       setNotice(translate(locale, 'creditCopied'))
       if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
       noticeTimer.current = window.setTimeout(() => setNotice(''), 2600)
     } catch {
+      setManualCopy({ credit, revision: item.revision })
       setError(translate(locale, 'unableToCopyToClipboard'))
     }
   }
 
+  function moveToContext(nextProjectId: StableId, nextActivityId: string) {
+    const project = projects.find((p) => p.id === nextProjectId)
+    const activity = activities.find(
+      (a) => a.id === nextActivityId && a.projectId === nextProjectId,
+    )
+    if (!project || (nextActivityId && !activity)) return
+    const explicit =
+      visibilityEdited || (!inheritedAudience && item.provenance['/visibility']?.source === 'user')
+    const choice = audienceAfterMove(
+      project,
+      activity,
+      visibility,
+      () => explicit && window.confirm(translate(locale, 'keepAudienceOnMove')),
+    )
+    setProjectId(nextProjectId)
+    setActivityId(nextActivityId)
+    if (choice.inheritedFrom) {
+      setVisibility(choice.visibility)
+      setVisibilityEdited(false)
+      setInheritedAudience(choice.inheritedFrom)
+      setNotice(translate(locale, 'audienceNarrowed'))
+    } else if (inheritedAudience) {
+      // Keep a narrower audience without retaining the previous context as its source.
+      setInheritedAudience(undefined)
+      setNotice('')
+    }
+  }
+
   const original = primaryAudioAsset(item)
+  const tabs = {
+    id: useId(),
+    value: tab,
+    values: [
+      'listen',
+      ...(original ? (['edit'] as const) : []),
+      'notes',
+      'metadata',
+      'map',
+      'files',
+      'rights',
+      'history',
+    ] as const,
+  }
   const capture = item.locations.find((location) => location.role === 'capture')
   const listening = item.locations.find((location) => location.role === 'listening')
   const recordedAt =
@@ -830,7 +1003,7 @@ export function ItemEditor({
               {translate(locale, 'library')}
             </button>
             <span>/</span>
-            <span>{item.title}</span>
+            <h1>{title.trim() || item.title || translate(locale, 'item')}</h1>
           </div>
           <div className="editor-title-row">
             <button
@@ -849,7 +1022,7 @@ export function ItemEditor({
             />
             <StatusLabel status={item.status} locale={locale} />
             <div className="item-tools">
-              {original && onPlayInMiniPlayer && (
+              {!remoteRevision && original && onPlayInMiniPlayer && (
                 <button
                   className="button button--quiet"
                   type="button"
@@ -865,7 +1038,7 @@ export function ItemEditor({
                   <button
                     className="button button--quiet"
                     type="button"
-                    disabled={runningBirdnet}
+                    disabled={remoteRevision || runningBirdnet}
                     onClick={() => void analyzeWithBirdnet()}
                   >
                     <Bird aria-hidden="true" />
@@ -875,6 +1048,7 @@ export function ItemEditor({
               <button
                 className="button button--quiet"
                 type="button"
+                disabled={remoteRevision}
                 onClick={() => void copyCredit()}
               >
                 <Copy aria-hidden="true" /> {translate(locale, 'copyCredit')}
@@ -882,8 +1056,11 @@ export function ItemEditor({
               <button
                 className="button button--quiet"
                 type="button"
+                disabled={remoteRevision}
                 title={translate(locale, 'localPrivateCopy')}
-                onClick={() => onExport(item)}
+                onClick={() => {
+                  if (canUseSavedItem()) onExport(item)
+                }}
               >
                 {translate(locale, 'export')} · {translate(locale, 'private')}
               </button>
@@ -899,13 +1076,19 @@ export function ItemEditor({
               )}
               {onArchive && dependentScores.length === 0 && (
                 <ConfirmDeleteButton
+                  key={baseRevision}
                   className="icon-button danger-button"
+                  disabled={remoteRevision || saving || submitting || savingLocation}
                   locale={locale}
                   // The desktop Library keeps an archived Item (soft delete); the browser profile
                   // deletes it and its stored files.
                   label={`${translate(locale, nativeStorage ? 'archiveItemAction' : 'deleteItemAction')} ${item.title}`}
                   onConfirm={() => {
-                    if (canDiscard(dirty)) void onArchive(item.id)
+                    if (remoteRevision || !canDiscard(dirty)) return
+                    setSubmitting(true)
+                    void onArchive(item.id, baseRevision)
+                      .catch((caught: unknown) => setError(editorErrorMessage(caught, locale)))
+                      .finally(() => setSubmitting(false))
                   }}
                 >
                   <Trash2 aria-hidden="true" />
@@ -916,7 +1099,7 @@ export function ItemEditor({
                   className="button button--quiet"
                   type="button"
                   onClick={submitForReview}
-                  disabled={submitting}
+                  disabled={submitting || saving || remoteRevision}
                 >
                   <ClipboardCheck aria-hidden="true" />
                   {submitting ? translate(locale, 'saving') : translate(locale, 'submitted')}
@@ -927,61 +1110,62 @@ export function ItemEditor({
               className="button button--primary item-save"
               type="button"
               onClick={saveMetadata}
-              disabled={saving || remoteRevision || title.trim().length === 0}
+              disabled={
+                !metadataDirty ||
+                saving ||
+                submitting ||
+                remoteRevision ||
+                title.trim().length === 0
+              }
             >
               {saving ? translate(locale, 'saving') : translate(locale, 'saveChanges')}
             </button>
           </div>
-          <nav
+          <TabList
+            {...tabs}
             className="editor-tabs"
-            aria-label={translate(locale, 'itemSections')}
-            role="tablist"
+            label={translate(locale, 'itemSections')}
+            onChange={changeTab}
           >
-            {(
-              [
-                'listen',
-                ...(original ? (['edit'] as const) : []),
-                'notes',
-                'metadata',
-                'map',
-                'files',
-                'rights',
-                'history',
-              ] as const
-            ).map((value) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                data-selected={tab === value}
-                aria-selected={tab === value}
-                onClick={() => changeTab(value)}
-              >
-                {value === 'edit' ? translate(locale, 'edit') : translate(locale, value)}
-              </button>
-            ))}
-          </nav>
+            {(value) => translate(locale, value)}
+          </TabList>
         </header>
 
+        {manualCopy && manualCopy.revision === item.revision && !dirty && !remoteRevision && (
+          <label className="field">
+            {translate(locale, 'creditManualCopy')}
+            <textarea
+              readOnly
+              value={manualCopy.credit}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </label>
+        )}
         {remoteRevision && (
           <div className="editor-revision-conflict" role="alert">
-            <p>{translate(locale, 'itemChangedElsewhere')}</p>
+            <p>{translate(locale, missing ? 'itemRemovedElsewhere' : 'itemChangedElsewhere')}</p>
+            <small>{translate(locale, 'itemDraftDescription')}</small>
+            <button className="button button--quiet" type="button" onClick={() => downloadDraft()}>
+              {translate(locale, 'downloadItemDraft')}
+            </button>
             <button
               className="button button--quiet"
               type="button"
+              disabled={saving || submitting || savingLocation}
               onClick={() => {
-                if (canDiscard(metadataDirty)) reloadEditorFields()
+                if (missing) leaveEditor()
+                else if (canDiscard(dirty)) reloadEditorFields()
               }}
             >
-              {translate(locale, 'loadSavedVersion')}
+              {translate(locale, missing ? 'closeItemDraft' : 'loadSavedVersion')}
             </button>
           </div>
         )}
 
-        <div className="editor-content">
+        <TabPanels {...tabs} className="editor-content">
           {tab === 'listen' && (
             <>
-              {original ? (
+              {remoteRevision ? null : original ? (
                 <MediaSurface
                   key={original.id}
                   asset={original}
@@ -1008,7 +1192,7 @@ export function ItemEditor({
                   <p>{translate(locale, 'listeningStandalone')}</p>
                 </div>
               )}
-              {stripImages.length > 0 && (
+              {!remoteRevision && stripImages.length > 0 && (
                 <div className="attachment-strip" aria-label={translate(locale, 'attachments')}>
                   {stripImages.map(({ attachment, url }) => (
                     <button
@@ -1016,7 +1200,10 @@ export function ItemEditor({
                       type="button"
                       className="attachment-strip__item"
                       title={attachment.caption || attachment.originalFilename}
-                      onClick={() => setTab('files')}
+                      onClick={() => {
+                        setTab('files')
+                        document.getElementById(`${tabs.id}-tab-files`)?.focus()
+                      }}
                     >
                       <img
                         src={url}
@@ -1035,6 +1222,8 @@ export function ItemEditor({
                 onAdd={openNewListening}
                 onEdit={openListeningEditor}
                 onRemove={removeRecord}
+                referencedRecords={referencedRecords}
+                readOnly={remoteRevision || saving || submitting}
                 onSeekAnnotation={
                   original
                     ? (startMs) =>
@@ -1057,20 +1246,21 @@ export function ItemEditor({
             >
               <AudioRecipeEditor
                 key={original.id}
-                onDirtyChange={setRecipeDirty}
+                onDirtyChange={rememberRecipe}
+                readOnly={remoteRevision}
                 item={item}
                 original={original}
                 userId={currentUser.id}
                 locale={locale}
                 mediaBaseUrl={mediaBaseUrl}
-                resolveMediaSources={resolveMediaSources}
+                resolveMediaSources={remoteRevision ? undefined : resolveMediaSources}
                 onSave={saveFromChild}
                 onRender={
                   onRenderEditRecipe
                     ? async (editItem, recipeId, onProgress) => {
                         if (remoteRevision) throw new ItemChangedElsewhereError()
                         const saved = await onRenderEditRecipe(editItem, recipeId, onProgress)
-                        setBaseRevision(saved.revision)
+                        setBaseItem(saved)
                         return saved
                       }
                     : undefined
@@ -1083,7 +1273,12 @@ export function ItemEditor({
             <section className="editor-section">
               <div className="section-heading">
                 <h2>{translate(locale, 'notes')}</h2>
-                <button className="text-button" type="button" onClick={openNewListening}>
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={remoteRevision}
+                  onClick={openNewListening}
+                >
                   {translate(locale, 'addListening')} <Plus aria-hidden="true" />
                 </button>
               </div>
@@ -1102,6 +1297,8 @@ export function ItemEditor({
                 onAdd={openNewListening}
                 onEdit={openListeningEditor}
                 onRemove={removeRecord}
+                referencedRecords={referencedRecords}
+                readOnly={remoteRevision || saving || submitting}
                 currentUser={currentUser}
                 compact
               />
@@ -1514,11 +1711,13 @@ export function ItemEditor({
           {tab === 'map' && (
             <ItemMapTab
               item={item}
+              template={template}
               archiveItems={archiveItems}
               locale={locale}
               editingLocationId={editingLocationId}
               locationDraft={locationDraft}
               savingLocation={savingLocation}
+              readOnly={remoteRevision}
               locationNotice={locationNotice}
               onStartAdd={startAddLocation}
               onStartEdit={startEditLocation}
@@ -1538,6 +1737,13 @@ export function ItemEditor({
               item={item}
               locale={locale}
               audioInputRef={audioInput}
+              readOnly={remoteRevision}
+              onTextDraft={(id, field, value) =>
+                setAttachmentText((current) => ({
+                  ...current,
+                  [id]: { ...current[id], [field]: value },
+                }))
+              }
               referencedAssets={referencedAssets}
               resolveAttachmentUrl={resolveAttachmentUrl}
               onAttachAudio={attachFile}
@@ -1573,18 +1779,28 @@ export function ItemEditor({
               rightsNotes={rightsNotes}
               onRightsNotesChange={setRightsNotes}
               onCopyCredit={() => void copyCredit()}
+              privateCredit={
+                dirty || remoteRevision
+                  ? undefined
+                  : formatItemCredit(item, projects, users, locale, { privateCopy: true })
+              }
+              onCopyPrivateCredit={() => void copyCredit(true)}
             />
           )}
 
           {tab === 'history' && <ItemHistoryTab item={item} users={users} locale={locale} />}
-        </div>
+        </TabPanels>
 
-        <footer className="editor-status-line">
+        <footer className="editor-status-line" data-revision={item.revision}>
           <span>
             {translate(locale, 'revision')} {item.revision}
           </span>
           <i>·</i>
-          <span>{hasNativeArtifacts ? 'Sidecar + SQLite' : translate(locale, 'savedLocally')}</span>
+          {!remoteRevision && (
+            <span>
+              {hasNativeArtifacts ? 'Sidecar + SQLite' : translate(locale, 'savedLocally')}
+            </span>
+          )}
           {notice && <strong role="status">{notice}</strong>}
           {error && (
             <strong className="form-error" role="alert">
@@ -1604,17 +1820,26 @@ export function ItemEditor({
         readinessIssues={readinessIssues}
         projectId={projectId}
         onProjectChange={(nextProjectId) => {
-          setProjectId(nextProjectId)
-          // Activities belong to a Project; keeping the old Activity when
-          // the Project changes would persist a cross-project reference.
-          if (nextProjectId !== projectId) setActivityId('')
+          if (nextProjectId !== projectId) moveToContext(nextProjectId, '')
         }}
         activityId={activityId}
-        onActivityChange={setActivityId}
+        onActivityChange={(id) => moveToContext(projectId, id)}
         ownerUserId={ownerUserId}
         onOwnerChange={setOwnerUserId}
         visibility={visibility}
-        onVisibilityChange={setVisibility}
+        audienceSource={
+          inheritedAudience
+            ? 'inherited'
+            : visibilityEdited || visibility !== item.visibility
+              ? 'entered'
+              : undefined
+        }
+        onVisibilityChange={(value) => {
+          setVisibility(value)
+          setVisibilityEdited(true)
+          setInheritedAudience(undefined)
+          setNotice('')
+        }}
         consentStatus={consentStatus}
         onConsentStatusChange={setConsentStatus}
         captureEvent={captureEvent}
@@ -1633,6 +1858,7 @@ export function ItemEditor({
             setAddingListening(false)
             setEditingListening(undefined)
           }}
+          onRecoverDraft={remoteRevision ? downloadDraft : undefined}
           onSubmit={saveRecord}
         />
       )}
@@ -1652,7 +1878,13 @@ function RawReport({ name, value, locale }: { name: string; value: unknown; loca
           <strong>{name}</strong>
           <small>{message ?? translate(locale, 'rawReportRetained')}</small>
         </span>
-        <i data-status={status}>{status}</i>
+        <i data-status={status}>
+          {status === 'unavailable'
+            ? translate(locale, 'unavailable')
+            : status === 'retained'
+              ? translate(locale, 'rawReportRetainedStatus')
+              : status}
+        </i>
       </summary>
       <pre>{JSON.stringify(value ?? { status: 'unavailable' }, null, 2)}</pre>
     </details>

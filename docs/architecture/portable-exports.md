@@ -6,6 +6,11 @@ workstation data and managed files. Public datasets are reduced publications.
 
 ## Project bundle
 
+Project titles keep their original script. New Projects use an ID-based slug when a title
+has no ASCII letters or digits after normalization or its slug is taken. For an older invalid
+slug, the export confirmation shows a replacement used only in the ZIP. The local Project,
+its stable ID, revision and links stay unchanged.
+
 A `.cesta.zip` Project bundle contains:
 
 ```text

@@ -68,6 +68,10 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     reportError,
     setOpenItemId,
   } = context
+  const sourceItems = useRef(context.items)
+  useEffect(() => {
+    sourceItems.current = context.items
+  }, [context.items])
   const [saveAttempt, setSaveAttempt] = useState(0)
   const [archiveScope, setArchiveScope] = useState<string | null>(null)
   const workstationStateRef = useRef<WorkstationState | undefined>(undefined)
@@ -89,8 +93,8 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     | undefined
   >(undefined)
   const releasesRef = useRef(new Map<string, MediaRelease>())
-  const pendingTabIdRef = useRef<string | undefined>(undefined)
-  pendingTabIdRef.current ??= typeof window === 'undefined' ? '' : pendingTabId()
+  const [pendingWriter] = useState(() => (typeof window === 'undefined' ? '' : pendingTabId()))
+  const pendingTabIdRef = useRef(pendingWriter)
   function retryArchiveSave() {
     localStateQueuedRef.current = localStatePersistedRef.current
     setSaveAttempt((value) => value + 1)
@@ -186,6 +190,16 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
             attribution,
             workstation: serializeWorkstationState(workstation),
           }
+          // Detect contradictory legacy references before committing the migration.
+          recoverReferencedContext(
+            nextItems,
+            workstation.notes,
+            workstation.scores,
+            startingProjects,
+            startingActivities,
+            workspace,
+            sources.locale,
+          )
           try {
             const saved = await localStateRepository.save(nextValue, 0, scope)
             revision = saved.revision
@@ -216,9 +230,6 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
             for (const entry of copy?.pending?.releases ?? [])
               releasesRef.current.set(entry.id, entry)
           }
-          prunePendingArchives(scope, pendingTabIdRef.current!, revision)
-          if (localStateRepository.cleanupQueue)
-            void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
         }
         const workstation = nextValue
           ? parseWorkstationState(nextValue.workstation, report)
@@ -247,6 +258,7 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
             nextValue.projects,
             nextValue.activities,
             workspace,
+            sources.locale,
           )
           if (recovered.recoveredCount > 0) {
             nextValue = {
@@ -256,6 +268,12 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
             }
             notify(translate(sources.locale, 'localRecordsRecovered'))
           }
+        }
+        // A failed open must leave recovery copies and queued media untouched.
+        if (scope && document) {
+          prunePendingArchives(scope, pendingTabIdRef.current!, revision)
+          if (localStateRepository.cleanupQueue)
+            void drainMediaCleanup(localStateRepository, repository, scope).catch(reportError)
         }
         localStateReadyRef.current = false
         localStateScopeRef.current = scope
@@ -448,6 +466,7 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
                   [...releases, ...pendingReleases].map((entry) => [entry.id, entry]),
                 ).values(),
               ],
+              sourceItems.current,
             )
             for (const entry of pendingReleases)
               if (releasesRef.current.get(entry.id) === entry) releasesRef.current.delete(entry.id)
@@ -660,6 +679,7 @@ export function useLocalArchivePersistence(context: ArchiveCore) {
     localStateWriteRef,
     localStateValueRef,
     pendingTabIdRef,
+    pendingWriter,
     stageLocalArchive,
     stageWorkstation,
     loadLocalArchive,

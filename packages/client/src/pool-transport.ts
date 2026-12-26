@@ -46,6 +46,15 @@ export interface PoolConnectionConfig {
   renewable?: boolean
 }
 
+export function canWriteToPool(config: PoolConnectionConfig): boolean {
+  return (
+    !!config.userId &&
+    ['administrator', 'coordinator', 'cataloger', 'facilitator', 'contributor'].includes(
+      config.role,
+    )
+  )
+}
+
 export interface PoolHealthResult {
   ok: boolean
   service?: string
@@ -579,6 +588,7 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
   }
 
   async withdrawItem(config: PoolConnectionConfig, itemId: StableId, expectedRevision: number) {
+    if (!canWriteToPool(config)) throw new PoolRequestError('Read-only Pool connection.', 403)
     const response = await this.request(
       normalizeServerUrl(config.serverUrl) +
         '/api/v1/pool/items/' +
@@ -608,6 +618,8 @@ export class HttpPoolSyncTransport implements PoolSyncTransport {
     expectedRevision?: number,
     signal?: AbortSignal,
   ): Promise<Item> {
+    if (!canWriteToPool(config) || payload.visibility === 'private')
+      throw new PoolRequestError('This Item cannot be uploaded to the Pool.', 403)
     const base = normalizeServerUrl(config.serverUrl)
     const request: UpsertPoolItemRequest = {
       projectId: config.projectId,

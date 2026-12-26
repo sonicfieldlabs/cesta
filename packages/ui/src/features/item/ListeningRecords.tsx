@@ -17,6 +17,8 @@ interface ListeningRecordsProps {
   onSeekAnnotation?: (startMs: number) => void
   currentUser: UserProfile
   compact?: boolean
+  referencedRecords?: ReadonlyMap<string, ReadonlySet<string>>
+  readOnly?: boolean
 }
 
 export function ListeningRecords({
@@ -29,6 +31,8 @@ export function ListeningRecords({
   onSeekAnnotation,
   currentUser,
   compact = false,
+  referencedRecords,
+  readOnly,
 }: ListeningRecordsProps) {
   const [comparing, setComparing] = useState(false)
   const [removeError, setRemoveError] = useState('')
@@ -117,6 +121,7 @@ export function ListeningRecords({
             record,
             record.authorIdentityId === currentUser.id ? currentUser.id : currentUser.actorId,
           )
+          const scores = referencedRecords?.get(record.id)
           const priorVersions = revisionDepth(item, record)
           return (
             <article className="listening-record" key={record.id}>
@@ -158,6 +163,11 @@ export function ListeningRecords({
                   </div>
                 )}
                 <p>{record.body}</p>
+                {scores?.size ? (
+                  <small className="boundary-note">
+                    {translate(locale, 'scoreDetachRecord')} {[...scores].join(' · ')}
+                  </small>
+                ) : null}
                 {record.context && <p className="record-context">{record.context}</p>}
                 {record.statements.map((statement) => (
                   <div className="statement" key={statement.id}>
@@ -222,6 +232,7 @@ export function ListeningRecords({
                     </button>
                     <ConfirmDeleteButton
                       className="icon-button record-remove"
+                      disabled={readOnly || !!scores?.size}
                       locale={locale}
                       label={`${translate(locale, 'remove')} ${translate(locale, 'listening')}`}
                       onConfirm={() => {

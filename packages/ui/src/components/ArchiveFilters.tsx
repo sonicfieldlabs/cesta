@@ -1,4 +1,5 @@
-import { useState, useId, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
+import { useListField } from './archiveListState.js'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { translate } from '@cesta/i18n'
 import type { Locale } from '@cesta/domain'
@@ -14,7 +15,8 @@ export function ArchiveFilters({
   clear: () => void
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(
+  const [open, setOpen] = useListField(
+    'filtersOpen',
     () => typeof window === 'undefined' || !window.matchMedia?.('(max-width: 860px)').matches,
   )
   const id = useId()

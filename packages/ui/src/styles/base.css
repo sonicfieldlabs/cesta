@@ -508,22 +508,30 @@
   margin-top: 0;
 }
 
-.markdown-preview h1,
-.markdown-preview h2,
-.markdown-preview h3 {
+.notes-draft-conflict {
+  grid-column: 1 / -1;
+}
+
+.notes-draft-conflict pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.markdown-preview [data-depth] {
   margin: 1.5em 0 0.5em;
   letter-spacing: -0.025em;
 }
 
-.markdown-preview h1 {
+.markdown-preview [data-depth='1'] {
   font-size: 28px;
 }
 
-.markdown-preview h2 {
+.markdown-preview [data-depth='2'] {
   font-size: 21px;
 }
 
-.markdown-preview h3 {
+.markdown-preview [data-depth='3'] {
   font-size: 16px;
 }
 

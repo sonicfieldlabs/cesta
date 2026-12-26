@@ -36,6 +36,19 @@ export interface MicCalibration {
   windowSeconds?: number
 }
 
+/** Input limits for the approximate recorder, independent of microphone capability. */
+export const MIN_REFERENCE_SPL = 1
+export const MAX_REFERENCE_SPL = 160
+export function parseReferenceSpl(value: string): number | null {
+  if (!value.trim()) return null
+  const reference = Number(value)
+  return Number.isFinite(reference) &&
+    reference >= MIN_REFERENCE_SPL &&
+    reference <= MAX_REFERENCE_SPL
+    ? reference
+    : null
+}
+
 /** Seconds of A-weighted readings averaged for one calibration. */
 export const CALIBRATION_WINDOW_SECONDS = 3
 /** A reference tone is steady; readings spread wider than this are refused. */
@@ -297,6 +310,11 @@ export function clearMicCalibration(micLabel: string): void {
 
 export function getMicCalibration(micLabel: string): MicCalibration | null {
   const found = loadMicCalibrations()[micLabel]
-  if (!found || !Number.isFinite(found.offsetDb)) return null
+  if (
+    !found ||
+    !Number.isFinite(found.offsetDb) ||
+    parseReferenceSpl(String(found.referenceSplDb)) === null
+  )
+    return null
   return found
 }

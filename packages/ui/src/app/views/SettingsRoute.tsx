@@ -68,6 +68,7 @@ export function SettingsRoute() {
         ownerUserId: localContributor.id,
         actorId: localContributor.actorId,
       }}
+      onReadPoolItem={(id) => repository.get(id)}
       onSavePoolItem={savePoolItem}
       onToggleLocale={toggleLocale}
       onReset={resetWorkspace}

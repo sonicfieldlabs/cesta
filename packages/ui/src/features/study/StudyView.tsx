@@ -16,7 +16,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { AudioAsset, Item, Locale, Project, StableId } from '@cesta/domain'
 import { otherLocale, translate } from '@cesta/i18n'
 import {
@@ -27,6 +27,7 @@ import {
   primaryAudioAsset,
   projectName,
 } from '../../utils.js'
+import { TabList, TabPanels } from '../../components/Tabs.js'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { downloadBytes } from '../../cestaAppHelpers.js'
 import { CANONICAL_EXERCISES } from './canonicalExercises.js'
@@ -362,6 +363,17 @@ export function StudyView({
     },
   ] as const
 
+  const tabs = {
+    id: useId(),
+    value: activeTab,
+    values: ['exercises', 'lexicon', 'archive'] as const,
+  }
+  const labels = {
+    exercises: { Icon: Headphones, title: 'listeningExercises', count: allExercises.length },
+    lexicon: { Icon: BookOpen, title: 'studyLexicon', count: STUDY_LEXICON.length },
+    archive: { Icon: Database, title: 'archiveEvidence', count: items.length },
+  } as const
+
   return (
     <section className="standard-page study-page">
       <header className="page-heading">
@@ -392,44 +404,27 @@ export function StudyView({
         )}
       </header>
 
-      <div className="study-tabs" role="tablist" aria-label={translate(locale, 'studySections')}>
-        <button
-          role="tab"
-          type="button"
-          aria-selected={activeTab === 'exercises'}
-          className={`study-tab ${activeTab === 'exercises' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('exercises')}
-        >
-          <Headphones aria-hidden="true" />
-          <span>{translate(locale, 'listeningExercises')}</span>
-          <span className="study-tab__count">{allExercises.length}</span>
-        </button>
-        <button
-          role="tab"
-          type="button"
-          aria-selected={activeTab === 'lexicon'}
-          className={`study-tab ${activeTab === 'lexicon' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('lexicon')}
-        >
-          <BookOpen aria-hidden="true" />
-          <span>{translate(locale, 'studyLexicon')}</span>
-          <span className="study-tab__count">{STUDY_LEXICON.length}</span>
-        </button>
-        <button
-          role="tab"
-          type="button"
-          aria-selected={activeTab === 'archive'}
-          className={`study-tab ${activeTab === 'archive' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('archive')}
-        >
-          <Database aria-hidden="true" />
-          <span>{translate(locale, 'archiveEvidence')}</span>
-          <span className="study-tab__count">{items.length}</span>
-        </button>
-      </div>
+      <TabList
+        {...tabs}
+        className="study-tabs"
+        tabClassName="study-tab"
+        label={translate(locale, 'studySections')}
+        onChange={setActiveTab}
+      >
+        {(value) => {
+          const { Icon, title, count } = labels[value]
+          return (
+            <>
+              <Icon aria-hidden="true" />
+              <span>{translate(locale, title)}</span>
+              <span className="study-tab__count">{count}</span>
+            </>
+          )
+        }}
+      </TabList>
 
       {activeTab === 'exercises' && (
-        <div role="tabpanel" className="study-panel">
+        <TabPanels {...tabs} className="study-panel">
           <div className="study-toolbar">
             <div className="search-field">
               <Search aria-hidden="true" />
@@ -444,6 +439,7 @@ export function StudyView({
               <button
                 className="button button--primary"
                 type="button"
+                disabled={!initialState.writable}
                 onClick={() => {
                   setEditingCustom(undefined)
                   setShowCustomModal(true)
@@ -461,6 +457,7 @@ export function StudyView({
               <button
                 className="button button--quiet"
                 type="button"
+                disabled={!initialState.writable}
                 onClick={() => importInputRef.current?.click()}
               >
                 <Upload aria-hidden="true" />
@@ -470,6 +467,7 @@ export function StudyView({
                 ref={importInputRef}
                 type="file"
                 accept="application/json,.json"
+                disabled={!initialState.writable}
                 className="sr-only"
                 aria-label={translate(locale, 'importExercisesJsonFile')}
                 onChange={handleImportCustomFile}
@@ -477,7 +475,7 @@ export function StudyView({
             </div>
           </div>
 
-          {!initialState.available && <p role="alert">{translate(locale, 'exerciseReadFailed')}</p>}
+          {!initialState.writable && <p role="alert">{translate(locale, 'exerciseReadFailed')}</p>}
           {importFeedback && (
             <p role="status" className="study-feedback-banner">
               {importFeedback}
@@ -597,6 +595,7 @@ export function StudyView({
                           className="icon-button"
                           type="button"
                           aria-label={translate(locale, 'editExercise')}
+                          disabled={!initialState.writable}
                           onClick={() => {
                             setEditingCustom(exercise)
                             setShowCustomModal(true)
@@ -608,6 +607,7 @@ export function StudyView({
                           className="icon-button"
                           locale={locale}
                           label={translate(locale, 'deleteExercise')}
+                          disabled={!initialState.writable}
                           onConfirm={() => handleDeleteCustomExercise(exercise.id)}
                         >
                           <Trash2 aria-hidden="true" />
@@ -625,11 +625,11 @@ export function StudyView({
               <p>{translate(locale, 'noExercisesMatchThisFilter')}</p>
             </div>
           )}
-        </div>
+        </TabPanels>
       )}
 
       {activeTab === 'lexicon' && (
-        <div role="tabpanel" className="study-panel">
+        <TabPanels {...tabs} className="study-panel">
           <div className="study-toolbar">
             <div className="search-field">
               <Search aria-hidden="true" />
@@ -769,11 +769,11 @@ export function StudyView({
               <p>{translate(locale, 'noLexiconEntriesMatchThisSearch')}</p>
             </div>
           )}
-        </div>
+        </TabPanels>
       )}
 
       {activeTab === 'archive' && (
-        <div role="tabpanel" className="study-panel">
+        <TabPanels {...tabs} className="study-panel">
           <div className="search-field">
             <Search aria-hidden="true" />
             <input
@@ -877,7 +877,9 @@ export function StudyView({
                     <th>{translate(locale, 'technicalEvidence')}</th>
                     <th>{translate(locale, 'currentListenings')}</th>
                     <th>{translate(locale, 'project')}</th>
-                    <th aria-label={translate(locale, 'actions')} />
+                    <th scope="col">
+                      <span className="sr-only">{translate(locale, 'actions')}</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -974,7 +976,7 @@ export function StudyView({
               ))}
             </div>
           </section>
-        </div>
+        </TabPanels>
       )}
 
       {runningExercise && (

@@ -219,6 +219,22 @@ export class FieldRecorderSession {
     return this.micLabel
   }
 
+  /** The same session is reused on reopen. Bind a measurement to the live track
+   * and its reported gain/processing settings, without storing device IDs. */
+  calibrationInputGuard(): (() => boolean) | undefined {
+    const track = this.stream?.getAudioTracks()[0]
+    if (!track) return
+    const settings = () => JSON.stringify(track.getSettings?.())
+    const initial = settings()
+    return () =>
+      this.stream?.getAudioTracks()[0] === track &&
+      track.readyState === 'live' &&
+      track.enabled &&
+      !track.muted &&
+      this.context?.state === 'running' &&
+      settings() === initial
+  }
+
   /** The take store identity of the recording in progress, when one is being kept. */
   getTakeId(): string | null {
     return this.lease?.id ?? null

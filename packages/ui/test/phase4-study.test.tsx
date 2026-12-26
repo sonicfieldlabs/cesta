@@ -10,13 +10,18 @@ import {
   type Project,
 } from '@cesta/domain'
 import { CANONICAL_EXERCISES } from '../src/features/study/canonicalExercises.js'
+import { exerciseRecovery, quarantineExercises } from '../src/features/study/exerciseRecovery.js'
 import {
+  CUSTOM_EXERCISES_STORAGE_KEY,
+  type CustomExerciseInput,
   deleteCustomExercise,
+  ExerciseStorageError,
   exportCustomExercisesJson,
   applyCustomExerciseImport,
   parseCustomExercisesJson,
   planCustomExerciseImport,
   loadCustomExercises,
+  saveCustomExercises,
   upsertCustomExercise,
 } from '../src/features/study/customExercisesStore.js'
 import { buildExerciseListeningRecord } from '../src/features/study/exerciseRecord.js'
@@ -202,11 +207,8 @@ describe('Phase 4 — Canonical Listening Exercises & Study Lexicon data integri
     expect(replaced.filter((entry) => entry.id === 'custom-fresh')).toHaveLength(1)
   })
 
-  it('keeps stored exercises an older version wrote when saving', () => {
-    const legacy = { id: 'custom-legacy', title: { en: 'Old' }, steps: [], author: 'Someone' }
-    window.localStorage.setItem('cesta.study.customExercises.v1', JSON.stringify([legacy]))
-    expect(loadCustomExercises()).toEqual([])
-    upsertCustomExercise({
+  it('preserves the exact original exercise text until explicit quarantine for every write path', () => {
+    const input: CustomExerciseInput = {
       language: 'en',
       title: 'New',
       summary: 'New one.',
@@ -216,11 +218,27 @@ describe('Phase 4 — Canonical Listening Exercises & Study Lexicon data integri
       setting: 'anywhere',
       durationMinutes: 5,
       author: 'Me',
-    })
-    const stored = JSON.parse(
-      window.localStorage.getItem('cesta.study.customExercises.v1') ?? '[]',
-    ) as Array<{ id: string }>
-    expect(stored.map((entry) => entry.id)).toContain('custom-legacy')
+    }
+    const [saved] = upsertCustomExercise(input)
+    const raw = `[ ${JSON.stringify(saved)}, {"id":"custom-legacy","large":9007199254740993,"value":1e400} ]\n`
+    window.localStorage.setItem(CUSTOM_EXERCISES_STORAGE_KEY, raw)
+    const readable = loadCustomExercises()
+    expect(readable).toEqual([saved])
+    const plan = planCustomExerciseImport(readable, [{ ...saved!, id: 'custom-other' }])
+    for (const write of [
+      () => upsertCustomExercise(input),
+      () => upsertCustomExercise({ ...input, id: saved!.id, title: 'Updated' }),
+      () => deleteCustomExercise(saved!.id),
+      () => applyCustomExerciseImport(plan, false),
+      () => saveCustomExercises(readable),
+    ]) {
+      expect(write).toThrow(ExerciseStorageError)
+      expect(window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY)).toBe(raw)
+    }
+    expect(exerciseRecovery()?.copies).toHaveLength(0)
+    quarantineExercises(raw)
+    expect(upsertCustomExercise(input)).toHaveLength(2)
+    expect(exerciseRecovery()?.copies[0]).toMatchObject({ raw, canUndo: false })
   })
 
   it('keeps the English and Spanish text of a custom exercise separate', () => {
@@ -385,6 +403,19 @@ describe('Phase 4 — Canonical Listening Exercises & Study Lexicon data integri
 })
 
 describe('Phase 4 — StudyView UI, ExerciseRunner, CustomExerciseModal & Lexicon cross-links', () => {
+  it('offers recovery instructions and allows listening and partial export while edits are blocked', () => {
+    const exercise = { ...CANONICAL_EXERCISES[0], id: 'custom-readable', origin: 'custom' }
+    const raw = JSON.stringify([exercise, null])
+    window.localStorage.setItem(CUSTOM_EXERCISES_STORAGE_KEY, raw)
+    render(<StudyView items={[]} projects={SAMPLE_PROJECTS} locale="en" onOpenItem={vi.fn()} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/Settings → Backup and recovery/)
+    for (const name of ['New exercise', 'Import JSON', 'Edit exercise', 'Delete exercise'])
+      expect(screen.getByRole('button', { name })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Export JSON' })).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: /Start exercise/i })[0]).toBeEnabled()
+    expect(window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY)).toBe(raw)
+  })
+
   it('renders Exercises, Lexicon, and Archive tabs and filters canonical exercises', () => {
     const item = makeSampleItem()
     render(<StudyView items={[item]} projects={SAMPLE_PROJECTS} locale="en" onOpenItem={vi.fn()} />)

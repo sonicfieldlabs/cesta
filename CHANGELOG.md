@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Validate workspace, Project, Activity, media and record references before importing a
+  sidecar. Review conflicting records without changing them. Recover unreadable Study
+  entries separately and undo quarantine if the readable list has not changed.
+- Protect saves and deletions against concurrent edits and linked score sources. Download
+  a private Item draft after a conflict and recover unsaved Notes across navigation.
+- Review inherited rights and audience choices. Recorder and Study default to Private.
+  Copy credit and the public map preview use the permitted place projection.
+- Preview outgoing Pool requests, preserve private place notes, keep viewer sessions
+  read-only, resolve conflicts and retain local withdrawal receipts.
+- Keep every sample inside coded silence quiet. Check microphone input and reference levels
+  during calibration. Review GPS age and accuracy or save a take without a location.
+- Keep list filters on return, normalize saved fields, support multilingual Project exports
+  and show each Timeline event’s own place when available.
+- Keep the public player and list in sync. Improve bilingual status messages, contrast,
+  keyboard navigation, compact exports and phone layouts.
+- Reduce duplicate in-memory copies of large archives. Align the desktop JavaScript and Rust
+  dependencies and update affected lockfile entries.
+
 ## 0.2.0
 
 ### Before updating

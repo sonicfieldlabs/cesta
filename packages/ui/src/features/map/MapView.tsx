@@ -108,6 +108,7 @@ export function MapView({
   actorId,
 }: MapViewProps) {
   const mapProvider = provider ?? DEFAULT_PROVIDER
+  const [toolsOpen, setToolsOpen] = useState(false)
   const [resultsOpen, setResultsOpen] = useState(false)
   const [bounds, setBounds] = useState(INITIAL_BOUNDS)
   const [items, setItems] = useState<Item[]>([])
@@ -124,7 +125,7 @@ export function MapView({
   const [draftPositions, setDraftPositions] = useState<[number, number][]>([])
   const [longitude, setLongitude] = useState('')
   const [latitude, setLatitude] = useState('')
-  const [completedQuery, setCompletedQuery] = useState('')
+  const [completedQuery, setCompletedQuery] = useState<object | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(intent && !place ? translate(locale, 'missingMapItem') : '')
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | undefined>(() => {
@@ -192,14 +193,11 @@ export function MapView({
   useDraftGuard(drawing)
   const abandon = () =>
     !drawing || window.confirm(translate(locale, 'youHaveUnsavedChangesDiscardThem'))
-  const queryKey = JSON.stringify([
-    archiveItems?.map((i) => [i.id, i.revision]),
-    queryBounds,
-    scope,
-    roles,
-    geometryTypes,
-    search,
-  ])
+  // Archive updates replace the array. Keep query identity independent of its size.
+  const queryKey = useMemo(
+    () => ({ archiveItems, queryBounds, scope, roles, geometryTypes, search }),
+    [archiveItems, queryBounds, scope, roles, geometryTypes, search],
+  )
   const loading = completedQuery !== queryKey
 
   useEffect(() => {
@@ -569,15 +567,32 @@ export function MapView({
     )
   }
 
+  const filterCount = [search.trim(), role !== 'all', geometry !== 'all'].filter(Boolean).length
   return (
-    <section className="map-page-v2">
+    <section className="map-page-v2" data-tools-open={toolsOpen}>
       <header className="map-page-header">
         <div>
           <span className="eyebrow">{translate(locale, 'situatedArchive')}</span>
           <h1>{translate(locale, 'map')}</h1>
           <p>{translate(locale, 'browseSituatedRecordsWithoutCollapsingExact')}</p>
         </div>
-        <div className="map-header-actions">
+        <div className="map-compact-controls">
+          <small>{translate(locale, mapProvider.offline ? 'mapLocalBase' : 'mapOnlineBase')}</small>
+          <button
+            type="button"
+            className="button button--quiet"
+            aria-expanded={toolsOpen}
+            aria-controls="map-actions map-search map-role map-geometry"
+            onClick={() => {
+              setPlaceJumpOpen(false)
+              setToolsOpen(!toolsOpen)
+            }}
+          >
+            {translate(locale, 'mapTools')}
+            {filterCount > 0 && ` (${filterCount})`}
+          </button>
+        </div>
+        <div className="map-header-actions" id="map-actions">
           <div className="map-place-jump" ref={placeJumpRef}>
             <button
               className="button button--quiet"
@@ -667,8 +682,8 @@ export function MapView({
         </div>
       </header>
 
-      <div className="map-filterbar" aria-label={translate(locale, 'spatialFilters')}>
-        <label className="map-search">
+      <div className="map-filterbar" role="group" aria-label={translate(locale, 'spatialFilters')}>
+        <label className="map-search" id="map-search">
           <Search aria-hidden="true" />
           <span className="sr-only">{translate(locale, 'searchMappedRecords')}</span>
           <input
@@ -682,7 +697,7 @@ export function MapView({
             }}
           />
         </label>
-        <label>
+        <label id="map-role">
           <span className="sr-only">{translate(locale, 'locationRole')}</span>
           <select
             value={role}
@@ -699,7 +714,7 @@ export function MapView({
             <option value="activity_route">{translate(locale, 'activityRoute')}</option>
           </select>
         </label>
-        <label>
+        <label id="map-geometry">
           <span className="sr-only">{translate(locale, 'geometryType')}</span>
           <select
             value={geometry}
@@ -723,6 +738,7 @@ export function MapView({
           <button
             type="button"
             data-selected={scope === 'exact'}
+            aria-pressed={scope === 'exact'}
             onClick={() => {
               if (!abandon()) return
               setScope('exact')
@@ -735,6 +751,7 @@ export function MapView({
           <button
             type="button"
             data-selected={scope === 'public'}
+            aria-pressed={scope === 'public'}
             onClick={() => {
               if (!abandon()) return
               setScope('public')

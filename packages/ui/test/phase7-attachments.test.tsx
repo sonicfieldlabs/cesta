@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MediaAttachment, StableId } from '@cesta/domain'
 import { cloneSeedItems, seedActivities, seedProjects, seedUsers } from '@cesta/testing'
 import { ItemEditor } from '../src/features/item/ItemEditor.js'
+import * as helpers from '../src/cestaAppHelpers.js'
 import { AttachmentsPanel } from '../src/features/item/AttachmentsPanel.js'
 
 afterEach(cleanup)
@@ -92,4 +93,43 @@ describe('attachments', () => {
     expect(await screen.findByText(/256 MiB attachment limit/)).toBeInTheDocument()
     expect(onSave).not.toHaveBeenCalled()
   })
+})
+
+it('retains uncommitted attachment text when another tab detaches the file', () => {
+  const item = cloneSeedItems()[0]!
+  const file = { ...documentAttachment, itemId: item.id }
+  item.attachments = [file]
+  const props = {
+    projects: seedProjects,
+    activities: seedActivities,
+    users: seedUsers,
+    currentUser: seedUsers[0]!,
+    locale: 'en' as const,
+    onBack: vi.fn(),
+    onSave: vi.fn(async () => item),
+    onSubmit: vi.fn(async () => item),
+    onExport: vi.fn(),
+  }
+  const download = vi.spyOn(helpers, 'downloadBytes').mockImplementation(() => undefined)
+  try {
+    const view = render(<ItemEditor {...props} item={item} />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Files' }))
+    const caption = screen.getByLabelText('Caption')
+    fireEvent.change(caption, { target: { value: 'new private caption' } })
+    view.rerender(
+      <ItemEditor {...props} item={{ ...item, revision: item.revision + 1, attachments: [] }} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Download private draft' }))
+    const [bytes] = download.mock.calls[0]!
+    expect(JSON.parse(new TextDecoder().decode(bytes)).attachmentDrafts).toEqual([
+      { id: file.id, caption: 'new private caption' },
+    ])
+    expect(props.onSave).not.toHaveBeenCalled()
+    expect(caption).toHaveValue('new private caption')
+    const unload = new Event('beforeunload', { cancelable: true })
+    fireEvent(window, unload)
+    expect(unload.defaultPrevented).toBe(true)
+  } finally {
+    download.mockRestore()
+  }
 })

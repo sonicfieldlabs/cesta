@@ -22,6 +22,7 @@ import { prepareBatch, type BatchRow } from './batch.js'
 import { downloadBytes } from '../../cestaAppHelpers.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
 import { ActivitiesView } from '../activities/ActivitiesView.js'
+import { needsImportRightsReview } from '../import/importRights.js'
 
 export function InboxView({
   actor,
@@ -75,6 +76,7 @@ export function InboxView({
     [items, templateByProject],
   )
   const failedJobs = jobs.filter((job) => job.state === 'failed')
+  const reviewImports = useMemo(() => items.filter(needsImportRightsReview), [items])
 
   const pendingIds = useMemo(() => new Set(pending.map(({ item }) => item.id)), [pending])
   const activeSelected = useMemo(() => {
@@ -212,6 +214,23 @@ export function InboxView({
         </div>
       </header>
 
+      {reviewImports.length > 0 && (
+        <details>
+          <summary>
+            {translate(locale, 'reviewImportedPermissions')} ({reviewImports.length})
+          </summary>
+          {reviewImports.map((item) => (
+            <button
+              className="text-button"
+              type="button"
+              key={item.id}
+              onClick={() => onOpen(item.id)}
+            >
+              {item.title}
+            </button>
+          ))}
+        </details>
+      )}
       {receipt.length > 0 && (
         <section className="bulk-editor" aria-live="polite">
           {details(receipt)}
@@ -258,10 +277,12 @@ export function InboxView({
             <div>
               <SlidersHorizontal aria-hidden="true" />
               <div>
-                <strong>
+                <strong role="status">
                   {activeSelected.size} {translate(locale, 'inboxSelected')}
                 </strong>
-                <span>{translate(locale, 'inboxBulkDescription')}</span>
+                {activeSelected.size > 0 && (
+                  <span>{translate(locale, 'inboxBulkDescription')}</span>
+                )}
               </div>
             </div>
             <button
@@ -282,7 +303,7 @@ export function InboxView({
             </button>
           </header>
           {preview.length > 0 && details(preview)}
-          <fieldset disabled={busy} className="bulk-fields">
+          <fieldset hidden={!activeSelected.size} disabled={busy} className="bulk-fields">
             <label className="field">
               <span>{translate(locale, 'inboxAssignActivity')}</span>
               <select

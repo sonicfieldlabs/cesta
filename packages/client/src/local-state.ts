@@ -1,5 +1,7 @@
 import type { Activity, Item, Project, ProjectTemplate, UserProfile } from '@cesta/domain'
 import { RevisionConflictError, assertSafeSidecarImport, assertValidItem } from '@cesta/domain'
+import { conflictingImportId, storedNotes } from './sidecar-context.js'
+import { protectNewLinks } from './score-links.js'
 import { openArchiveDatabase, requestValue, transactionDone } from './indexeddb.js'
 
 export interface LocalArchiveState {
@@ -38,6 +40,7 @@ export interface LocalArchiveStateRepository {
     expectedRevision: number,
     expectedScope?: string | null,
     releases?: MediaRelease[],
+    sourceItems?: readonly Item[],
   ): Promise<RevisionedLocalArchiveState>
   commitBundle?(
     items: Item[],
@@ -87,11 +90,12 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
     expectedRevision: number,
     expectedScope?: string | null,
     releases: MediaRelease[] = [],
+    sourceItems?: readonly Item[],
   ): Promise<RevisionedLocalArchiveState> {
     if (expectedScope && expectedScope !== this.databaseName)
       throw new Error('The browser archive changed before saving.')
     const database = await openArchiveDatabase(this.databaseName)
-    const transaction = database.transaction('state', 'readwrite')
+    const transaction = database.transaction(['items', 'state'], 'readwrite')
     const completed = transactionDone(transaction)
     try {
       const store = transaction.objectStore('state')
@@ -104,6 +108,13 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
         revision: actual + 1,
         value: structuredClone(value),
       }
+      if (current)
+        await protectNewLinks(
+          transaction.objectStore('items'),
+          current.value.workstation,
+          next.value.workstation,
+          sourceItems,
+        )
       if (releases.length) {
         const queue = await requestValue<{ entries: MediaRelease[] } | undefined>(
           store.get('media-cleanup'),
@@ -148,6 +159,12 @@ export class BrowserLocalArchiveStateRepository implements LocalArchiveStateRepo
       const actual = current?.revision ?? 0
       if (actual !== expectedRevision) throw new RevisionConflictError(expectedRevision, actual)
       valid.forEach((item, index) => assertSafeSidecarImport(existing[index], item))
+      const conflict = conflictingImportId(
+        valid,
+        await requestValue<Item[]>(storedItems.getAll()),
+        storedNotes(value.workstation),
+      )
+      if (conflict) throw new Error(`The identifier ${conflict} is already in use.`)
       const next: StoredState = {
         key: 'archive',
         format: 'cesta-local-archive@1',

@@ -254,6 +254,12 @@
   outline: none;
 }
 
+.public-project__search:focus-within,
+.public-project :is(button, a):focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 2px;
+}
+
 .public-project__tags {
   display: flex;
   flex-wrap: wrap;
@@ -392,7 +398,23 @@
 .public-project--message {
   display: grid;
   place-content: center;
+  padding: 1.25rem;
+  overflow-wrap: anywhere;
   color: var(--muted);
+}
+
+.public-project__header .button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.public-project__list .button {
+  display: flex;
+  justify-content: center;
+}
+
+.public-project__list button:focus-visible {
+  outline-offset: -3px;
 }
 
 @media (max-width: 800px) {

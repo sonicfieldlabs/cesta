@@ -12,12 +12,24 @@ import {
 import { recorderMessage } from './recorderMessage.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Activity as CestaActivity, Locale, Project, StableId } from '@cesta/domain'
+import { reviewedVisibility, type CaptureAudience } from '../create/captureAudience.js'
+import { useTakeLocation } from './useTakeLocation.js'
+import {
+  captureDefaults,
+  type Activity as CestaActivity,
+  type Locale,
+  type Project,
+  type ProjectTemplate,
+  type StableId,
+} from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import {
   averageCalibrationReadings,
   CALIBRATION_MAX_SPREAD_DB,
   CALIBRATION_WINDOW_SECONDS,
+  MAX_REFERENCE_SPL,
+  MIN_REFERENCE_SPL,
+  parseReferenceSpl,
   clearMicCalibration,
   getMicCalibration,
   saveMicCalibration,
@@ -34,6 +46,7 @@ import {
   type FieldTake,
   type RecorderStorageIssue,
 } from './recorderEngine.js'
+import { LEVEL_BLOCK_MS } from './captureWorkletSource.js'
 import { createLiveMeterBus, formatRecorderClock } from './liveMeterBus.js'
 import { RecorderLiveMeter } from './RecorderLiveMeter.js'
 import { RecorderCalibrationPanel } from './RecorderCalibrationPanel.js'
@@ -44,6 +57,8 @@ import {
   pruneEmptyStoredTakes,
   subscribeTakeStore,
   type StoredTake,
+  type TakeCoordinates,
+  type TakeReview,
 } from './takeStore.js'
 import { loadBirdnetConfig } from '../bioacoustics/birdnetConfig.js'
 import { birdnetAnalysisAvailable } from '../bioacoustics/birdnetManifest.js'
@@ -52,19 +67,20 @@ import { getBirdnetInstallStatus } from '../bioacoustics/birdnetStorage.js'
 import type { BirdnetAnalysisResult } from '../bioacoustics/birdnetLogic.js'
 import { localeTag } from '../../utils.js'
 
-export interface FieldTakeSavePayload {
+export interface FieldTakeSavePayload extends CaptureAudience {
   take: FieldTake
   title: string
   projectId: StableId
   activityId?: StableId
   notes: string
-  coordinates?: { lat: number; lng: number; accuracyM?: number }
+  coordinates?: Required<TakeCoordinates>
   machineProcessingAllowed?: boolean
   birdnetAnalysis?: BirdnetAnalysisResult
 }
 
 export interface FieldRecorderViewProps {
   projects: Project[]
+  projectTemplates?: ProjectTemplate[]
   activities: CestaActivity[]
   locale: Locale
   onSaveTake: (payload: FieldTakeSavePayload) => Promise<void>
@@ -91,6 +107,7 @@ function phaseAnnouncement(phase: RecorderPhase, locale: Locale): string {
 
 export function FieldRecorderView({
   projects,
+  projectTemplates,
   activities,
   locale,
   onSaveTake,
@@ -111,8 +128,12 @@ export function FieldRecorderView({
   const [referenceSpl, setReferenceSpl] = useState('94.0')
   const [calibration, setCalibration] = useState<MicCalibration | null>(null)
   const [calibrating, setCalibrating] = useState(false)
-  // A-weighted readings collected during a calibration window (null = unweighted reading).
-  const calibrationReadings = useRef<Array<number | null> | null>(null)
+  const calibrationCleanup = useRef<(() => void) | null>(null)
+  const cancelCalibration = useCallback(() => {
+    calibrationCleanup.current?.()
+    calibrationCleanup.current = null
+    setCalibrating(false)
+  }, [])
   const [take, setTake] = useState<FieldTake | null>(null)
   const [title, setTitle] = useState('')
   const [selectedProjectId, setProjectId] = useState<StableId>(
@@ -124,12 +145,20 @@ export function FieldRecorderView({
       : (projects[0]?.id ?? ('' as StableId))
   const [activityId, setActivityId] = useState('')
   const [notes, setNotes] = useState('')
-  const [coordinates, setCoordinates] = useState<{
-    lat: number
-    lng: number
-    accuracyM?: number
-  } | null>(null)
-  const [locating, setLocating] = useState(false)
+  const location = useTakeLocation()
+  const { coordinates, locating } = location
+  const [audience, setAudience] = useState<CaptureAudience>({})
+  const project = projects.find((candidate) => candidate.id === projectId)
+  const activity = activities.find(
+    (candidate) => candidate.id === activityId && candidate.projectId === projectId,
+  )
+  const defaults = captureDefaults(
+    project,
+    activity,
+    projectTemplates?.find((template) => template.projectId === projectId),
+  )
+  const visibility = reviewedVisibility(defaults.visibility, audience.visibility)
+  const recordVisibility = reviewedVisibility(visibility, audience.recordVisibility)
   const [birdnetInstalled, setBirdnetInstalled] = useState(false)
   const [machineAllowed, setMachineAllowed] = useState(false)
   const [birdnetRunning, setBirdnetRunning] = useState(false)
@@ -226,13 +255,7 @@ export function FieldRecorderView({
     lease: NonNullable<FieldTake['lease']>
     payload: {
       markers: FieldMarker[]
-      review: {
-        title: string
-        notes: string
-        coordinates: { lat: number; lng: number; accuracyM?: number } | null
-        projectId: StableId
-        activityId: string
-      }
+      review: TakeReview
     }
   } | null>(null)
   useEffect(() => {
@@ -254,7 +277,15 @@ export function FieldRecorderView({
     const lease = take.lease
     const payload = {
       markers: take.markers,
-      review: { title, notes, coordinates, projectId, activityId },
+      review: {
+        title,
+        notes,
+        coordinates: coordinates ?? null,
+        projectId,
+        activityId,
+        ...(audience.visibility ? { visibility } : {}),
+        recordVisibility,
+      },
     }
     pendingReviewRef.current = { lease, payload }
     const timer = window.setTimeout(() => {
@@ -268,7 +299,18 @@ export function FieldRecorderView({
     return () => {
       window.clearTimeout(timer)
     }
-  }, [take, title, notes, coordinates, projectId, activityId, locale])
+  }, [
+    take,
+    title,
+    notes,
+    coordinates,
+    projectId,
+    activityId,
+    locale,
+    audience.visibility,
+    visibility,
+    recordVisibility,
+  ])
 
   useEffect(() => {
     mounted.current = true
@@ -284,6 +326,8 @@ export function FieldRecorderView({
     }
     return () => {
       mounted.current = false
+      calibrationCleanup.current?.()
+      calibrationCleanup.current = null
       void sessionRef.current?.close()
     }
   }, [])
@@ -358,6 +402,9 @@ export function FieldRecorderView({
     input: { deviceId?: string; channels?: 1 | 2; rawAudio?: boolean } = {},
   ) {
     if (opening.current || recovering) return false
+    cancelCalibration()
+    setMicLabel('')
+    setCalibration(null)
     opening.current = true
     setError('')
     setNotice('')
@@ -365,10 +412,7 @@ export function FieldRecorderView({
       const session =
         sessionRef.current ??
         new FieldRecorderSession({
-          onMeter: (reading) => {
-            calibrationReadings.current?.push(reading.rmsADbfs)
-            meterBus.emit(reading)
-          },
+          onMeter: meterBus.emit,
           onError: setError,
           onInterrupt: (reason) => interrupt.current(reason),
           onStorageIssue: (issue) => setStorageNotice(describeStorageIssue(issue)),
@@ -405,12 +449,17 @@ export function FieldRecorderView({
   }
 
   async function closeMonitor() {
+    cancelCalibration()
+    setMicLabel('')
+    setCalibration(null)
+    setNotice('')
     await sessionRef.current?.close()
     setPhase('idle')
     phaseRef.current = 'idle'
   }
 
   async function startRecording() {
+    cancelCalibration()
     setError('')
     if (phase === 'idle' && !(await armMicrophone())) return
     if (opening.current || phaseRef.current !== 'monitoring') return
@@ -462,16 +511,25 @@ export function FieldRecorderView({
   }
 
   function enterReview(captured: FieldTake) {
-    setTake(captured)
-    const review = captured.review
+    const { review, ...audio } = captured
+    setTake(audio)
+    location.reset(review?.coordinates)
     if (review) {
-      setCoordinates(review.coordinates)
       setNotes(review.notes)
       const project = projects.find((p) => p.id === review.projectId) ?? projects[0]
       setProjectId(project?.id ?? ('' as StableId))
-      setActivityId(
-        activities.find((a) => a.id === review.activityId && a.projectId === project?.id)?.id ?? '',
+      const restoredActivity = activities.find(
+        (a) => a.id === review.activityId && a.projectId === project?.id,
       )
+      setActivityId(restoredActivity?.id ?? '')
+      if (review.projectId === project?.id && review.activityId === (restoredActivity?.id ?? '')) {
+        const limit = captureDefaults(project, restoredActivity).visibility
+        const restoredVisibility = reviewedVisibility(limit, review.visibility)
+        setAudience({
+          ...(review.visibility ? { visibility: restoredVisibility } : {}),
+          recordVisibility: reviewedVisibility(restoredVisibility, review.recordVisibility),
+        })
+      }
     }
     setTitle(
       review?.title ??
@@ -523,8 +581,8 @@ export function FieldRecorderView({
   })
   function clearReview() {
     request.current++
-    setLocating(false)
-    setCoordinates(null)
+    location.reset()
+    setAudience({})
     setTitle('')
     setNotes('')
     setMarkerDraft('')
@@ -608,20 +666,59 @@ export function FieldRecorderView({
   }
 
   function applyCalibration() {
-    const refDb = Number(referenceSpl)
-    if (!Number.isFinite(refDb)) {
-      setError(translate(locale, 'recorderCalibrationSilent'))
+    if (phaseRef.current !== 'monitoring' || opening.current || calibrationCleanup.current) return
+    const refDb = parseReferenceSpl(referenceSpl)
+    if (refDb === null) {
+      setError(
+        translate(locale, 'recorderCalibrationInvalid', {
+          min: MIN_REFERENCE_SPL,
+          max: MAX_REFERENCE_SPL,
+        }),
+      )
+      return
+    }
+    const sameInput = sessionRef.current?.calibrationInputGuard()
+    function interrupted() {
+      cancelCalibration()
+      setError(translate(locale, 'recorderCalibrationInterrupted'))
+    }
+    if (!sameInput?.() || document.hidden) {
+      interrupted()
       return
     }
     setError('')
+    setNotice('')
     setCalibrating(true)
-    calibrationReadings.current = []
-    window.setTimeout(() => {
-      const readings = calibrationReadings.current ?? []
-      calibrationReadings.current = null
-      setCalibrating(false)
+    const readings: Array<number | null> = []
+    const unsubscribe = meterBus.subscribe((reading) => {
+      if (!sameInput()) interrupted()
+      else readings.push(reading.rmsADbfs)
+    })
+    const timer = window.setTimeout(() => {
+      if (!mounted.current || calibrationCleanup.current !== cleanup) return
+      if (!sameInput() || document.hidden || phaseRef.current !== 'monitoring') {
+        interrupted()
+        return
+      }
+      cancelCalibration()
+      // A stalled meter must not calibrate from the last few readings it delivered.
+      if (readings.length < (CALIBRATION_WINDOW_SECONDS * 1000) / (2 * LEVEL_BLOCK_MS)) {
+        setError(translate(locale, 'recorderCalibrationInterrupted'))
+        return
+      }
       finishCalibration(refDb, readings)
     }, CALIBRATION_WINDOW_SECONDS * 1000)
+    document.addEventListener('visibilitychange', interrupted)
+    window.addEventListener('pagehide', interrupted)
+    navigator.mediaDevices?.addEventListener?.('devicechange', interrupted)
+    function cleanup() {
+      window.clearTimeout(timer)
+      unsubscribe()
+      document.removeEventListener('visibilitychange', interrupted)
+      window.removeEventListener('pagehide', interrupted)
+      navigator.mediaDevices?.removeEventListener?.('devicechange', interrupted)
+    }
+    calibrationCleanup.current = cleanup
   }
 
   function finishCalibration(refDb: number, readings: Array<number | null>) {
@@ -640,7 +737,7 @@ export function FieldRecorderView({
       return
     }
     const next: MicCalibration = {
-      micLabel: micLabel || 'Default microphone',
+      micLabel,
       offsetDb: Math.round((refDb - average.dbfsA) * 10) / 10,
       referenceSplDb: refDb,
       calibratedAt: new Date().toISOString(),
@@ -654,33 +751,6 @@ export function FieldRecorderView({
         offsetDb: next.offsetDb,
         micLabel: next.micLabel,
       }),
-    )
-  }
-
-  function captureGps() {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setError(translate(locale, 'geolocationUnavailable'))
-      return
-    }
-    const token = ++request.current
-    setLocating(true)
-    setError('')
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        if (!mounted.current || token !== request.current) return
-        setCoordinates({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracyM: Math.round(position.coords.accuracy),
-        })
-        setLocating(false)
-      },
-      () => {
-        if (!mounted.current || token !== request.current) return
-        setError(translate(locale, 'geolocationDenied'))
-        setLocating(false)
-      },
-      { enableHighAccuracy: true, timeout: 10_000 },
     )
   }
 
@@ -714,8 +784,17 @@ export function FieldRecorderView({
     }
   }
 
-  async function saveTakeToLibrary() {
-    if (!take || !projectId || !title.trim() || saving || birdnetRunning) return
+  async function saveTakeToLibrary(withoutLocation = false) {
+    if (
+      !take ||
+      !projectId ||
+      !title.trim() ||
+      saving ||
+      birdnetRunning ||
+      (locating && !withoutLocation)
+    )
+      return
+    if (withoutLocation) location.reset()
     setSaving(true)
     setError('')
     try {
@@ -726,7 +805,9 @@ export function FieldRecorderView({
         projectId,
         activityId: (activityId || undefined) as StableId | undefined,
         notes: notes.trim(),
-        coordinates: coordinates ?? undefined,
+        ...(!withoutLocation && coordinates ? { coordinates } : {}),
+        ...(audience.visibility ? { visibility } : {}),
+        recordVisibility,
         machineProcessingAllowed: machineAllowed,
         birdnetAnalysis: machineAllowed ? (birdnetResult ?? undefined) : undefined,
       })
@@ -764,7 +845,11 @@ export function FieldRecorderView({
           <button
             type="button"
             className="button button--quiet"
-            onClick={() => setCalibrationOpen((open) => !open)}
+            aria-expanded={calibrationOpen}
+            onClick={() => {
+              cancelCalibration()
+              setCalibrationOpen((open) => !open)
+            }}
           >
             <Gauge aria-hidden="true" /> {translate(locale, 'splCalibration')}
           </button>
@@ -787,14 +872,21 @@ export function FieldRecorderView({
         <RecorderCalibrationPanel
           locale={locale}
           phase={phase}
+          micLabel={micLabel}
           referenceSpl={referenceSpl}
-          onReferenceSplChange={setReferenceSpl}
+          onReferenceSplChange={(value) => {
+            cancelCalibration()
+            setReferenceSpl(value)
+          }}
           calibrating={calibrating}
           calibration={calibration}
           onApply={applyCalibration}
+          onCancel={cancelCalibration}
           onClear={() => {
+            cancelCalibration()
             if (!calibration) return
             clearMicCalibration(calibration.micLabel)
+            setNotice('')
             setCalibration(null)
           }}
         />
@@ -856,6 +948,7 @@ export function FieldRecorderView({
                   value={selectedDeviceId}
                   disabled={phase === 'recording' || phase === 'paused'}
                   onChange={(event) => {
+                    if (opening.current) return
                     setSelectedDeviceId(event.target.value)
                     if (phase === 'monitoring') void armMicrophone({ deviceId: event.target.value })
                   }}
@@ -883,6 +976,7 @@ export function FieldRecorderView({
                 value={String(channels)}
                 disabled={phase === 'recording' || phase === 'paused'}
                 onChange={(event) => {
+                  if (opening.current) return
                   const next = Number(event.target.value) as 1 | 2
                   setChannels(next)
                   if (phase === 'monitoring') void armMicrophone({ channels: next })
@@ -909,6 +1003,7 @@ export function FieldRecorderView({
                 checked={rawAudio}
                 disabled={phase === 'recording' || phase === 'paused'}
                 onChange={(event) => {
+                  if (opening.current) return
                   setRawAudio(event.target.checked)
                   if (phase === 'monitoring') void armMicrophone({ rawAudio: event.target.checked })
                 }}
@@ -1027,15 +1122,23 @@ export function FieldRecorderView({
           onProjectChange={(id) => {
             setProjectId(id)
             setActivityId('')
+            setAudience({})
           }}
           activityId={activityId}
           activities={activities}
-          onActivityChange={setActivityId}
+          onActivityChange={(id) => {
+            setActivityId(id)
+            setAudience({})
+          }}
+          audience={audience}
+          onAudienceChange={setAudience}
+          activityLimit={Boolean(activity && project?.defaultVisibility === 'project')}
+          audienceLimit={defaults.visibility}
+          locationPolicy={visibility === 'private' ? 'hidden' : defaults.publicLocationPolicy}
           notes={notes}
           onNotesChange={setNotes}
-          coordinates={coordinates}
-          locating={locating}
-          onCaptureGps={captureGps}
+          location={location}
+          onSaveWithoutLocation={() => void saveTakeToLibrary(true)}
           birdnetInstalled={birdnetInstalled}
           machineAllowed={machineAllowed}
           onMachineAllowedChange={(allowed) => {

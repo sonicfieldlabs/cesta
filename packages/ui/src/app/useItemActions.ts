@@ -26,6 +26,7 @@ import { playbackStore, type QueueTrack } from '../playback/playbackStore.js'
 import { withCaptureDetails, type CaptureDetails } from '../features/recorder/takeCapture.js'
 import { triggerDownload } from '../cestaAppHelpers.js'
 import { attributionForExport } from '../features/attribution/store.js'
+import { importSidecarFile } from '../features/workstation/sidecarImport.js'
 import type { ArchiveCore } from './useArchiveCore.js'
 import type { LocalArchivePersistence } from './useLocalArchivePersistence.js'
 import type { SettingsActions } from './useSettingsActions.js'
@@ -93,7 +94,7 @@ export function useItemActions(
   async function importSidecar(file: File) {
     try {
       const value = JSON.parse(await file.text()) as unknown
-      const imported = await repository.importSidecar(value)
+      const imported = await importSidecarFile(value, context)
       setItems((current) => mergeItems(current, [imported]))
       setSelectedId(imported.id)
       notify(translate(locale, 'sidecarImportedAndValidated'))
@@ -193,9 +194,9 @@ export function useItemActions(
     return rendered
   }
 
-  async function archiveItem(id: StableId): Promise<void> {
+  async function archiveItem(id: StableId, expectedRevision: number): Promise<void> {
     try {
-      await repository.remove(id)
+      await repository.remove(id, expectedRevision)
       setItems((current) => current.filter((item) => item.id !== id))
       setEditorDirty(false)
       if (openItemId === id) setOpenItemId(undefined)

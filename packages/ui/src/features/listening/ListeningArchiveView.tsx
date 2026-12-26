@@ -1,6 +1,7 @@
+import { useListField, useListPosition } from '../../components/archiveListState.js'
 import { ArchiveFilters } from '../../components/ArchiveFilters.js'
 import { Headphones, Search } from 'lucide-react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
 import {
   listeningRecordAuthorship,
   type ActorKind,
@@ -47,16 +48,17 @@ export function ListeningArchiveView({
   locale,
   onOpenItem,
 }: ListeningArchiveViewProps) {
-  const [history, setHistory] = useState(false)
-  const [query, setQuery] = useState('')
-  const [authorship, setAuthorship] = useState<ListeningAuthorshipFilter>('all')
-  const [actorKind, setActorKind] = useState<'all' | ActorKind>('all')
-  const [projectId, setProjectId] = useState('all')
-  const [tag, setTag] = useState('all')
-  const [dateRole, setDateRole] = useState<ListeningDateRole>('listened')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [visibleLimit, setVisibleLimit] = useState(LISTENING_PAGE_SIZE)
+  const position = useListPosition<HTMLElement>()
+  const [history, setHistory] = useListField('history', false)
+  const [query, setQuery] = useListField('query', '')
+  const [authorship, setAuthorship] = useListField<ListeningAuthorshipFilter>('authorship', 'all')
+  const [actorKind, setActorKind] = useListField<'all' | ActorKind>('actorKind', 'all')
+  const [projectId, setProjectId] = useListField('projectId', 'all')
+  const [tag, setTag] = useListField('tag', 'all')
+  const [dateRole, setDateRole] = useListField<ListeningDateRole>('dateRole', 'listened')
+  const [dateFrom, setDateFrom] = useListField('dateFrom', '')
+  const [dateTo, setDateTo] = useListField('dateTo', '')
+  const [visibleLimit, setVisibleLimit] = useListField('visibleLimit', LISTENING_PAGE_SIZE)
   const openRow = useStableCallback(onOpenItem)
 
   const userNames = useMemo(
@@ -147,7 +149,7 @@ export function ListeningArchiveView({
   }
 
   return (
-    <section className="standard-page listening-archive-page">
+    <section {...position} className="standard-page listening-archive-page">
       <header className="page-heading">
         <div>
           <span className="eyebrow">{translate(locale, 'archive')}</span>
@@ -299,7 +301,9 @@ export function ListeningArchiveView({
               <th>{translate(locale, 'tags')}</th>
               <th>{dateRoleLabel(dateRole, locale)}</th>
               <th>{translate(locale, 'project')}</th>
-              <th aria-label={translate(locale, 'actions')} />
+              <th scope="col">
+                <span className="sr-only">{translate(locale, 'actions')}</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -432,7 +436,7 @@ const ListeningRow = memo(function ListeningRow({
   return (
     <tr>
       <td className="title-cell" data-label={translate(locale, 'record')}>
-        <button type="button" onClick={() => onOpenItem(item.id)}>
+        <button type="button" data-archive-open={record.id} onClick={() => onOpenItem(item.id)}>
           <strong>{record.title || item.title}</strong>
           <span className="listening-only-preview">“{record.body}”</span>
         </button>
@@ -455,7 +459,12 @@ const ListeningRow = memo(function ListeningRow({
       </td>
       <td data-label={translate(locale, 'project')}>{projectLabel}</td>
       <td>
-        <button className="text-button" type="button" onClick={() => onOpenItem(item.id)}>
+        <button
+          className="text-button"
+          type="button"
+          data-archive-open={'open-' + record.id}
+          onClick={() => onOpenItem(item.id)}
+        >
           {translate(locale, 'libraryOpenItem')}
         </button>
       </td>

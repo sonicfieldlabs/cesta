@@ -321,32 +321,26 @@ export function releaseBrowserAudio(
   )
 }
 
-export function releaseItemBrowserAudio(
+/** Release only the committed Item's references. Legacy Notes may share the owner ID. */
+export async function releaseItemBrowserAudio(
   itemId: string,
+  assetIds: string[],
   databaseName = registryDatabaseName,
 ): Promise<void> {
   let removed = false
-  for (const [assetId, entry] of registry.entries()) {
-    if (entry.itemId === itemId) {
+  for (const id of assetIds) {
+    const entry = registry.get(id)
+    if (entry?.itemId === itemId) {
       revoke(entry.url)
-      activeUrlOrder.delete(assetId)
-      registry.delete(assetId)
+      activeUrlOrder.delete(id)
+      registry.delete(id)
       removed = true
     }
   }
   if (removed) notifyListeners()
-  return openMediaDatabase(databaseName)
-    .then(async (database) => {
-      if (!database) return
-      const transaction = database.transaction(BLOB_STORE, 'readonly')
-      const completed = transactionDone(transaction)
-      const keys = await requestValue<IDBValidKey[]>(
-        transaction.objectStore(BLOB_STORE).index('byItem').getAllKeys(itemId),
-      )
-      await completed
-      await deleteStoredBlobs(keys, databaseName, itemId)
-    })
-    .catch((caught: unknown) => reportBrowserStorageError(caught))
+  await deleteStoredBlobs(assetIds, databaseName, itemId).catch((caught: unknown) =>
+    reportBrowserStorageError(caught),
+  )
 }
 
 export function clearBrowserAudioRegistry(): void {

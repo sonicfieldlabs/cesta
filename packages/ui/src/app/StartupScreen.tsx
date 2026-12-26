@@ -1,4 +1,5 @@
 import { translate } from '@cesta/i18n'
+import { RecordRecovery } from '../features/workstation/RecordRecovery.js'
 import type { ArchiveController } from './useArchiveController.js'
 
 /** Shown until the archive is open: loading, choosing a Library, or a failed start. */
@@ -58,10 +59,17 @@ export function StartupScreen({ archive }: { archive: ArchiveController }) {
 
   if (!workstationState) {
     return (
-      <div className="loading-screen startup-error" role="alert">
+      <div className="loading-screen startup-error">
         <span className="wordmark">Cesta</span>
         <h1>{translate(locale, 'archiveUnavailable')}</h1>
-        <p>{startupError}</p>
+        <p role="alert">{startupError}</p>
+        {archive.localStateRepository && (
+          <RecordRecovery
+            repository={archive.repository}
+            state={archive.localStateRepository}
+            locale={locale}
+          />
+        )}
         <button
           className="button button--primary"
           type="button"

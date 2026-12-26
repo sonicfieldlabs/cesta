@@ -6,6 +6,7 @@ import { messages } from '@cesta/i18n'
 import {
   decodeUtf8,
   readProjectBundle,
+  serializeItemSidecar,
   readZip,
   sha256,
 } from '../../../packages/export/dist/index.js'
@@ -889,8 +890,86 @@ test('A stored recording reuses its object URL across twenty Library round trips
   }
 })
 
+test('Invalid public links announce the browser language without exposing the identifier', async (t) => {
+  for (const locale of ['es', 'en']) {
+    const context = await browser.newContext({ baseURL: origin, locale, serviceWorkers: 'block' })
+    t.after(() => context.close())
+    const page = await context.newPage()
+    await page.goto('/public/projects/private-invalid-id')
+    await page.getByRole('alert').waitFor()
+    assert.equal(await page.locator('html').getAttribute('lang'), locale)
+    assert.equal(await page.getByRole('main').getAttribute('lang'), locale)
+    assert.equal(await page.title(), messages[locale].publicListeningArchive + ' · Cesta')
+    assert.equal(await page.locator('h1').innerText(), messages[locale].publicListeningArchive)
+    assert.equal(await page.getByRole('alert').innerText(), messages[locale].publicMissing)
+  }
+})
+
+test('Phone Item status, tabs, player and Inbox rows remain reachable', async (t) => {
+  const page = await workstation(t, water, 390)
+  const text = messages.en
+  const tabs = page.getByRole('tablist', { name: text.itemSections })
+  await tabs.waitFor()
+  const title = page.locator('.editor-title-input')
+  const saved = await title.inputValue()
+  const long = saved.repeat(4)
+  await title.fill(long)
+  const heading = page.getByRole('heading', { level: 1, name: long })
+  assert.ok((await heading.boundingBox()).height > 32)
+  const notes = tabs.getByRole('tab', { name: text.notes })
+  await notes.click()
+  assert.equal(await notes.getAttribute('aria-selected'), 'true')
+  await title.fill(saved)
+  await title.blur()
+  await page.getByRole('button', { name: text.queueAndPlay }).click()
+  const player = page.locator('.mini-player')
+  await player.waitFor()
+  const first = tabs.getByRole('tab').first()
+  await first.press('End')
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 640 })
+    await page.waitForFunction(() => {
+      const current = globalThis.document.activeElement
+      if (current?.getAttribute('aria-selected') !== 'true') return false
+      const row = current.parentElement.getBoundingClientRect()
+      const rect = current.getBoundingClientRect()
+      return rect.left >= row.left - 1 && rect.right <= row.right + 1
+    })
+    const badge = page.locator('.editor-title-row .status-label')
+    assert.ok(await badge.evaluate((element) => element.scrollWidth <= element.clientWidth))
+    const nav = await page.locator('.mobile-navigation').boundingBox()
+    const bar = await player.boundingBox()
+    assert.ok(bar.y + bar.height <= nav.y + 1)
+  }
+  await page.goto('/?view=inbox')
+  await page.locator('.inbox-record').first().waitFor()
+  assert.equal(await page.locator('.bulk-fields').isVisible(), false)
+  const row = await page.locator('.inbox-record').first().boundingBox()
+  const nav = await page.locator('.mobile-navigation').boundingBox()
+  assert.ok(row.y + row.height <= nav.y)
+  await page.getByRole('button', { name: text.inboxSelectIncomplete }).click()
+  await page.locator('.bulk-fields').waitFor()
+})
+
 test('Phone map actions and compact cue controls are reachable', async (t) => {
   const page = await workstation(t, 'map', 320)
+  await page.setViewportSize({ width: 320, height: 640 })
+  const tools = page.getByRole('button', { name: messages.en.mapTools })
+  await tools.waitFor()
+  assert.equal(await tools.getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.locator('.map-header-actions').isVisible(), false)
+  const zoom = page.locator('.map-stage .maplibregl-ctrl-zoom-in')
+  await zoom.waitFor()
+  assert.ok(
+    await zoom.evaluate((element) => {
+      const r = element.getBoundingClientRect()
+      return element.contains(
+        globalThis.document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+      )
+    }),
+  )
+  await tools.click()
+  assert.equal(await tools.getAttribute('aria-expanded'), 'true')
   await page.locator('.map-results-toggle').click()
   await page.locator('.map-result-rail').waitFor()
   for (const width of [320, 390, 480, 768, 1024, 1280, 1440]) {
@@ -1115,4 +1194,189 @@ test('Desktop design preview labels its simulated native operations in both lang
   )
   assert.ok(databases.includes('cesta.desktop.preview.archive.v1'))
   assert.ok(!databases.includes('cesta.web.archive.v1'))
+})
+
+test('A stale tab cannot delete a newer Item or release its audio', async (t) => {
+  const page = await workstation(t)
+  const form = await newItem(page, 'Recording', 'Concurrent take')
+  await form.getByRole('button', { name: 'Create item', exact: true }).click()
+  await page.locator('.editor-tabs').waitFor()
+  const id = new URL(page.url()).searchParams.get('item')
+  const files = await readMedia(page)
+  assert.equal(files.length, 1)
+  const other = await page.context().newPage()
+  other.setDefaultTimeout(6000)
+  await other.goto(page.url())
+  const remove = other.locator('.item-tools .danger-button')
+  await remove.click()
+  await page.locator('.editor-title-input').fill('Updated take  ')
+  await page.locator('.item-save').click()
+  await other.locator('.editor-revision-conflict').waitFor()
+  assert.equal(await remove.isDisabled(), true)
+  await remove.evaluate((element) => element.click())
+  await other.reload()
+  await other.locator('.editor-tabs').waitFor()
+  assert.equal(await other.locator('.editor-title-input').inputValue(), 'Updated take')
+  assert.equal((await readItems(other)).find((item) => item.id === id).title, 'Updated take')
+  assert.deepEqual(await readMedia(other), files)
+  assert.equal(await page.locator('.editor-title-input').inputValue(), 'Updated take')
+  assert.equal(await page.locator('.item-save').isDisabled(), true)
+})
+
+test('A score-linked Listening Record stays available for verified backup', async (t) => {
+  const page = await workstation(t)
+  const form = await newItem(page, 'Both', 'Linked listening source')
+  await form.getByRole('button', { name: 'Create item', exact: true }).click()
+  await page.locator('.editor-tabs').waitFor()
+  const target = page.url()
+  const id = new URL(target).searchParams.get('item')
+  const record = (await readItems(page)).find((item) => item.id === id).listeningRecords[0]
+  await page.goto('/?view=composer')
+  await page.getByRole('button', { name: 'New score', exact: true }).click()
+  await page.locator('main').getByText('Listening', { exact: true }).first().click()
+  await page
+    .locator('.composer-archive-entry')
+    .filter({ hasText: 'Linked listening source' })
+    .first()
+    .click()
+  await page.waitForFunction(async (recordId) => {
+    const db = await new Promise((resolve) => {
+      const open = globalThis.indexedDB.open('cesta.web.archive.v1')
+      open.onsuccess = () => resolve(open.result)
+    })
+    try {
+      return await new Promise((resolve) => {
+        const query = db.transaction('state').objectStore('state').get('archive')
+        query.onsuccess = () => resolve(query.result.value.workstation.includes(recordId))
+      })
+    } finally {
+      db.close()
+    }
+  }, record.id)
+  await page.goto(target)
+  const remove = page.locator('.record-remove')
+  await remove.waitFor()
+  assert.equal(await remove.isDisabled(), true)
+  await page.getByText(messages.en.scoreDetachRecord, { exact: false }).waitFor()
+  await page.goto('/?view=settings')
+  const bytes = await downloadBytesFrom(
+    page,
+    page.getByRole('button', { name: 'Download verified backup' }),
+  )
+  assert.ok(bytes.length > 0)
+  assert.equal(
+    (await readItems(page)).find((item) => item.id === id).listeningRecords[0].id,
+    record.id,
+  )
+})
+
+test('Deleting in another tab leaves a guarded private draft without restoring the Item', async (t) => {
+  const page = await workstation(t)
+  const form = await newItem(page, 'Recording', 'Discarded recording')
+  await form.getByRole('button', { name: 'Create item', exact: true }).click()
+  await page.locator('.editor-tabs').waitFor()
+  const id = new URL(page.url()).searchParams.get('item')
+  const editor = await page.context().newPage()
+  editor.setDefaultTimeout(6000)
+  await editor.goto(page.url())
+  const title = editor.locator('.editor-title-input')
+  await title.fill('Local field draft  ')
+  const remove = page.locator('.item-tools .danger-button')
+  await remove.click()
+  await remove.click()
+  await editor.getByText(/removed in another tab/).waitFor()
+  assert.equal(await title.inputValue(), 'Local field draft  ')
+  assert.equal(await editor.locator('.item-save').isDisabled(), true)
+  assert.equal(await editor.locator('.item-tools .danger-button').isDisabled(), true)
+  const draft = JSON.parse(
+    (
+      await downloadBytesFrom(
+        editor,
+        editor.getByRole('button', { name: 'Download private draft' }),
+      )
+    ).toString('utf8'),
+  )
+  assert.equal(draft.itemId, id)
+  assert.equal(draft.title, 'Local field draft  ')
+  const close = editor.getByRole('button', { name: 'Close draft' })
+  editor.once('dialog', (dialog) => dialog.dismiss())
+  await close.click()
+  assert.equal(await title.inputValue(), 'Local field draft  ')
+  editor.once('dialog', (dialog) => dialog.accept())
+  await close.click()
+  await title.waitFor({ state: 'detached' })
+  assert.ok(!(await readItems(editor)).some((item) => item.id === id))
+})
+
+for (const [kind, reason] of [
+  ['workspace', 'must both belong to this workspace'],
+  ['project', 'is missing. Open the archive'],
+  ['activity', 'The Item refers to Project'],
+]) {
+  test('Unrelated sidecar preserves the archive and verified backups | ' + kind, async (t) => {
+    const page = await workstation(t)
+    await page.locator('.item-table tbody tr').first().waitFor()
+    const original = await readItems(page)
+    const media = await readMedia(page)
+    const incoming = globalThis.structuredClone(
+      original.find((item) => item.id === seedIds.itemRoom),
+    )
+    incoming.id = 'urn:uuid:019c0000-0000-7000-8899-000000000999'
+    incoming.projectId = 'urn:uuid:019c0000-0000-7000-8899-000000000998'
+    if (kind === 'workspace') incoming.workspaceId = 'urn:uuid:019c0000-0000-7000-8899-000000000997'
+    if (kind !== 'activity') delete incoming.activityId
+    for (const record of incoming.listeningRecords) {
+      record.itemId = incoming.id
+      record.id = 'urn:uuid:019c0000-0000-7000-8899-000000000996'
+    }
+    await page
+      .locator('input[type=file]')
+      .first()
+      .setInputFiles({
+        name: 'import.cesta.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(serializeItemSidecar(incoming))),
+      })
+    await page.getByText(reason, { exact: false }).first().waitFor()
+    await page.getByRole('button', { name: 'Settings', exact: true }).first().click()
+    for (const reopen of [false, true]) {
+      if (reopen) await page.reload()
+      const files = await readZip(
+        await downloadBytesFrom(
+          page,
+          page.getByRole('button', { name: 'Download verified backup' }),
+        ),
+      )
+      assert.equal(
+        JSON.parse(decodeUtf8(files['manifest.json'])).snapshotHash,
+        await sha256(files['archive.json']),
+      )
+      assert.deepEqual(await readItems(page), original)
+      assert.deepEqual(await readMedia(page), media)
+    }
+  })
+}
+
+test('Quarantining exercises keeps the original bytes through backup, reload and undo', async (t) => {
+  const page = await workstation(t, 'settings')
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('Download verified backup').waitFor()
+  const key = 'cesta.study.customExercises.v1'
+  const raw = '[ { "id": "unknown", "n": 9007199254740993, "v": 1e400 } ]\n'
+  await page.evaluate(({ key, raw }) => globalThis.localStorage.setItem(key, raw), { key, raw })
+  await page.reload()
+  page.on('dialog', (dialog) => dialog.accept())
+  assert.equal((await downloadBytesFrom(page, button('Download raw exercises'))).toString(), raw)
+  await button('Quarantine unreadable exercises').click()
+  await button('Undo exercise quarantine').waitFor()
+  await page.reload()
+  assert.equal((await downloadBytesFrom(page, button('Download raw exercises'))).toString(), raw)
+  const files = await readZip(await downloadBytesFrom(page, button('Download verified backup')))
+  assert.equal(
+    JSON.parse(decodeUtf8(files['manifest.json'])).snapshotHash,
+    await sha256(files['archive.json']),
+  )
+  await button('Undo exercise quarantine').click()
+  await button('Quarantine unreadable exercises').waitFor()
+  assert.equal(await page.evaluate((key) => globalThis.localStorage.getItem(key), key), raw)
 })

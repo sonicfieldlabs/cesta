@@ -124,6 +124,7 @@ async function profile(count) {
     }
     return times
   }, repeats)
+  report('first-search-paint-ms', count, search.slice(0, 1))
   report('search-paint-ms', count, search)
   await page.goto(origin + '/?view=library&item=' + seedIds.itemWater, {
     waitUntil: 'domcontentloaded',
@@ -137,15 +138,24 @@ async function profile(count) {
     saves.push(
       await page.evaluate(async () => {
         const button = document.querySelector('.item-save')
+        const revision = () =>
+          Number(document.querySelector('.editor-status-line').dataset.revision)
+        const previous = revision()
+        if (button.disabled) throw new Error('changed title did not enable saving')
         const start = performance.now()
         button.click()
         await new Promise((resolve) =>
           requestAnimationFrame(function check() {
-            if (performance.now() - start > 5000 || !button.disabled) requestAnimationFrame(resolve)
+            if (performance.now() - start > 5000 || revision() > previous)
+              requestAnimationFrame(resolve)
             else requestAnimationFrame(check)
           }),
         )
-        if (button.disabled || !document.querySelector('strong[role=status]'))
+        if (
+          revision() !== previous + 1 ||
+          !button.disabled ||
+          !document.querySelector('.editor-status-line strong[role=status]')
+        )
           throw new Error('save failed')
         return performance.now() - start
       }),

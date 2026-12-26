@@ -17,6 +17,7 @@ import {
 } from '@cesta/domain'
 import { serializeItemSidecar } from '@cesta/export'
 import { translate } from '@cesta/i18n'
+import { reviewedVisibility } from '../features/create/captureAudience.js'
 import { captureLocations } from '../features/create/location.js'
 import { primaryAudioAsset } from '../utils.js'
 import type { FieldTakeSavePayload } from '../features/recorder/FieldRecorderView.js'
@@ -51,17 +52,31 @@ export function useCaptureActions(
     setOpenItemId,
     attachNativeAudioToItem,
   } = context
+  function markChosenVisibility(item: Item, choice?: Item['visibility']) {
+    if (choice !== item.visibility) return
+    item.provenance['/visibility'] = {
+      source: 'user',
+      actorId: localContributor.actorId,
+      updatedAt: item.createdAt,
+      acceptedByUser: true,
+    }
+  }
+
   async function saveFieldRecorderTake(payload: FieldTakeSavePayload): Promise<void> {
     const { take, title, projectId, activityId, notes, coordinates, birdnetAnalysis } = payload
     const now = new Date()
     const timestamp = now.toISOString()
     const project = projects.find((candidate) => candidate.id === projectId)
     const activity = activities.find((a) => a.id === activityId && a.projectId === projectId)
+    if (!project || (activityId && !activity))
+      throw new Error(translate(locale, 'captureContextMissing'))
     const defaults = captureDefaults(
       project,
       activity,
       projectTemplates.find((t) => t.projectId === projectId),
     )
+    const visibility = reviewedVisibility(defaults.visibility, payload.visibility)
+    const publicLocationPolicy = visibility === 'private' ? 'hidden' : defaults.publicLocationPolicy
     const created = createItemDraft({
       workspaceId: workspace.id,
       projectId,
@@ -70,7 +85,7 @@ export function useCaptureActions(
       createdByUserId: localContributor.id,
       createdByActorId: localContributor.actorId,
       title,
-      visibility: defaults.visibility,
+      visibility,
       language: locale,
       rights: {
         license: DEFAULT_LICENSE,
@@ -79,9 +94,11 @@ export function useCaptureActions(
         publicationAllowed: false,
         // Only the explicit per-take permission can enable machine processing.
         machineProcessingAllowed: payload.machineProcessingAllowed === true,
-        publicLocationPolicy: defaults.publicLocationPolicy,
+        publicLocationPolicy,
       },
     })
+
+    markChosenVisibility(created, payload.visibility)
 
     let browserAssetId: StableId | undefined
     let saved: Item
@@ -102,11 +119,11 @@ export function useCaptureActions(
             coordinates: {
               latitude: coordinates.lat,
               longitude: coordinates.lng,
-              accuracyM: coordinates.accuracyM ?? 25,
-              capturedAt: timestamp,
+              accuracyM: coordinates.accuracyM,
+              capturedAt: coordinates.capturedAt,
             },
-            visibility: created.visibility === 'private' ? 'private' : 'project',
-            locationPrivacy: defaults.publicLocationPolicy,
+            visibility,
+            locationPrivacy: publicLocationPolicy,
             rightsAcknowledged: false,
           },
           timestamp,
@@ -134,7 +151,7 @@ export function useCaptureActions(
                 markerCount: take.markers.length,
               }),
             language: locale,
-            visibility: result.visibility,
+            visibility: reviewedVisibility(result.visibility, payload.recordVisibility),
             epistemicSummary: ['heard'],
             statements: [],
             annotations: take.markers.map((marker, index) => ({
@@ -241,11 +258,13 @@ export function useCaptureActions(
     if (payload.targetItemId && !target) throw new Error(translate(locale, 'exerciseTargetMissing'))
     if (!target) {
       const project = projects.find((candidate) => candidate.id === payload.projectId)
+      if (!project) throw new Error(translate(locale, 'captureContextMissing'))
       const defaults = captureDefaults(
         project,
         undefined,
         projectTemplates.find((t) => t.projectId === payload.projectId),
       )
+      const visibility = reviewedVisibility(defaults.visibility, payload.visibility)
       const exerciseTags = [
         'listening-exercise',
         ...payload.exercise.tags.filter((tag) => tag !== 'listening-exercise'),
@@ -258,7 +277,7 @@ export function useCaptureActions(
         createdByActorId: localContributor.actorId,
         title: payload.title,
         summary: `${payload.exercise.author} (${payload.exercise.year}) — ${bilingualText(payload.exercise.title, locale)}`,
-        visibility: defaults.visibility,
+        visibility,
         language: locale,
         rights: {
           license: DEFAULT_LICENSE,
@@ -266,9 +285,10 @@ export function useCaptureActions(
           sensitivity: 'normal',
           publicationAllowed: false,
           machineProcessingAllowed: false,
-          publicLocationPolicy: defaults.publicLocationPolicy,
+          publicLocationPolicy: visibility === 'private' ? 'hidden' : defaults.publicLocationPolicy,
         },
       })
+      markChosenVisibility(target, payload.visibility)
       target = updateItem(
         target,
         { tags: exerciseTags },

@@ -76,17 +76,31 @@ Failed join attempts are limited per client address: after 10 failures in 10 min
 ## 4. What Sync does
 
 Choose **Local Project shared with this pool** if prompted. A sole local Project can be
-selected automatically. Expand the preview and inspect the outgoing fields before **Sync now**.
-It exchanges title, summary, visibility, language, tags, selected rights fields including the
-rights holder and permitted locations. The preview shows possible outgoing values. Roles,
-conflicts and unchanged fields can further limit a write. Audio, derivatives, attachments,
-Listening Records, Notes and scores are outside this exchange. The server has a separate upload API.
+selected automatically. **Sync now** compares both sides and saves incoming changes. If there
+are outgoing changes, it pauses before the first upload. Expand each Item to check its ID,
+target Project, expected server revision for updates, and the exact request body. Review the
+title, summary, visibility, language, tags, rights holder, permissions and locations.
+`locationMode` set to `preserve` leaves the server’s places alone. Choose **Send reviewed Items**
+or **Skip uploads**. Skipping keeps the incoming changes. If a local revision changes during
+review, sync again to review it. Audio, derivatives, attachments, Listening Records, Notes and
+scores are outside this exchange. The server has a separate upload API.
 
 - An Item has the same id on the device and in the pool, so syncing again updates it instead of creating a copy.
-- Each device remembers the state it last agreed with the pool, field by field. A field changed only in the pool is pulled; a field changed only on the device is pushed; a field changed on both sides since the last sync is listed under **Changed here and in the pool**, with **Keep this device's version** and **Use the pool's version**. Neither side is overwritten until someone chooses.
-- A pool change that would remove exact geometry stored on the device is held as a conflict instead of being applied.
+- Each device remembers the last agreed fields. Under **Changed here and in the pool**, compare
+  the device and Pool values. Choose title, summary, language and tags separately. Differing
+  visibility, rights and places share one choice if any of them conflict or the changes come
+  from opposite sides. Apply the selection or choose one side for all listed fields. A newer
+  revision requires another sync. The next sync offers permitted local edits for upload.
+- Places match by stable ID. With exact sharing off, a matching place retains local notes and
+  precision when other places change. The comparison hides place notes and exact coordinates.
+  Review missing shared IDs and changed precision before accepting the Pool version. Accepting
+  a moved place can replace its coordinates. Removed places stay hidden locally with exact
+  sharing off. With it on, accepting a removal can delete the place and its shared notes.
 - Items from the Pool go into that local Project. Switching the mapped Project turns exact sharing off. Receipts are tracked per Library, mapping, participant and Item.
-- Only Items the participant may edit in the pool are pushed: a contributor pushes their own drafts, a facilitator anything not yet published, and administrators, coordinators and catalogers any Item. A contributor sees other participants' Items through their public projection, which can include points marked exact.
+- Viewers receive changes only. Private and archived Items are excluded, including on first
+  sync. Contributors can update their own draft Pool Items, facilitators can update unpublished
+  Items, and administrators, coordinators and catalogers can update any eligible Item. A
+  contributor sees others’ Items through a projection that can include points marked exact.
 
 ## 5. Privacy
 
@@ -100,9 +114,14 @@ Listening Records, Notes and scores are outside this exchange. The server has a 
   may be sent. With it on, precise points, routes, polygons, labels, accuracy, altitude and notes
   may reach the server. Turning it off does not erase stored locations. Explicitly public geometry
   can still be precise on the server.
-- Use **Withdraw Pool copy** on the previously synced Item and verify the receipt. This makes
-  the server copy a private draft. Staff may retain access. Check public links, media, attachments
-  and exports. Withdrawn data may remain in prior downloads and backups.
+- Use **Withdraw Pool copy** to make the latest server copy a private draft. A revision conflict
+  triggers a fresh read and one retry. The device records the requested and acted-on revisions,
+  the confirmed revision and time, keyed by Item ID. No titles, notes or coordinates go into
+  the receipt. Pending and confirmed withdrawals block uploads for that mapping. If the
+  connection breaks, sync to verify the private draft or retry withdrawal. If device storage
+  fills up, keep the app open, make space and sync again to save the receipt. Check direct public
+  links, media, attachments and exports. Authorized users retain access to the draft, media
+  and history. Earlier downloads and backups can persist.
 - Use matching clients and server with migrations through 0014. Existing publications without
   current review, including after a template change, need withdrawal, review and explicit
   republication. Keep sensitive transfers on hold during upgrades.
@@ -139,8 +158,9 @@ before continuing. Renew or rejoin explicitly if access expires.
 
 On a shared computer, disconnect while online so the server can revoke the session. An offline
 disconnect clears local access only. Forget this device removes the saved connection and
-device identities across servers for this Library in this browser profile. Local Items and sync
-history remain. Use separate browser profiles when participants must not share local data.
+device identities, sync history and withdrawal receipts across servers for this Library in this
+browser profile. Local Items remain. Keep any receipts you need before forgetting the device.
+Use separate browser profiles when participants must not share local data.
 
 See [hosted qualification](operations/hosted-qualification.md) for the release checks. Loopback
 HTTP and TLS checks with PostgreSQL cover the service boundary. A workshop with real phones

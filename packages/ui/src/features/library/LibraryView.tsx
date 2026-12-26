@@ -1,8 +1,10 @@
+import { useListField, useListPosition } from '../../components/archiveListState.js'
 import { orderLibrary, createTextFilter } from './archiveIndex.js'
+import { TabList, TabPanels } from '../../components/Tabs.js'
 import { ArchiveFilters } from '../../components/ArchiveFilters.js'
 import { currentListeningRecords } from '../../utils.js'
 import { Check, ChevronDown, Play, Search, Upload, AudioLines } from 'lucide-react'
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useId, useMemo, useRef } from 'react'
 import {
   deriveItemKind,
   type Item,
@@ -60,14 +62,18 @@ export function LibraryView({
   onPlayInMiniPlayer,
   resolveMediaSources,
 }: LibraryViewProps) {
-  const [history, setHistory] = useState(false)
-  const [query, setQuery] = useState('')
-  const [kind, setKind] = useState<KindFilter>('all')
-  const [projectId, setProjectId] = useState('all')
-  const [activityId, setActivityId] = useState('all')
-  const [status, setStatus] = useState<'all' | ItemStatus>('all')
-  const [visibility, setVisibility] = useState<'all' | Visibility>('all')
-  const [pageChoice, setPageChoice] = useState<{ page: number; key: string; items: Item[] }>()
+  const position = useListPosition<HTMLDivElement>()
+  const [history, setHistory] = useListField('history', false)
+  const [query, setQuery] = useListField('query', '')
+  const [kind, setKind] = useListField<KindFilter>('kind', 'all')
+  const [projectId, setProjectId] = useListField('projectId', 'all')
+  const [activityId, setActivityId] = useListField('activityId', 'all')
+  const [status, setStatus] = useListField<'all' | ItemStatus>('status', 'all')
+  const [visibility, setVisibility] = useListField<'all' | Visibility>('visibility', 'all')
+  const [pageChoice, setPageChoice] = useListField<{ page: number; key: string } | undefined>(
+    'pageChoice',
+    undefined,
+  )
   const importRef = useRef<HTMLInputElement>(null)
   const selectRow = useStableCallback(onSelect)
   const exportRow = useStableCallback(onExport)
@@ -103,9 +109,7 @@ export function LibraryView({
     selectedId,
   ].join('\0')
   const visiblePage =
-    pageChoice?.key === pageKey && pageChoice.items === items
-      ? Math.min(pageChoice.page, pageCount - 1)
-      : selectionPage
+    pageChoice?.key === pageKey ? Math.min(pageChoice.page, pageCount - 1) : selectionPage
   const pageStart = visiblePage * PAGE_SIZE
   const visibleItems = filteredItems.slice(pageStart, pageStart + PAGE_SIZE)
 
@@ -124,7 +128,7 @@ export function LibraryView({
   }
 
   return (
-    <div className="library-layout">
+    <div {...position} className="library-layout">
       <section className="library-panel">
         <header className="page-heading library-heading">
           <div>
@@ -305,14 +309,18 @@ export function LibraryView({
           <table className="item-table">
             <thead>
               <tr>
-                <th aria-label={translate(locale, 'selected')} />
+                <th scope="col">
+                  <span className="sr-only">{translate(locale, 'selected')}</span>
+                </th>
                 <th>{translate(locale, 'title')}</th>
                 <th>{translate(locale, 'place')}</th>
                 <th>{translate(locale, 'activity')}</th>
                 <th>{translate(locale, 'date')}</th>
                 <th>{translate(locale, 'composition')}</th>
                 <th>{translate(locale, 'status')}</th>
-                <th aria-label={translate(locale, 'actions')} />
+                <th scope="col">
+                  <span className="sr-only">{translate(locale, 'actions')}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -360,9 +368,7 @@ export function LibraryView({
                 type="button"
                 aria-label={translate(locale, 'previousPage')}
                 disabled={visiblePage === 0}
-                onClick={() =>
-                  setPageChoice({ page: Math.max(0, visiblePage - 1), key: pageKey, items })
-                }
+                onClick={() => setPageChoice({ page: Math.max(0, visiblePage - 1), key: pageKey })}
               >
                 ‹
               </button>
@@ -374,7 +380,6 @@ export function LibraryView({
                   setPageChoice({
                     page: Math.min(pageCount - 1, visiblePage + 1),
                     key: pageKey,
-                    items,
                   })
                 }
               >
@@ -397,7 +402,10 @@ export function LibraryView({
             const primary = primaryAudioAsset(selected)
             return primary ? resolveMediaSources?.(selected, primary) : undefined
           })()}
-          onOpen={() => onOpen(selected.id)}
+          onOpen={() => {
+            onSelect(selected.id)
+            onOpen(selected.id)
+          }}
           onExport={() => onExport(selected)}
           onPlayInMiniPlayer={
             onPlayInMiniPlayer ? () => onPlayInMiniPlayer(selected, filteredItems) : undefined
@@ -431,7 +439,8 @@ function LibraryInspector({
   onExport: () => void
   onPlayInMiniPlayer?: () => void
 }) {
-  const [tab, setTab] = useState<'overview' | 'listening'>('overview')
+  const [tab, setTab] = useListField<'overview' | 'listening'>('tab', 'overview')
+  const tabs = { id: useId(), value: tab, values: ['overview', 'listening'] as const }
   const asset = primaryAudioAsset(item)
   const note = currentListeningRecords(item, history)[0]?.body ?? item.summary
   const capturePlace = primaryPlace(item, 'capture')
@@ -447,7 +456,12 @@ function LibraryInspector({
           <div>
             <h2>{item.title}</h2>
             <div className="inspector-primary-actions">
-              <button className="button button--primary" type="button" onClick={onOpen}>
+              <button
+                className="button button--primary"
+                type="button"
+                data-archive-open={item.id}
+                onClick={onOpen}
+              >
                 {translate(locale, 'openItem')}
               </button>
               {asset && onPlayInMiniPlayer && (
@@ -477,29 +491,17 @@ function LibraryInspector({
           </div>
         )}
 
-        <div className="inspector-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'overview'}
-            data-selected={tab === 'overview'}
-            onClick={() => setTab('overview')}
-          >
-            {translate(locale, 'overview')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'listening'}
-            data-selected={tab === 'listening'}
-            onClick={() => setTab('listening')}
-          >
-            {translate(locale, 'listening')}
-          </button>
-        </div>
+        <TabList
+          {...tabs}
+          className="inspector-tabs"
+          label={translate(locale, 'inspectorDetails')}
+          onChange={setTab}
+        >
+          {(value) => translate(locale, value)}
+        </TabList>
 
         {tab === 'overview' ? (
-          <>
+          <TabPanels {...tabs}>
             <p className="inspector-summary">{note}</p>
             <dl className="context-list">
               <div>
@@ -553,16 +555,16 @@ function LibraryInspector({
                 </dd>
               </div>
             </dl>
-          </>
+          </TabPanels>
         ) : (
-          <div className="inspector-listening-list">
+          <TabPanels {...tabs} className="inspector-listening-list">
             {currentListeningRecords(item, history).map((record, index) => (
               <article key={record.id}>
                 <span>{index + 1}</span>
                 <p>{record.body}</p>
               </article>
             ))}
-          </div>
+          </TabPanels>
         )}
       </div>
     </aside>

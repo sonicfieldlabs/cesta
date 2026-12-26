@@ -63,6 +63,27 @@ function setup() {
 }
 
 describe('MapView', () => {
+  it('keeps the basemap, layer choice and active filter count available when tools close', async () => {
+    const user = userEvent.setup()
+    setup()
+    const tools = screen.getByRole('button', { name: 'Map tools and filters' })
+    expect(tools).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('Local basemap')).toBeInTheDocument()
+    await user.click(tools)
+    expect(tools).toHaveAttribute('aria-expanded', 'true')
+    await user.selectOptions(screen.getByLabelText('Geometry type'), 'Point')
+    await user.click(tools)
+    expect(tools).toHaveAttribute('aria-expanded', 'false')
+    expect(tools).toHaveTextContent('Map tools and filters (1)')
+    await user.click(screen.getByRole('button', { name: 'Public view' }))
+    expect(screen.getByRole('button', { name: 'Public view' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await user.click(tools)
+    expect(screen.getByLabelText('Geometry type')).toHaveValue('Point')
+  })
+
   it('keeps the result list synchronized with role and geometry filters', async () => {
     const user = userEvent.setup()
     setup()

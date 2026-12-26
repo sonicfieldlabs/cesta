@@ -1,5 +1,6 @@
 import { DraftContext } from '../components/draftGuard.js'
-import { Suspense } from 'react'
+import { Suspense, useMemo, useState } from 'react'
+import { ArchiveListContext, archiveLists } from '../components/archiveListState.js'
 import { translate } from '@cesta/i18n'
 import { AppShell } from '../components/AppShell.js'
 import { ViewErrorBoundary } from '../components/ViewErrorBoundary.js'
@@ -28,6 +29,7 @@ import { AttributionRoute } from './views/AttributionRoute.js'
 export function AppRoutes() {
   const {
     workspace,
+    archiveScope,
     localLibrary,
     appVersion,
     localContributor,
@@ -51,6 +53,7 @@ export function AppRoutes() {
     retryArchiveSave,
     localStateRepository,
     openItem,
+    openItemId,
     section,
     setSection,
     setEditorDirty,
@@ -65,6 +68,17 @@ export function AppRoutes() {
     createItem,
     createQuickProject,
   } = useArchive()
+  const lists = useMemo(
+    () => archiveLists(archiveScope ?? workspace.id),
+    [archiveScope, workspace.id],
+  )
+  // A subscription can remove the live row while the editor still owns unsaved text.
+  // Keep that editor mounted until the user actually navigates away from its Item.
+  const [last, setLast] = useState({ scope: lists.scope, item: openItem })
+  const editorItem =
+    openItem ?? (last.scope === lists.scope && last.item?.id === openItemId ? last.item : undefined)
+  if (editorItem !== last.item || last.scope !== lists.scope)
+    setLast({ scope: lists.scope, item: editorItem })
   return (
     <DraftContext.Provider value={guards}>
       <AppShell
@@ -142,21 +156,29 @@ export function AppRoutes() {
           <ViewErrorBoundary
             locale={locale}
             appVersion={appVersion}
-            context={openItem ? `item ${openItem.id}` : `section ${section}`}
+            context={editorItem ? `item ${editorItem.id}` : `section ${section}`}
             onReset={() => {
               setEditorDirty(false)
               setOpenItemId(undefined)
             }}
           >
-            {openItem ? (
-              <ItemEditorRoute key={openItem.id} openItem={openItem} />
+            {editorItem ? (
+              <ItemEditorRoute
+                key={`${lists.scope}:${editorItem.id}`}
+                openItem={editorItem}
+                missing={!openItem}
+              />
             ) : (
               <>
                 {section === 'home' && <HomeRoute />}
                 {section === 'recorder' && <FieldRecorderRoute />}
-                {section === 'library' && <LibraryRoute />}
-                {section === 'sounds' && <SoundsArchiveRoute />}
-                {section === 'listening' && <ListeningArchiveRoute />}
+                {(section === 'library' || section === 'sounds' || section === 'listening') && (
+                  <ArchiveListContext.Provider key={lists.scope} value={lists[section]}>
+                    {section === 'library' && <LibraryRoute />}
+                    {section === 'sounds' && <SoundsArchiveRoute />}
+                    {section === 'listening' && <ListeningArchiveRoute />}
+                  </ArchiveListContext.Provider>
+                )}
                 {section === 'map' && <MapRoute />}
                 {section === 'timeline' && <TimelineRoute />}
                 {section === 'composer' && <ComposerRoute />}

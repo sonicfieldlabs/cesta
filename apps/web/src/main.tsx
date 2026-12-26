@@ -1,4 +1,5 @@
 import { translate } from '@cesta/i18n'
+import { parseLocale } from '@cesta/domain'
 import { createRoot } from 'react-dom/client'
 import { applyStoredTheme } from '@cesta/ui/theme'
 
@@ -10,11 +11,14 @@ applyStoredTheme()
 
 const root = createRoot(container)
 const pathname = window.location.pathname
+const isPublic = /^\/public\/projects(?:\/|$)/u.test(pathname)
+const locale = parseLocale(navigator.language.split('-')[0])
+const publicHeading = translate(locale, 'publicListeningArchive')
 function loadFailed() {
-  const locale = navigator.language.startsWith('es') ? 'es' : 'en'
   root.render(
-    <main role="alert">
-      <p>{translate(locale, 'toolReload')}</p>
+    <main lang={locale}>
+      {isPublic && <h1>{publicHeading}</h1>}
+      <p role="alert">{translate(locale, 'toolReload')}</p>
       <button type="button" onClick={() => location.reload()}>
         {translate(locale, 'reloadCesta')}
       </button>
@@ -24,9 +28,17 @@ function loadFailed() {
 
 // The public project page and the archive application are separate chunks, so a visitor to a
 // public page does not download the archive, and the archive does not carry the public page.
-if (/^\/public\/projects(?:\/|$)/u.test(pathname)) {
+if (isPublic) {
+  document.documentElement.lang = locale
+  document.title = `${publicHeading} · Cesta`
+  root.render(
+    <main lang={locale}>
+      <h1>{publicHeading}</h1>
+      <p role="status">{translate(locale, 'openingPublicProject')}</p>
+    </main>,
+  )
   void import('./publicApp.js')
-    .then(({ renderPublicApp }) => renderPublicApp(root, pathname))
+    .then(({ renderPublicApp }) => renderPublicApp(root, pathname, locale))
     .catch(loadFailed)
 } else {
   void import('./archiveApp.js')

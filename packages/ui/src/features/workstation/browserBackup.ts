@@ -29,11 +29,14 @@ import {
 } from '@cesta/export'
 import { PROJECT_BUNDLE_LIMITS } from '../../app/archiveHelpers.js'
 import { readBlobBytes } from '../projects/bundlePayloads.js'
-import { validateExercise } from '../study/customExercisesStore.js'
+import {
+  CUSTOM_EXERCISES_STORAGE_KEY as exerciseKey,
+  validateExercise,
+} from '../study/customExercisesStore.js'
+import { exerciseCopyKeys } from '../study/exerciseRecovery.js'
 import { createWorkstationRecoveryReport, parseWorkstationState } from './store.js'
 import { recoveryCopies } from './pendingArchive.js'
 
-const exerciseKey = 'cesta.study.customExercises.v1'
 const preferenceKeys = [
   exerciseKey,
   'cesta.theme',
@@ -100,6 +103,9 @@ function validateSnapshot(snapshot: Snapshot, manifest: Manifest) {
   )
     throw new Error('Invalid attribution.')
   const projects = uniqueIds(value.projects)
+  const projectWorkspaces = new Map(
+    value.projects.map((project) => [project.id, project.workspaceId]),
+  )
   uniqueIds(value.activities)
   const activities = new Map(value.activities.map((activity) => [activity.id, activity.projectId]))
   for (const record of [...value.projects, ...value.activities]) {
@@ -136,7 +142,7 @@ function validateSnapshot(snapshot: Snapshot, manifest: Manifest) {
   for (const item of items) {
     assertValidItem(item)
     if (
-      !projects.has(item.projectId) ||
+      projectWorkspaces.get(item.projectId) !== item.workspaceId ||
       (item.activityId && activities.get(item.activityId) !== item.projectId)
     )
       throw new Error('Missing Item context.')
@@ -477,9 +483,15 @@ export async function resetBrowserArchive(
     )
     for (const row of journal.files)
       if (!referenced.has(row.id)) await removeOwnedMedia(row.itemId, row.id, row.operationId)
-    window.localStorage.removeItem(exerciseKey)
+    const storage = window.localStorage
+    storage.removeItem(exerciseKey)
+    for (const copyKey of exerciseCopyKeys(storage)) storage.removeItem(copyKey)
     const remaining = await browserMediaInventory()
-    if (remaining.length || window.localStorage.getItem(exerciseKey) !== null)
+    if (
+      remaining.length ||
+      storage.getItem(exerciseKey) !== null ||
+      exerciseCopyKeys(storage).length
+    )
       throw new Error('Incomplete file cleanup.')
     window.localStorage.removeItem(key)
   })

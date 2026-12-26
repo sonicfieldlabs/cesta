@@ -37,7 +37,8 @@ import { claimAudioFocus, type AudioFocusClaim } from '../../playback/audioFocus
 const HISTORY_COALESCE_MS = 750
 
 interface AudioRecipeEditorProps {
-  onDirtyChange?: (dirty: boolean) => void
+  onDirtyChange?: (dirty: boolean, draft: { assetId: StableId; fields: RecipeDraft }) => void
+  readOnly?: boolean
   item: Item
   original: AudioAsset
   userId: StableId
@@ -225,6 +226,7 @@ function formatTime(milliseconds: number): string {
 
 export function AudioRecipeEditor({
   onDirtyChange,
+  readOnly = false,
   item,
   original,
   userId,
@@ -237,7 +239,10 @@ export function AudioRecipeEditor({
   const [draft, setDraft] = useState(() => initialDraft(original, locale))
   const [baseline, setBaseline] = useState(() => JSON.stringify(draft))
   const dirty = baseline !== JSON.stringify(draft)
-  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
+  useEffect(
+    () => onDirtyChange?.(dirty, { assetId: original.id, fields: draft }),
+    [dirty, draft, onDirtyChange, original.id],
+  )
   const [selectedRecipeId, setSelectedRecipeId] = useState<StableId>()
   const [compareRecipeId, setCompareRecipeId] = useState<StableId>()
   const [bypassed, setBypassed] = useState(false)
@@ -1086,7 +1091,7 @@ export function AudioRecipeEditor({
           className="button button--quiet"
           type="button"
           onClick={saveVersion}
-          disabled={saving || !draft.name.trim()}
+          disabled={readOnly || saving || !draft.name.trim()}
         >
           <Save aria-hidden="true" />
           {saving
@@ -1098,6 +1103,7 @@ export function AudioRecipeEditor({
           type="button"
           onClick={renderVersion}
           disabled={
+            readOnly ||
             dirty ||
             !selectedRecipe ||
             (!onRender &&

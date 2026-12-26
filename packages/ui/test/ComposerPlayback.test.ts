@@ -1,4 +1,9 @@
-import { playMix, mixScore, ScoreCapacityError } from '../src/features/composer/scoreClock.js'
+import {
+  applyCodedSilence,
+  playMix,
+  mixScore,
+  ScoreCapacityError,
+} from '../src/features/composer/scoreClock.js'
 import { describe, expect, it, vi } from 'vitest'
 import {
   createStableId,
@@ -63,8 +68,68 @@ function audibleState() {
   }
 }
 
+describe.each([44_100, 48_000, 96_000])('coded silence at %i Hz', (sampleRate) => {
+  it.each([1, 3, 6, 7, 100])(
+    'keeps every authored sample quiet for %i ms in both channels',
+    (durationMs) => {
+      const channels = [0.5, -0.25].map((level) => new Float32Array(sampleRate).fill(level))
+      const start = Math.ceil((200 * sampleRate) / 1000)
+      const end = Math.ceil(((200 + durationMs) * sampleRate) / 1000)
+      applyCodedSilence(
+        {
+          sampleRate,
+          length: sampleRate,
+          numberOfChannels: 2,
+          getChannelData: (i) => channels[i]!,
+        },
+        [{ startMs: 200, durationMs }],
+      )
+      for (const data of channels) {
+        expect(data.subarray(start, end).every((value) => value === 0)).toBe(true)
+        expect(data.findIndex((value) => value === 0)).toBe(start)
+        expect(data.lastIndexOf(0)).toBe(end - 1)
+        expect(data.filter((value) => value === 0)).toHaveLength(end - start)
+        expect(Math.abs(data[start - 1]!)).toBeLessThan(0.001)
+        expect(Math.abs(data[end]!)).toBeLessThan(0.001)
+      }
+    },
+  )
+
+  it('merges unsorted touching and overlapping ranges, clipping at both ends and fading short gaps once', () => {
+    const data = new Float32Array(sampleRate).fill(1)
+    const silences = [
+      { startMs: 4, durationMs: 4 },
+      { startMs: 995, durationMs: 10 },
+      { startMs: -1, durationMs: 5 },
+      { startMs: 7, durationMs: 3 },
+      { startMs: 11, durationMs: 1 },
+    ]
+    applyCodedSilence(
+      { sampleRate, length: sampleRate, numberOfChannels: 1, getChannelData: () => data },
+      silences,
+    )
+    const start = Math.ceil((10 * sampleRate) / 1000)
+    const end = Math.ceil((11 * sampleRate) / 1000)
+    expect(data.slice(0, start).every((value) => value === 0)).toBe(true)
+    expect(data.slice(end, Math.ceil((12 * sampleRate) / 1000)).every((value) => value === 0)).toBe(
+      true,
+    )
+    expect(data.slice(Math.ceil((995 * sampleRate) / 1000)).every((value) => value === 0)).toBe(
+      true,
+    )
+    expect(data[sampleRate / 2]).toBe(1)
+    for (let i = start; i < end; i++) {
+      const distance = Math.min(i - start + 1, end - i)
+      const gain = 0.5 * (1 - Math.cos((Math.PI * distance) / (Math.round(0.003 * sampleRate) + 1)))
+      expect(data[i]).toBeCloseTo(gain, 6)
+      expect(data[i]).toBeGreaterThan(0)
+    }
+    expect(silences[0]?.startMs).toBe(4)
+  })
+})
+
 describe('audio clock transport', () => {
-  function clock() {
+  function clock(sampleRate = 48_000) {
     const source = {
       connect: vi.fn(),
       disconnect: vi.fn(),
@@ -72,11 +137,11 @@ describe('audio clock transport', () => {
       stop: vi.fn(),
       loop: false,
     }
-    const context = { currentTime: 3, createBufferSource: () => source }
+    const context = { currentTime: 3, sampleRate, createBufferSource: () => source }
     const play = (offset: number, loop = false) =>
       playMix(
         context as unknown as AudioContext,
-        { duration: 5 } as AudioBuffer,
+        { duration: 5, sampleRate } as AudioBuffer,
         offset,
         loop,
         vi.fn(),
@@ -95,6 +160,12 @@ describe('audio clock transport', () => {
     mix.stop()
     expect(source.stop).toHaveBeenCalledOnce()
     expect(source.disconnect).toHaveBeenCalledOnce()
+  })
+  it('starts a 44.1 kHz loop and seek on complete frames', () => {
+    const { source, play } = clock(44_100)
+    const mix = play(101, true)
+    expect(source.start).toHaveBeenCalledWith((3 * 44_100 + 1103) / 44_100, 4455 / 44_100)
+    expect(mix.position()).toBeCloseTo(4455 / 44.1)
   })
   it('loops in the audio engine and tracks the position over multiple cycles', () => {
     const { context, source, play } = clock()

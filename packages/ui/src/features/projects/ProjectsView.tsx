@@ -22,8 +22,9 @@ import type {
 } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
-import { useDraftDialog } from '../../components/draftGuard.js'
+import { useDraftDialog, useFormDraft } from '../../components/draftGuard.js'
 import { slugify } from '../../utils.js'
+import { projectForBundle } from './projectSlug.js'
 
 export interface NewProjectValue {
   title: Project['title']
@@ -68,6 +69,11 @@ export function ProjectsView({
   const [descriptionEs, setDescriptionEs] = useState('')
   const editingProject = projects.find((project) => project.id === editingProjectId)
   const editingTemplate = templates.find((template) => template.projectId === editingProjectId)
+  const draft = useFormDraft(
+    locale,
+    adding && Boolean(titleEn || titleEs || descriptionEn || descriptionEs),
+    closeCreate,
+  )
 
   function closeCreate() {
     setAdding(false)
@@ -144,6 +150,8 @@ export function ProjectsView({
       {adding && (
         <form
           className="project-create-form"
+          onKeyDown={draft.escape}
+          onFocusCapture={draft.rememberField}
           aria-label={translate(locale, 'createBilingualProject')}
           onSubmit={(event) => {
             event.preventDefault()
@@ -198,11 +206,15 @@ export function ProjectsView({
             </label>
           </div>
           <div className="inline-actions">
-            <button className="button button--primary" type="submit">
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={!titleEn.trim() || !titleEs.trim()}
+            >
               {translate(locale, 'createProject')}
             </button>
-            <button className="button button--quiet" type="button" onClick={closeCreate}>
-              {translate(locale, 'close')}
+            <button className="button button--quiet" type="button" onClick={draft.close}>
+              {translate(locale, draft.dirty ? 'discardDraft' : 'close')}
             </button>
           </div>
         </form>
@@ -213,6 +225,11 @@ export function ProjectsView({
           const members = items.filter((item) => item.projectId === project.id)
           const count = members.length
           const template = templates.find((candidate) => candidate.projectId === project.id)
+          const portable = projectForBundle(project, projects)
+          const slugNotice =
+            portable === project
+              ? ''
+              : '\n' + translate(locale, 'projectExportSlug', { slug: portable.slug })
           const submissionFields =
             template?.fields.filter((field) => field.requirement === 'submission').length ?? 0
           return (
@@ -259,7 +276,7 @@ export function ProjectsView({
                     className="text-button"
                     type="button"
                     onClick={() => {
-                      if (window.confirm(translate(locale, 'confirmMetadata')))
+                      if (window.confirm(translate(locale, 'confirmMetadata') + slugNotice))
                         void onExport(project.id, 'metadata_only')
                     }}
                   >
@@ -270,7 +287,7 @@ export function ProjectsView({
                       className="text-button"
                       type="button"
                       onClick={() => {
-                        if (window.confirm(translate(locale, 'confirmComplete')))
+                        if (window.confirm(translate(locale, 'confirmComplete') + slugNotice))
                           void onExport(project.id, 'complete')
                       }}
                     >

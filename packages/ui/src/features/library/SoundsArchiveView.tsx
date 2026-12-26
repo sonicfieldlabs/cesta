@@ -1,7 +1,8 @@
+import { useListField, useListPosition } from '../../components/archiveListState.js'
 import { ArchiveFilters } from '../../components/ArchiveFilters.js'
 import { currentListeningRecords } from '../../utils.js'
 import { Check, Play, Search } from 'lucide-react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
 import { isBrowserMediaUri, type MediaSources } from '@cesta/client'
 import type { Activity, AudioAsset, Item, Locale, Project, StableId } from '@cesta/domain'
 import { getLocalizedText, translate, type MessageKey } from '@cesta/i18n'
@@ -43,15 +44,19 @@ export function SoundsArchiveView({
   onPlayInMiniPlayer,
 }: SoundsArchiveViewProps) {
   const soundItems = useMemo(() => items.filter((item) => item.audioAssets.length > 0), [items])
-  const [history, setHistory] = useState(false)
-  const [query, setQuery] = useState('')
-  const [projectId, setProjectId] = useState('all')
-  const [tag, setTag] = useState('all')
-  const [dateRole, setDateRole] = useState<SoundDateRole>('capture')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [selectedId, setSelectedId] = useState<StableId | undefined>(() => soundItems[0]?.id)
-  const [visibleLimit, setVisibleLimit] = useState(SOUNDS_PAGE_SIZE)
+  const position = useListPosition<HTMLDivElement>()
+  const [history, setHistory] = useListField('history', false)
+  const [query, setQuery] = useListField('query', '')
+  const [projectId, setProjectId] = useListField('projectId', 'all')
+  const [tag, setTag] = useListField('tag', 'all')
+  const [dateRole, setDateRole] = useListField<SoundDateRole>('dateRole', 'capture')
+  const [dateFrom, setDateFrom] = useListField('dateFrom', '')
+  const [dateTo, setDateTo] = useListField('dateTo', '')
+  const [selectedId, setSelectedId] = useListField<StableId | undefined>(
+    'selectedId',
+    () => soundItems[0]?.id,
+  )
+  const [visibleLimit, setVisibleLimit] = useListField('visibleLimit', SOUNDS_PAGE_SIZE)
   const openRow = useStableCallback(onOpenItem)
 
   const tags = useMemo(
@@ -106,7 +111,7 @@ export function SoundsArchiveView({
   }
 
   return (
-    <div className="library-layout sounds-archive-page">
+    <div {...position} className="library-layout sounds-archive-page">
       <section className="library-panel">
         <header className="page-heading library-heading">
           <div>
@@ -216,14 +221,18 @@ export function SoundsArchiveView({
           <table className="item-table">
             <thead>
               <tr>
-                <th aria-label={translate(locale, 'selected')} />
+                <th scope="col">
+                  <span className="sr-only">{translate(locale, 'selected')}</span>
+                </th>
                 <th>{translate(locale, 'sound')}</th>
                 <th>{translate(locale, 'project')}</th>
                 <th>{translate(locale, 'activity')}</th>
                 <th>{dateRoleLabel(dateRole, locale)}</th>
                 <th>{translate(locale, 'format')}</th>
                 <th>{translate(locale, 'tags')}</th>
-                <th aria-label={translate(locale, 'actions')} />
+                <th scope="col">
+                  <span className="sr-only">{translate(locale, 'actions')}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -295,6 +304,8 @@ export function SoundsArchiveView({
                   <button
                     className="button button--primary"
                     type="button"
+                    data-archive-open={'inspector-' + selected.id}
+                    data-archive-item={selected.id}
                     onClick={() => onOpenItem(selected.id)}
                   >
                     {translate(locale, 'libraryOpenItem')}
@@ -457,7 +468,13 @@ const SoundRow = memo(function SoundRow({
         {item.tags.length ? item.tags.join(' · ') : '—'}
       </td>
       <td>
-        <button className="text-button" type="button" onClick={() => onOpenItem(item.id)}>
+        <button
+          className="text-button"
+          type="button"
+          data-archive-open={item.id}
+          data-archive-item={item.id}
+          onClick={() => onOpenItem(item.id)}
+        >
           {translate(locale, 'attachmentOpen')}
         </button>
       </td>

@@ -54,6 +54,10 @@ cargo test --locked --manifest-path crates/desktop-native/Cargo.toml --test inge
 | Public withdrawal | A coordinator can withdraw consent and subsequent public reads return unavailable.                                                                          | Hosted workflow with in-memory stores                   |
 | Native attachment | Audio and capture attach to the intended Item, with one preserved original and a valid hash on reopen.                                                      | Temporary SQLite Library and the repository BWF fixture |
 | Storage refusal   | Failure to store media leaves no empty recording after reload.                                                                                              | Injected browser quota error                            |
+| Sidecar import    | Reject foreign workspaces, missing Projects and mismatched Activities. Verify saved Items, media and workstation ZIP hashes before and after reopening.     | Chromium with IndexedDB                                 |
+| Item drafts       | A second writer cannot delete a newer Item. Remote deletion leaves an open draft available for private download.                                            | Separate Chromium tabs                                  |
+| Score sources     | A linked Listening Record remains available to Composer and verified backup.                                                                                | Production build and a new score                        |
+| Study recovery    | Quarantine keeps the original text through reload and verified backup. Undo restores the exact original even for unsupported numbers.                       | Malformed local exercise data                           |
 | Note deletion     | A saved deletion releases its unreferenced browser file.                                                                                                    | Chromium with IndexedDB                                 |
 | Browser restore   | The downloaded backup restores the Item, Note, audio and attachment digests after a cold reload.                                                            | Separate Chromium profiles                              |
 | Reset             | A refused file deletion leaves a resumable operation after reload.                                                                                          | Injected IndexedDB failure                              |
@@ -89,12 +93,26 @@ and notes. Save and verify the Item before clearing browser storage.
 - Check the first and last frames, mono and stereo, marker offsets and stored hashes
   after interruption. Repeat near the limit and under storage pressure. Record peak
   memory on each supported phone and desktop. Include sleep, headphones and calls.
-- Composer renders an in-memory stereo mix at 48 kHz. The browser regression fixture
-  requires exact sample boundaries for its millisecond events and absolute amplitude
-  error below 0.001. Gain and pan envelopes use intervals of at most 2 ms. Playback
-  starts with 25 ms scheduling lead. Hiding the tab or suspending the audio context
-  pauses playback. Measure the signal separately from device output latency. Check
-  repeated seeks, loop boundaries, edits, deliberate stalls and focus changes.
+- Before recording, monitor a steady reference for three seconds. The input accepts
+  1–160 dB SPL. Check empty, invalid, silent and unstable inputs, a changed microphone
+  or input gain, cancellation and restart. A failed window must preserve the previous
+  offset. Check the approximate reading against an independent instrument. Some
+  hardware gain changes are invisible to the browser and require manual recalibration.
+- Recorder and Study start new Items and Listening Records as Private. Verify the
+  separate choices after recovery, on Project or Activity changes, and after attaching
+  a response to an existing Item. Check that the target keeps its own audience.
+  During GPS acquisition, wait for a fix or choose **Save without location**. Check
+  the displayed fix time and accuracy, denied retries, removal and late callbacks.
+- Composer renders an in-memory stereo mix at the playback context’s sample rate.
+  Check both channels at 44.1, 48 and 96 kHz. Every sample in a coded silence must be
+  zero from its inclusive start to its exclusive end, including short, overlapping
+  and adjacent ranges. Check transitions outside that interval separately by ear.
+  The 48 kHz browser regression fixture requires exact sample boundaries for its
+  millisecond events and absolute amplitude error below 0.001. Gain and pan envelopes
+  use intervals of at most 2 ms. Playback starts with 25 ms scheduling lead rounded
+  up to the next frame. Hiding the tab or suspending the audio context pauses playback.
+  Measure the signal separately from device output latency. Check repeated seeks,
+  loop boundaries, edits, deliberate stalls and focus changes.
 - Composer and local editing apply a 256 MiB estimated working-set limit per operation.
   This does not measure browser or decoder overhead. Compare an exported WAV with a
   known reference clip and verify the original hash. The browser ceiling uses sample

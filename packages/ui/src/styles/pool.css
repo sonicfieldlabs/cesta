@@ -201,3 +201,50 @@
   color: var(--bad);
   font-size: 0.84rem;
 }
+
+.pool-review,
+.pool-review fieldset,
+.pool-comparison {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.pool-review,
+.pool-withdrawals {
+  overflow-wrap: anywhere;
+}
+
+.pool-review fieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+.pool-review pre,
+.pool-value code {
+  display: block;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.pool-comparison {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+}
+
+.pool-comparison label {
+  padding: 8px;
+  background: var(--well);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.pool-comparison label:has(input:checked) {
+  background: var(--sel);
+}
+
+.pool-value,
+.pool-withdrawals small {
+  display: block;
+  margin-top: 4px;
+}

@@ -1,15 +1,17 @@
 import { FileAudio, Trash2, Upload } from 'lucide-react'
-import type { RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { Item, Locale, MediaAttachment, StableId, UserProfile } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { ConfirmDeleteButton } from '../../components/ConfirmDeleteButton.js'
 import { formatBytes, formatDate, userName } from '../../utils.js'
-import { AttachmentsPanel } from './AttachmentsPanel.js'
+import { AttachmentsPanel, type AttachmentsPanelProps } from './AttachmentsPanel.js'
 import { assetRoleText } from './itemEditorLabels.js'
 
 export interface ItemFilesTabProps {
   item: Item
   locale: Locale
+  readOnly?: boolean
+  onTextDraft?: AttachmentsPanelProps['onTextDraft']
   audioInputRef: RefObject<HTMLInputElement | null>
   referencedAssets?: Set<StableId>
   resolveAttachmentUrl?: (item: Item, attachment: MediaAttachment) => string | undefined
@@ -25,6 +27,8 @@ export function ItemFilesTab({
   item,
   locale,
   audioInputRef,
+  readOnly,
+  onTextDraft,
   referencedAssets,
   resolveAttachmentUrl,
   onAttachAudio,
@@ -34,29 +38,70 @@ export function ItemFilesTab({
   onRemoveAttachment,
   onReorderAttachments,
 }: ItemFilesTabProps) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [attaching, setAttaching] = useState('')
+  const [cancelled, setCancelled] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    const input = audioInputRef.current
+    function cancel() {
+      setCancelled(true)
+      trigger.current?.focus()
+    }
+    input?.addEventListener('cancel', cancel)
+    return () => input?.removeEventListener('cancel', cancel)
+  }, [audioInputRef])
+
   return (
-    <section className="editor-section">
+    <section className="editor-section" inert={readOnly}>
       <div className="section-heading">
         <h2>{translate(locale, 'files')}</h2>
         <input
           ref={audioInputRef}
-          className="sr-only"
+          hidden
+          tabIndex={-1}
+          aria-label={translate(locale, 'addAudioReference')}
           type="file"
           accept="audio/*"
           onChange={async (event) => {
-            const file = event.target.files?.[0]
-            if (file) await onAttachAudio(file)
-            event.target.value = ''
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            trigger.current?.focus()
+            if (!file) {
+              setCancelled(true)
+              return
+            }
+            setAttaching(file.name)
+            try {
+              await onAttachAudio(file)
+            } catch {
+              setFailed(true)
+            } finally {
+              setAttaching('')
+            }
           }}
         />
         <button
+          ref={trigger}
           className="button button--quiet"
           type="button"
-          onClick={() => audioInputRef.current?.click()}
+          aria-disabled={Boolean(attaching)}
+          onClick={() => {
+            if (attaching) return
+            setCancelled(false)
+            setFailed(false)
+            audioInputRef.current?.click()
+          }}
         >
           <Upload aria-hidden="true" /> {translate(locale, 'addAudioReference')}
         </button>
       </div>
+      <div role="status">
+        {attaching && translate(locale, 'attachingAudio', { name: attaching })}
+        {cancelled && translate(locale, 'audioSelectionCancelled')}
+      </div>
+      {failed && <p role="alert">{translate(locale, 'unableToAttachAudio')}</p>}
       <p className="boundary-note">{translate(locale, 'audioReferenceWarning')}</p>
       <div className="file-list">
         {item.audioAssets.map((asset) => (
@@ -96,6 +141,7 @@ export function ItemFilesTab({
       </div>
       <AttachmentsPanel
         attachments={item.attachments ?? []}
+        onTextDraft={onTextDraft}
         locale={locale}
         resolveUrl={
           resolveAttachmentUrl ? (attachment) => resolveAttachmentUrl(item, attachment) : undefined

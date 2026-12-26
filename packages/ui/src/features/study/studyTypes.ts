@@ -1,3 +1,4 @@
+import type { CaptureAudience } from '../create/captureAudience.js'
 import type { StableId } from '@cesta/domain'
 import type { Locale } from '@cesta/domain'
 import { otherLocale } from '@cesta/i18n'
@@ -54,7 +55,7 @@ export interface LexiconEntry {
   relatedTermIds: string[]
 }
 
-export interface ExerciseResponsePayload {
+export interface ExerciseResponsePayload extends CaptureAudience {
   exercise: ListeningExercise
   title: string
   projectId: StableId

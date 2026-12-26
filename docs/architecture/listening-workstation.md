@@ -66,6 +66,12 @@ media lane. It names absence as a compositional decision. During an active coded
 Showcase identifies coded silence and suppresses overlapping Sound cues. Active Text and Listening
 cues may still be presented because silence describes the acoustic state, not an empty interface.
 
+Every output sample at or after the start and strictly before the end of coded silence is zero
+on every channel. Overlapping and touching intervals act as one. A half-cosine transition of up
+to 3 ms uses only surrounding material, clipped at the score edges. In a gap shorter than two
+transitions, the nearer silent edge determines each sample’s gain. Preview, seeks and loops use
+the same rendered mix. The source Assets and cue timings stay unchanged.
+
 Natural silence is any interval in which no audible Sound cue is active after mute and solo state
 is applied. The playhead advances through both natural and coded silence. Cesta does not close,
 skip, or time-compress either kind of interval.
@@ -109,6 +115,17 @@ The browser and desktop preview commit to IndexedDB. The installed app commits t
 and mirrors the document at `sidecars/local-archive.json` inside the selected Library. Browser tabs receive invalidations and
 compare revisions before saving. Stale Note, Item, and template forms retain their drafts for
 review instead of silently rebasing them over newer data.
+
+If another tab changes or removes an open Item, its editor keeps the draft in memory and
+blocks saving and deletion. **Download private draft** saves the current fields as JSON for
+manual recovery, including incomplete text and any open Listening draft. The download can contain
+private locations. It excludes media bytes and cannot be imported as a sidecar. Download it
+before leaving the editor or loading the saved version.
+
+When a Note revision conflicts, Notes keeps the draft separately in local browser or WebView
+storage for this Library and tab. Returning to Notes reopens it for review. Drafts from closed
+tabs can be downloaded from the Notes list. Downloading leaves the recovery copy in place until
+you load the saved Note or explicitly discard the copy. These copies are outside archive exports.
 
 On first open, the loader can import `cesta.ui.workstation.state.v0.3`, the preceding v0.2 envelope,
 the older split Notes/Composer keys, and `cesta.ui.attribution.v0.1`. The legacy keys are retained.

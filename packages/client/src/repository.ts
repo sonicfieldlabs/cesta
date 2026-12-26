@@ -16,9 +16,18 @@ import {
 } from '@cesta/domain'
 import { deserializeItemSidecar } from '@cesta/export'
 import { serializeItemSidecar } from '@cesta/export'
+import { protectScoreSources } from './score-links.js'
 import { filterItemsBySpatialQuery } from '@cesta/geospatial'
 import { openArchiveDatabase, requestValue, transactionDone } from './indexeddb.js'
-import { browserMediaUri, registerBrowserAudio, releaseItemBrowserAudio } from './browser-media.js'
+import type { RevisionedLocalArchiveState } from './local-state.js'
+import { conflictingImportId, sidecarContextIssue, storedNotes } from './sidecar-context.js'
+import {
+  browserMediaUri,
+  isBrowserMediaUri,
+  registerBrowserAudio,
+  releaseItemBrowserAudio,
+  withArchiveLock,
+} from './browser-media.js'
 
 export interface StorageRecoveryNotice {
   quarantineKey: string
@@ -41,8 +50,8 @@ export interface ItemRepository {
   searchSpatial(query: SpatialItemQuery): Promise<ItemSearchResult>
   createDraft(input: CreateItemInput): Promise<Item>
   save(item: Item, expectedRevision: number): Promise<Item>
-  remove(id: StableId): Promise<void>
-  importSidecar(value: unknown): Promise<Item>
+  remove(id: StableId, expectedRevision: number): Promise<void>
+  importSidecar(value: unknown, expectedArchiveRevision?: number): Promise<Item>
   reset(): Promise<Item[]>
   reload?(): Promise<Item[]>
   subscribe?(listener: () => void): () => void
@@ -148,7 +157,10 @@ export class InMemoryItemRepository implements ItemRepository {
     return clone(valid)
   }
 
-  async remove(id: StableId): Promise<void> {
+  async remove(id: StableId, expectedRevision: number): Promise<void> {
+    const current = this.items.get(id)
+    if (!current || current.revision !== expectedRevision)
+      throw new RevisionConflictError(expectedRevision, current?.revision ?? 0)
     this.items.delete(id)
   }
 
@@ -269,8 +281,8 @@ export class BrowserItemRepository extends InMemoryItemRepository {
     return this.persistMutation(() => super.save(item, expectedRevision))
   }
 
-  override async remove(id: StableId): Promise<void> {
-    await this.persistMutation(() => super.remove(id))
+  override async remove(id: StableId, expectedRevision: number): Promise<void> {
+    await this.persistMutation(() => super.remove(id, expectedRevision))
   }
 
   override async importSidecar(value: unknown): Promise<Item> {
@@ -287,7 +299,7 @@ export class IndexedDbItemRepository implements ItemRepository {
   private readonly channel?: BroadcastChannel
   private readonly listeners = new Set<() => void>()
   private initialization?: Promise<void>
-  private validCache: Map<StableId, Item> | null = null
+  private validCache: Promise<Item[]> | null = null
   recoveryNotice?: StorageRecoveryNotice
   quarantined: QuarantinedRecord[] = []
 
@@ -351,10 +363,13 @@ export class IndexedDbItemRepository implements ItemRepository {
     }
   }
 
-  private async write<T>(operation: (store: IDBObjectStore) => Promise<T>): Promise<T> {
+  private async write<T>(
+    operation: (store: IDBObjectStore) => Promise<T>,
+    stores = ['items'],
+  ): Promise<T> {
     await this.initialize()
     const database = await openArchiveDatabase(this.databaseName)
-    const transaction = database.transaction('items', 'readwrite')
+    const transaction = database.transaction(stores, 'readwrite')
     const completed = transactionDone(transaction)
     try {
       const result = await operation(transaction.objectStore('items'))
@@ -417,22 +432,26 @@ export class IndexedDbItemRepository implements ItemRepository {
     return valid
   }
 
-  private async readAllValid(forceReload = false): Promise<Item[]> {
-    if (!forceReload && this.validCache) {
-      return [...this.validCache.values()].map(clone)
+  // Keep a private snapshot only for queries. Library already holds the full list.
+  // Concurrent viewport requests share the same read and only copy matching Items.
+  private readAllValid(): Promise<Item[]> {
+    if (!this.validCache) {
+      const read = this.readAllRaw().then((raw) => this.partition(raw))
+      this.validCache = read
+      void read.catch(() => {
+        if (this.validCache === read) this.validCache = null
+      })
     }
-    const valid = this.partition(await this.readAllRaw())
-    this.validCache = new Map(valid.map((item) => [item.id, clone(item)]))
-    return valid
+    return this.validCache
   }
 
   async list(): Promise<Item[]> {
-    const items = await this.readAllValid(true)
+    this.validCache = null
+    const items = this.partition(await this.readAllRaw())
     return items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   }
 
   reload(): Promise<Item[]> {
-    this.validCache = null
     return this.list()
   }
 
@@ -472,7 +491,7 @@ export class IndexedDbItemRepository implements ItemRepository {
     const matched = items
       .filter((item) => matches(item, query))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-    return { items: matched, total: matched.length }
+    return { items: matched.map(clone), total: matched.length }
   }
 
   async searchSpatial(query: SpatialItemQuery): Promise<ItemSearchResult> {
@@ -480,7 +499,7 @@ export class IndexedDbItemRepository implements ItemRepository {
     const matched = filterItemsBySpatialQuery(items, query).sort((left, right) =>
       right.updatedAt.localeCompare(left.updatedAt),
     )
-    return { items: matched, total: matched.length }
+    return { items: matched.map(clone), total: matched.length }
   }
 
   createDraft(input: CreateItemInput): Promise<Item> {
@@ -493,40 +512,94 @@ export class IndexedDbItemRepository implements ItemRepository {
   }
 
   save(item: Item, expectedRevision: number): Promise<Item> {
-    const valid = assertValidItem(item)
-    return this.write(async (store) => {
-      const current = await requestValue<Item | undefined>(store.get(valid.id))
-      if (!current) throw new Error(`Cannot save unknown Item ${valid.id}.`)
-      if (current.revision !== expectedRevision)
-        throw new RevisionConflictError(expectedRevision, current.revision)
-      if (valid.revision <= expectedRevision)
-        throw new Error('A saved Item must advance its revision.')
-      assertPreservedItemHistory(current, valid)
-      store.put(clone(valid))
-      return clone(valid)
+    const valid = clone(assertValidItem(item))
+    return this.write(
+      async (store) => {
+        const current = await requestValue<Item | undefined>(store.get(valid.id))
+        if (!current) throw new Error(`Cannot save unknown Item ${valid.id}.`)
+        if (current.revision !== expectedRevision)
+          throw new RevisionConflictError(expectedRevision, current.revision)
+        if (valid.revision <= expectedRevision)
+          throw new Error('A saved Item must advance its revision.')
+        assertPreservedItemHistory(current, valid)
+        await protectScoreSources(store, current, valid)
+        store.put(valid)
+        return valid
+      },
+      ['items', 'state'],
+    )
+  }
+
+  async remove(id: StableId, expectedRevision: number): Promise<void> {
+    await withArchiveLock(this.databaseName, async () => {
+      const released = await this.write(
+        async (store) => {
+          const current = await requestValue<Item | undefined>(store.get(id))
+          if (!current || current.revision !== expectedRevision)
+            throw new RevisionConflictError(expectedRevision, current?.revision ?? 0)
+          await protectScoreSources(store, current)
+          const archive = await requestValue<RevisionedLocalArchiveState | undefined>(
+            store.transaction.objectStore('state').get('archive'),
+          )
+          const protectedIds = new Set(
+            storedNotes(archive?.value.workstation).flatMap(
+              (note) => note.attachments?.map((ref) => ref.id) ?? [],
+            ),
+          )
+          store.delete(id)
+          return [...current.audioAssets, ...(current.attachments ?? [])]
+            .filter((ref) => ref.itemId === id && !protectedIds.has(ref.id))
+            .map((ref) => ref.id)
+        },
+        ['items', 'state'],
+      )
+      await releaseItemBrowserAudio(id, released)
     })
   }
 
-  async remove(id: StableId): Promise<void> {
-    await this.write(async (store) => {
-      store.delete(id)
-    })
-    await releaseItemBrowserAudio(id)
-  }
-
-  async importSidecar(value: unknown): Promise<Item> {
+  async importSidecar(value: unknown, expectedArchiveRevision?: number): Promise<Item> {
     // Decoded before the transaction opens: awaiting the validators inside it would let it close.
     const item = await deserializeItemSidecar(value)
-    const existing = await this.get(item.id)
-    if (existing && JSON.stringify(existing) === JSON.stringify(item)) {
-      return clone(existing)
-    }
-    return this.write(async (store) => {
-      const current = await requestValue<Item | undefined>(store.get(item.id))
-      assertSafeSidecarImport(current, item)
-      store.put(clone(item))
-      return clone(item)
-    })
+    return this.write(
+      async (store) => {
+        // Recheck the durable context under the same transaction as the Item write.
+        // A standalone Item store has no archive document until first-open migration.
+        const archive = await requestValue<RevisionedLocalArchiveState | undefined>(
+          store.transaction.objectStore('state').get('archive'),
+        )
+        if (expectedArchiveRevision !== undefined && archive?.revision !== expectedArchiveRevision)
+          throw new RevisionConflictError(expectedArchiveRevision, archive?.revision ?? 0)
+        if (archive) {
+          const { attribution, projects, activities } = archive.value
+          const issue = sidecarContextIssue(item, attribution.workspaceId, projects, activities)
+          if (issue) throw new Error(`Invalid sidecar context (${issue}) for Item ${item.id}.`)
+        }
+        const current = await requestValue<Item | undefined>(store.get(item.id))
+        assertSafeSidecarImport(current, item)
+        if (!current) {
+          // A standalone file supplies no bytes. During a concurrent deletion
+          // the separate blob DB can still contain the previous owner's files.
+          if (
+            expectedArchiveRevision !== undefined &&
+            [...item.audioAssets, ...(item.attachments ?? [])].some((ref) =>
+              isBrowserMediaUri(ref.storageUri, ref.id),
+            )
+          )
+            throw new Error(
+              'The source Item is no longer available. Import the complete Project ZIP.',
+            )
+          const conflict = conflictingImportId(
+            [item],
+            await requestValue<Item[]>(store.getAll()),
+            storedNotes(archive?.value.workstation),
+          )
+          if (conflict) throw new Error(`The identifier ${conflict} is already in use.`)
+          store.add(clone(item))
+        }
+        return clone(current ?? item)
+      },
+      ['items', 'state'],
+    )
   }
 
   starterItems(): Item[] {
@@ -886,14 +959,15 @@ export class NativeItemRepository implements ItemRepository {
     return clone(saved)
   }
 
-  async remove(id: StableId): Promise<void> {
+  async remove(id: StableId, expectedRevision: number): Promise<void> {
     await this.hydrate()
+    const current = this.items.get(id)
+    if (!current || current.revision !== expectedRevision)
+      throw new RevisionConflictError(expectedRevision, current?.revision ?? 0)
     if (!this.nativeActive) {
       this.items.delete(id)
       return
     }
-    const current = this.items.get(id)
-    if (!current) return
     const now = new Date().toISOString()
     const archived: Item = assertValidItem({
       ...current,

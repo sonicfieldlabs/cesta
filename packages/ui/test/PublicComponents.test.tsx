@@ -1,10 +1,25 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { translate } from '@cesta/i18n'
 import type { PublicItemProjection } from '@cesta/export'
 import { PublicPlayer } from '../src/public/PublicPlayer.js'
 import { PublicProjectApp } from '../src/public/PublicProjectApp.js'
 import { PublicProjectMap } from '../src/public/PublicProjectMap.js'
+
+vi.mock('../src/features/map/MapCanvas.js', () => ({
+  MapCanvas: ({
+    collection,
+    onSelect,
+  }: {
+    collection: { features: { properties: { itemId: string } }[] }
+    onSelect: (itemId: string) => void
+  }) => (
+    <button type="button" onClick={() => onSelect(collection.features.at(-1)!.properties.itemId)}>
+      Choose last map point
+    </button>
+  ),
+}))
 
 const publicItem: PublicItemProjection = {
   id: 'urn:uuid:019c0000-0000-7000-8000-000000000201',
@@ -38,7 +53,39 @@ const publicItem: PublicItemProjection = {
   revision: 3,
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  document.title = ''
+  document.documentElement.removeAttribute('lang')
+})
+
+function projectResponse(count: number, locale = 'en') {
+  const items = Array.from({ length: count }, (_, index): PublicItemProjection => ({
+    ...publicItem,
+    id: `urn:uuid:019c0000-0000-7000-8000-${String(500 + index).padStart(12, '0')}`,
+    title: `Entry ${index + 1}`,
+    tags: index === 0 ? ['first'] : [],
+    locations: [
+      {
+        id: publicItem.id,
+        role: 'capture',
+        label: 'Public place',
+        privacy: 'exact',
+        publicGeometry: { type: 'Point', coordinates: [index, 6] },
+      },
+    ],
+  }))
+  return {
+    ok: true,
+    json: async () => ({
+      data: {
+        project: { title: { en: 'Rain', es: 'Lluvia' }, defaultLanguage: locale },
+        items,
+      },
+    }),
+  }
+}
 
 describe('public embed components', () => {
   it('plays only the supplied public derivative URL and presents its license', () => {
@@ -121,7 +168,9 @@ describe('public embed components', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Español' }))
     expect(screen.getByRole('heading', { name: 'Sonidos públicos' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Descargar datos' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Datos del proyecto completo' })).toBeInTheDocument()
+    expect(document.documentElement.lang).toBe('es')
+    expect(document.title).toBe('Sonidos públicos · Cesta')
     view.rerender(<PublicProjectApp projectId={publicItem.projectId} apiBaseUrl="/another/v1" />)
     await waitFor(() =>
       expect(view.container.querySelector('audio')).toHaveAttribute(
@@ -192,4 +241,113 @@ describe('public embed components', () => {
     )
     expect(screen.getByText('Zinc roof gutter in heavy rain')).toBeInTheDocument()
   })
+})
+
+describe('public project navigation', () => {
+  it.each([49, 50, 51, 53])(
+    'keeps one current row for %i entries across wrap, paging, map and search',
+    async (count) => {
+      const user = userEvent.setup()
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(projectResponse(count)))
+      const { container } = render(<PublicProjectApp projectId={publicItem.projectId} />)
+      const map = await screen.findByRole('button', { name: 'Choose last map point' })
+      const previous = screen.getByRole('button', { name: 'Previous recording' })
+      const next = screen.getByRole('button', { name: 'Next recording' })
+      const rows = () => container.querySelectorAll('.public-project__list [data-selected]')
+      function current(index: number) {
+        const selected = container.querySelectorAll('.public-project__list [aria-current="true"]')
+        expect(selected).toHaveLength(1)
+        expect(selected[0]).toHaveAttribute('data-selected', 'true')
+        expect(selected[0]?.querySelector('strong')?.textContent).toBe(`Entry ${index}`)
+        expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(`Entry ${index}`)
+      }
+
+      current(1)
+      expect(rows()).toHaveLength(Math.min(count, 50))
+      await user.click(previous)
+      current(count)
+      expect(previous).toHaveFocus()
+      await user.click(next)
+      current(1)
+      expect(next).toHaveFocus()
+      await user.click(map)
+      current(count)
+      expect(map).toHaveFocus()
+
+      const search = screen.getByRole('searchbox')
+      await user.type(search, 'Entry 10')
+      current(10)
+      expect(search).toHaveFocus()
+      expect(screen.getByRole('link', { name: 'Full project dataset' })).toHaveAttribute(
+        'href',
+        `/api/v1/public/projects/${encodeURIComponent(publicItem.projectId)}/dataset.zip`,
+      )
+      await user.type(search, 'x')
+      expect(rows()).toHaveLength(0)
+      expect(screen.queryByRole('article')).toBeNull()
+      await user.clear(search)
+      current(count)
+      await user.click(screen.getByRole('button', { name: '#first' }))
+      current(1)
+    },
+  )
+
+  it('advances across the fiftieth row and keeps a keyboard entry when Show more disappears', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(projectResponse(53)))
+    render(<PublicProjectApp projectId={publicItem.projectId} />)
+    await user.click(await screen.findByRole('button', { name: /^Entry 50/ }))
+    await user.click(screen.getByRole('button', { name: 'Next recording' }))
+    expect(screen.getByRole('button', { name: /^Entry 51/ })).toHaveAttribute(
+      'aria-current',
+      'true',
+    )
+    await user.click(screen.getByRole('button', { name: 'Previous recording' }))
+    const more = screen.getByRole('button', { name: 'Show more (50 of 53)' })
+    more.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: /^Entry 51/ })).toHaveFocus()
+    expect(screen.getByRole('button', { name: /^Entry 50/ })).toHaveAttribute(
+      'aria-current',
+      'true',
+    )
+  })
+
+  it.each(['en', 'es'] as const)(
+    'applies %s through offline, retry, withdrawal and success',
+    async (locale) => {
+      const user = userEvent.setup()
+      vi.spyOn(navigator, 'language', 'get').mockReturnValue(`${locale}-CO`)
+      const request = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ ok: false, status: 410 })
+        .mockResolvedValueOnce(projectResponse(1, locale))
+      vi.stubGlobal('fetch', request)
+      const { rerender } = render(<PublicProjectApp projectId={publicItem.projectId} />)
+      function checkLanguage(name: string) {
+        expect(document.documentElement.lang).toBe(locale)
+        expect(screen.getByRole('main')).toHaveAttribute('lang', locale)
+        expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(name)
+        expect(document.title).toBe(name + ' · Cesta')
+      }
+      const heading = translate(locale, 'publicListeningArchive')
+      checkLanguage(heading)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        translate(locale, 'openingPublicProject'),
+      )
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        translate(locale, 'publicLoadFailure'),
+      )
+      checkLanguage(heading)
+      await user.click(screen.getByRole('button', { name: translate(locale, 'retry') }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(translate(locale, 'publicMissing'))
+      checkLanguage(heading)
+      expect(screen.queryByRole('button')).toBeNull()
+      rerender(<PublicProjectApp projectId={publicItem.id} />)
+      const title = locale === 'en' ? 'Rain' : 'Lluvia'
+      await screen.findByRole('heading', { name: title })
+      checkLanguage(title)
+    },
+  )
 })

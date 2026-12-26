@@ -34,6 +34,30 @@ may contain names, exact positions and private text. Store them under your own a
    If the replacement never committed, it restores prior preferences and removes only the
    attempt’s own unreferenced files. Retry from the preserved ZIP. Stop if verification fails.
 
+### Recover records or exercises
+
+A single Item sidecar requires an existing Project in the active workspace. Any Activity must
+belong to that Project. An import conflict leaves the source file and saved records intact.
+Check the IDs in the source archive. To transfer a whole Project with its managed media, use
+a complete Project ZIP and a destination without conflicting IDs.
+
+If an Activity conflict prevents startup, choose **Review original records and IDs**, then
+**Download unverified records**. Settings also offers this review for unresolved Item references.
+The private JSON includes the readable Items, any quarantined Item data reported by the repository,
+the saved archive document when present, and available pending copies. It omits audio, attachment
+bytes, preferences and recorder takes. Keep the original profile. This file is for inspection
+and cannot be loaded through **Restore browser backup**.
+
+When custom exercises block verification, Study pauses creation, editing, import and deletion.
+Listening and JSON export remain available for readable entries only. Use
+**Settings → Backup and recovery → Download raw exercises** to save the original text before
+changing anything. Keep this unverified text file separately. It contains only the original exercise
+list. **Quarantine unreadable exercises** asks for confirmation, preserves a local copy and
+leaves the readable entries in Study. If the entire list is unreadable, the active list becomes
+empty. Only active exercises go into the verified ZIP. **Undo exercise quarantine** restores the
+original list while the retained entries are unchanged. After edits, compare the raw file manually
+to preserve newer work.
+
 ### Verify the scope before removing anything
 
 Use **Projects → Download file checklist** and compare the verified, external, missing and
@@ -58,8 +82,11 @@ copies protect the file. Use **Retry file cleanup** after resolving conflicts. A
 entry without a reference is a candidate for inspection. It may be the only surviving copy.
 
 **Remove unchanged demo Items** keeps edited and referenced records. A browser reset replaces
-the archive with starter data and removes managed browser files and custom exercises. Preferences
-and recovery takes remain. If cleanup stops, close other tabs and use **Resume reset** before
+the archive with starter data and removes managed browser files, custom exercises and all their
+quarantined copies. Save the raw exercise files separately before resetting. Preferences,
+recovery takes and conflicted Note drafts remain. Download or explicitly discard those drafts
+in Notes before handing a profile to anyone else. They are excluded from the verified ZIP.
+If cleanup stops, close other tabs and use **Resume reset** before
 adding new material. Desktop reload only reads the selected Library.
 
 ## Desktop

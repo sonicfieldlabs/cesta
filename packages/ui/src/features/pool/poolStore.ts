@@ -5,6 +5,9 @@ import { isStableId, type StableId } from '@cesta/domain'
 const POOL_CONNECTION_KEY = 'cesta.pool.connection.v1'
 const POOL_DEVICE_KEY = 'cesta.pool.device.v1'
 const POOL_LEDGER_PREFIX = 'cesta.pool.ledger.v2.'
+// If storage fills up, still allow an urgent withdrawal. Keep the intent in
+// memory until it can be journaled, scoped exactly like persistent receipts.
+const unsavedWithdrawals = new Map<string, PoolLedger>()
 function scoped(key: string, libraryKey?: string) {
   return libraryKey ? key + '.' + encodeURIComponent(libraryKey) : key
 }
@@ -123,6 +126,9 @@ function ledgerBelongsToLibrary(key: string, libraryKey?: string): boolean {
 }
 
 export function forgetPoolDevice(libraryKey?: string) {
+  for (const key of unsavedWithdrawals.keys()) {
+    if (ledgerBelongsToLibrary(key, libraryKey)) unsavedWithdrawals.delete(key)
+  }
   const store = storage()
   if (!store) return false
   try {
@@ -187,6 +193,12 @@ function ledgerKey(config: PoolConnectionConfig) {
   )}`
 }
 
+export function hasPoolWithdrawal(config: PoolConnectionConfig, id: StableId): boolean {
+  if (unsavedWithdrawals.get(ledgerKey(config))?.[id]) return true
+  const pending = storage()?.getItem(ledgerKey(config) + '.' + id)
+  return !!pending && !!JSON.parse(pending).withdrawal
+}
+
 // Journal one acknowledged write at a time. A large sync must not serialize the
 // entire growing ledger after every Item. Compact only after a complete save.
 export function savePoolReceipt(
@@ -194,25 +206,51 @@ export function savePoolReceipt(
   id: StableId,
   entry: PoolLedger[string],
 ) {
+  const scope = ledgerKey(config)
   try {
     const store = storage()
-    if (!store) return false
-    store.setItem(ledgerKey(config) + '.' + id, JSON.stringify(entry))
+    if (!store) throw new Error('Pool storage unavailable.')
+    const key = scope + '.' + id
+    const raw = store.getItem(key)
+    const previous = raw ? (JSON.parse(raw) as PoolLedger[string]) : undefined
+    if (
+      previous?.withdrawal &&
+      (!entry.withdrawal ||
+        (entry.remoteRevision ?? 0) < (previous.remoteRevision ?? 0) ||
+        (previous.withdrawal.receipt &&
+          !previous.withdrawal.needsReview &&
+          !entry.withdrawal.receipt))
+    )
+      return false
+    store.setItem(key, JSON.stringify(entry))
+    if (entry.withdrawal) {
+      const pending = unsavedWithdrawals.get(scope)
+      if (pending) {
+        delete pending[id]
+        if (Object.keys(pending).length === 0) unsavedWithdrawals.delete(scope)
+      }
+    }
     return true
   } catch {
+    if (entry.withdrawal) {
+      const pending = unsavedWithdrawals.get(scope) ?? {}
+      pending[id] = entry
+      unsavedWithdrawals.set(scope, pending)
+    }
     return false
   }
 }
 
 /** Per-connection sync state: which Items were agreed with the pool, and as what. */
 export function loadPoolLedger(config: PoolConnectionConfig): PoolLedger {
+  const key = ledgerKey(config)
+  const fallback = unsavedWithdrawals.get(key)
   try {
     const store = storage()
-    if (!store) return {}
-    const key = ledgerKey(config)
+    if (!store) return { ...fallback }
     const raw = store.getItem(key)
     const ledger: PoolLedger = raw ? JSON.parse(raw) : {}
-    if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) return {}
+    if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) return { ...fallback }
     for (const name of Object.keys(store)) {
       if (!name.startsWith(key + '.')) continue
       const id = name.slice(key.length + 1)
@@ -220,12 +258,13 @@ export function loadPoolLedger(config: PoolConnectionConfig): PoolLedger {
       const entry = store.getItem(name)
       if (entry) {
         const pending = JSON.parse(entry) as PoolLedger[string]
-        if (!ledger[id] || pending.syncedAt >= ledger[id].syncedAt) ledger[id] = pending
+        if (pending.withdrawal || !ledger[id] || pending.syncedAt >= ledger[id].syncedAt)
+          ledger[id] = pending
       }
     }
-    return ledger
+    return Object.assign(ledger, fallback)
   } catch {
-    return {}
+    return { ...fallback }
   }
 }
 
@@ -239,6 +278,9 @@ export function savePoolLedger(config: PoolConnectionConfig, ledger: PoolLedger)
       if (!name.startsWith(key + '.')) continue
       const id = name.slice(key.length + 1)
       const pending = store.getItem(name)
+      // Retain withdrawals independently of compaction. An older tab can
+      // finish syncing later and replace the batch with a stale snapshot.
+      if (pending && JSON.parse(pending).withdrawal) continue
       if (
         isStableId(id) &&
         ledger[id] &&

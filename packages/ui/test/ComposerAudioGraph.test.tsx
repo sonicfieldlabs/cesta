@@ -19,6 +19,7 @@ const resume = vi.fn().mockResolvedValue(undefined)
 class FakeAudioContext extends EventTarget {
   state = 'running'
   currentTime = 1
+  sampleRate = 48_000
   destination = {}
   resume = resume
   createBufferSource() {
@@ -42,7 +43,12 @@ class Offline {
     return { duration: 165, length: 8000, numberOfChannels: 1 }
   }
   async startRendering() {
-    return { duration: 180, numberOfChannels: 2, getChannelData: () => new Float32Array(2) }
+    return {
+      duration: 180,
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+      getChannelData: () => new Float32Array(2),
+    }
   }
 }
 beforeEach(() => {

@@ -16,7 +16,13 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import type { BrowserStorageReport, PoolSyncContext, QuarantinedRecord } from '@cesta/client'
-import { CESTA_SCHEMA_VERSION, type Item, type Locale, type Project } from '@cesta/domain'
+import {
+  CESTA_SCHEMA_VERSION,
+  type Item,
+  type Locale,
+  type Project,
+  type StableId,
+} from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { readStoredTheme, storeTheme, type ThemePreference } from '../../theme.js'
 import { BirdnetSettingsSection } from '../bioacoustics/BirdnetSettingsSection.js'
@@ -61,6 +67,7 @@ export interface SettingsViewProps {
   /** Local Projects the Shared Pool connection can map to the pool Project. */
   projects?: readonly Pick<Project, 'id' | 'title'>[]
   poolSyncContext?: Omit<PoolSyncContext, 'localProjectId'>
+  onReadPoolItem?: (id: StableId) => Promise<Item | null>
   /** Persist an Item coming from the Shared Pool: create it when `expectedRevision` is null. */
   onSavePoolItem?: (item: Item, expectedRevision: number | null) => Promise<Item>
   /** Browser profile only: persistence state and usage, when the Storage API reports them. */
@@ -94,6 +101,7 @@ export function SettingsView({
   defaultDisplayName,
   projects,
   poolSyncContext,
+  onReadPoolItem,
   onSavePoolItem,
   browserStorage,
   onRequestPersistentStorage,
@@ -426,6 +434,7 @@ export function SettingsView({
         defaultDisplayName={defaultDisplayName}
         {...(projects ? { projects } : {})}
         {...(poolSyncContext ? { syncContext: poolSyncContext } : {})}
+        onReadLocalItem={onReadPoolItem}
         {...(onSavePoolItem ? { onSaveLocalItem: onSavePoolItem } : {})}
       />
 

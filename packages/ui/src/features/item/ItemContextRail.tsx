@@ -30,6 +30,7 @@ export interface ItemContextRailProps {
   ownerUserId: StableId
   onOwnerChange: (nextOwnerId: StableId) => void
   visibility: Item['visibility']
+  audienceSource?: 'entered' | 'inherited'
   onVisibilityChange: (nextVisibility: Item['visibility']) => void
   consentStatus: Item['rights']['consentStatus']
   onConsentStatusChange: (nextStatus: Item['rights']['consentStatus']) => void
@@ -54,6 +55,7 @@ export function ItemContextRail({
   ownerUserId,
   onOwnerChange,
   visibility,
+  audienceSource,
   onVisibilityChange,
   consentStatus,
   onConsentStatusChange,
@@ -77,7 +79,16 @@ export function ItemContextRail({
           ))}
         </select>
       </ContextField>
-      <ContextField label={translate(locale, 'activity')} source={translate(locale, 'inherited')}>
+      <ContextField
+        label={translate(locale, 'activity')}
+        source={translate(
+          locale,
+          activityId !== (item.activityId ?? '') ||
+            item.provenance['/activityId']?.source === 'user'
+            ? 'entered'
+            : 'inherited',
+        )}
+      >
         <select value={activityId} onChange={(event) => onActivityChange(event.target.value)}>
           <option value="">—</option>
           {activities
@@ -133,11 +144,12 @@ export function ItemContextRail({
         label={translate(locale, 'visibility')}
         source={translate(
           locale,
-          item.provenance['/visibility']?.source === 'user'
-            ? 'entered'
-            : item.provenance['/visibility']?.source === 'detected'
-              ? 'detected'
-              : 'inherited',
+          audienceSource ??
+            (item.provenance['/visibility']?.source === 'user'
+              ? 'entered'
+              : item.provenance['/visibility']?.source === 'detected'
+                ? 'detected'
+                : 'inherited'),
         )}
       >
         <select

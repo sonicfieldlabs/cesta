@@ -14,6 +14,11 @@ import { createEphemeralWorkstationState, PROJECT_BUNDLE_LIMITS } from '../../ap
 import { downloadBytes } from '../../cestaAppHelpers.js'
 import { readBlobBytes } from '../projects/bundlePayloads.js'
 import { listStoredTakes } from '../recorder/takeStore.js'
+import { CUSTOM_EXERCISES_STORAGE_KEY } from '../study/customExercisesStore.js'
+import { exerciseRecovery } from '../study/exerciseRecovery.js'
+import { RecordRecovery } from '../workstation/RecordRecovery.js'
+import { describeContextIssue } from '../workstation/sidecarImport.js'
+import { ExerciseRecovery } from './ExerciseRecovery.js'
 import {
   createBrowserBackup,
   mediaReferences,
@@ -42,6 +47,8 @@ export function RecoveryPanel() {
     workstationState,
     locale,
     workspace,
+    projects,
+    activities,
     effectiveUsers,
     attachNativeFileToItem,
     updateWorkstationNote,
@@ -80,6 +87,11 @@ export function RecoveryPanel() {
   }, [state, native, tick, items])
   if (!scope || !state) return null
   const copies = recoveryCopies(scope)
+  const exercises = exerciseRecovery()
+  const contextIssues = items.flatMap((item) => {
+    const issue = describeContextIssue(item, workspace.id, projects, activities, locale)
+    return issue ? [`${item.title} (${item.id}) · ${issue}`] : []
+  })
   const restoring = !native && restoreInProgress(scope)
   const partial = restoring || (!native && resetInProgress(scope))
   const currentTarget = () => ({
@@ -149,7 +161,7 @@ export function RecoveryPanel() {
       canonicalJson(value!.activities) !== canonicalJson(initialActivities) ||
       canonicalJson(value!.projectTemplates) !== canonicalJson(defaultProjectTemplates) ||
       serializeWorkstationState(source) !== value!.workstation ||
-      window.localStorage.getItem('cesta.study.customExercises.v1')
+      window.localStorage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) !== null
     )
       throw new Error(t('cleanProfile'))
     if (file.size > PROJECT_BUNDLE_LIMITS.maxArchiveBytes) throw new Error(t('verifyFailed'))
@@ -398,6 +410,23 @@ export function RecoveryPanel() {
           ))}
         </div>
       )}
+      {contextIssues.length > 0 && (
+        <div className="record-recovery">
+          {contextIssues.map((issue) => (
+            <p key={issue} role="alert">
+              {issue}
+            </p>
+          ))}
+          <RecordRecovery locale={locale} repository={repository} state={state} />
+        </div>
+      )}
+      <ExerciseRecovery
+        locale={locale}
+        scope={scope}
+        recovery={exercises}
+        disabled={busy || partial}
+        run={run}
+      />
       <p>{t(native ? 'nativeBackupGuide' : 'backupContents')}</p>
       {canReplace && (
         <details className="backup-steps">
@@ -428,7 +457,7 @@ export function RecoveryPanel() {
           button('retryCleanup', () => drainMediaCleanup(state, repository, scope))}
         {canReplace && (
           <>
-            {button('verifyBackup', backup, !ready || partial)}
+            {button('verifyBackup', backup, !ready || partial || !exercises || !!exercises.damaged)}
             <label className="field">
               {t('restoreBackup')}
               <input

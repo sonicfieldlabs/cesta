@@ -9,6 +9,8 @@ import {
 } from '@cesta/domain'
 import { cloneSeedItems, seedProjects, seedUsers, seedWorkspace } from '@cesta/testing'
 import { birdnetWeek, createMonoResampler } from '../src/features/bioacoustics/birdnetLogic.js'
+import { translate } from '@cesta/i18n'
+import { createEmptyScore } from '../src/features/composer/composerHelpers.js'
 import { ComposerView } from '../src/features/composer/ComposerView.js'
 import { mixScore } from '../src/features/composer/scoreClock.js'
 import { createDefaultEq, createEqAudioChain } from '../src/features/item/audioEq.js'
@@ -261,6 +263,7 @@ describe('Phase 2 audio, DSP, recorder, and composer refinements', () => {
       async startRendering() {
         return {
           length: channelData.length,
+          sampleRate: 48_000,
           numberOfChannels: 1,
           getChannelData: () => channelData,
         }
@@ -294,18 +297,73 @@ describe('Phase 2 audio, DSP, recorder, and composer refinements', () => {
     const out = mixed.getChannelData(0)
     const start = Math.round(0.2 * 48_000)
     const end = Math.round(0.6 * 48_000)
-    // Before silence: untouched 1.0
-    expect(out[start - 1]).toBe(1)
-    // First sample of ramp tapers smoothly (near 1.0, strictly between 0 and 1)
-    expect(out[start]!).toBeGreaterThan(0.95)
-    expect(out[start]!).toBeLessThan(1)
-    // Interior of coded silence is exact digital zero
-    expect(out[Math.floor((start + end) / 2)]).toBe(0)
-    // Exiting silence ramps smoothly back toward 1.0
-    expect(out[end - 1]!).toBeGreaterThan(0.95)
-    expect(out[end - 1]!).toBeLessThan(1)
-    expect(out[end]).toBe(1)
+    const ramp = 144
+    expect(out[start - ramp - 1]).toBe(1)
+    expect(out[end + ramp]).toBe(1)
+    expect(out.subarray(start, end).every((value) => value === 0)).toBe(true)
+    for (let n = 1; n <= ramp; n++) {
+      const gain = 0.5 * (1 - Math.cos((Math.PI * n) / (ramp + 1)))
+      expect(out[start - n]).toBeCloseTo(gain, 6)
+      expect(out[end + n - 1]).toBeCloseTo(gain, 6)
+    }
   })
+
+  it.each(['en', 'es'] as const)(
+    'labels both score formats and keeps keyboard focus while packing in %s',
+    async (locale) => {
+      const user = userEvent.setup()
+      const score = createEmptyScore([], seedProjects, locale, 1)
+      score.title = 'Synthetic ports'
+      const filenames: string[] = []
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        filenames.push(this.download)
+      })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      let finish!: (bytes: Uint8Array) => void
+      const pack = vi.fn(
+        () =>
+          new Promise<Uint8Array>((resolve) => {
+            finish = resolve
+          }),
+      )
+      render(
+        <ComposerView
+          locale={locale}
+          items={[]}
+          projects={seedProjects}
+          scores={[score]}
+          notes={[]}
+          mediaBaseUrl="/demo"
+          onOpenItem={vi.fn()}
+          onPackage={pack}
+        />,
+      )
+      const json = screen.getByRole('button', { name: translate(locale, 'scoreReferences') })
+      const zip = screen.getByRole('button', { name: translate(locale, 'scorePortable') })
+      for (const button of [json, zip]) {
+        expect(button.textContent).toBeTruthy()
+        expect(button.querySelector('svg')).not.toBeNull()
+      }
+      json.focus()
+      await user.keyboard('{Enter}{Tab}')
+      expect(zip).toHaveFocus()
+      await user.keyboard('{Enter}{Enter}')
+      expect(pack).toHaveBeenCalledOnce()
+      expect(zip).toHaveFocus()
+      expect(zip).toHaveAttribute('aria-busy', 'true')
+      finish(new Uint8Array([1, 2, 3]))
+      await waitFor(() =>
+        expect(filenames).toEqual([
+          'synthetic-ports.cesta-score.json',
+          'private-synthetic-ports.cesta-score.zip',
+        ]),
+      )
+      expect(zip).toHaveFocus()
+      expect(zip).not.toHaveAttribute('aria-busy')
+    },
+  )
 
   it('handles Delete shortcut on focused coded silence buttons in ComposerView', async () => {
     const user = userEvent.setup()

@@ -1,12 +1,14 @@
 import type {
   Activity,
   Item,
+  Locale,
   Project,
   StableId,
   Workspace,
   WorkstationNote,
   ListeningScore,
 } from '@cesta/domain'
+import { translate } from '@cesta/i18n'
 
 /** Keep archival references navigable when migrating Items saved before context was durable. */
 export function recoverReferencedContext(
@@ -16,6 +18,7 @@ export function recoverReferencedContext(
   projects: readonly Project[],
   activities: readonly Activity[],
   workspace: Workspace,
+  locale: Locale = workspace.defaultLanguage,
 ): { projects: Project[]; activities: Activity[]; recoveredCount: number } {
   const nextProjects = [...projects]
   const nextActivities = [...activities]
@@ -55,7 +58,12 @@ export function recoverReferencedContext(
     const existingProject = activityProjects.get(item.activityId)
     if (existingProject && existingProject !== item.projectId) {
       throw new Error(
-        `Activity ${item.activityId} is referenced by multiple Projects; source data was preserved.`,
+        translate(locale, 'archiveActivityConflict', {
+          activity: item.activityId,
+          project: item.projectId,
+          owner: existingProject,
+          item: item.id,
+        }),
       )
     }
     if (existingProject) continue

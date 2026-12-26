@@ -31,6 +31,8 @@ import type {
 } from '@cesta/domain'
 import { getLocalizedText, translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
+import { useFormDraft } from '../../components/draftGuard.js'
+import { audioImportRequest } from './importRights.js'
 import { formatBytes } from '../../utils.js'
 
 interface ImportAudioDrawerProps {
@@ -86,8 +88,13 @@ export function ImportAudioDrawer({
   const [failures, setFailures] = useState<BatchIngestFailure[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  // Escape must not abandon a running batch mid-progress.
-  const drawerRef = useModalFocusTrap<HTMLElement>(true, busy ? () => undefined : onClose)
+  const completed = results.length > 0 || failures.length > 0
+  const prepared =
+    failures.length > 0 ||
+    (!completed &&
+      Boolean(candidates.length || activityId || projectId !== (projects[0]?.id ?? '')))
+  const draft = useFormDraft(locale, prepared, onClose, busy)
+  const drawerRef = useModalFocusTrap<HTMLElement>(true, draft.close)
 
   useEffect(() => {
     let active = true
@@ -105,8 +112,7 @@ export function ImportAudioDrawer({
   }, [controller])
 
   const availableActivities = activities.filter((activity) => activity.projectId === projectId)
-  const selectedActivity = activities.find((activity) => activity.id === activityId)
-  const completed = results.length > 0 || failures.length > 0
+  const selectedActivity = availableActivities.find((activity) => activity.id === activityId)
   const warningList = useMemo(
     () => [...new Set(results.flatMap((result) => result.warnings))],
     [results],
@@ -114,10 +120,14 @@ export function ImportAudioDrawer({
   const percent = completed && !busy ? 100 : (progress?.overallPercent ?? 0)
 
   async function chooseLibrary() {
+    if (!draft.canLeave()) return
     setError('')
     try {
       const status = await controller.chooseLibraryFolder()
       if (!status) return
+      acceptCandidates([])
+      setActivityId('')
+      setSelectedProjectId('')
       setLibrary(status)
       await onLibraryChanged()
     } catch (caught) {
@@ -141,7 +151,7 @@ export function ImportAudioDrawer({
     setError('')
     try {
       const selected = await controller.chooseAudioFile()
-      if (selected) acceptCandidates([selected])
+      if (selected && (!candidates.length || draft.canLeave())) acceptCandidates([selected])
     } catch (caught) {
       setError(messageFor(caught))
     }
@@ -151,7 +161,7 @@ export function ImportAudioDrawer({
     setError('')
     try {
       const selected = await controller.chooseAudioFolder()
-      if (selected) acceptCandidates(selected)
+      if (selected && (!candidates.length || draft.canLeave())) acceptCandidates(selected)
     } catch (caught) {
       setError(messageFor(caught))
     }
@@ -159,28 +169,24 @@ export function ImportAudioDrawer({
 
   function requestFor(candidate: ImportCandidate): IngestRequest {
     if (!projectId) throw new Error(translate(locale, 'projectAndProfileRequired'))
-    const inherited = selectedActivity?.defaultRights
-    return {
-      sourcePath: candidate.path,
-      workspaceId: workspace.id,
-      projectId,
-      ...(activityId ? { activityId } : {}),
-      ownerUserId: currentUser.id,
-      createdByUserId: currentUser.id,
-      recordistActorId: currentUser.actorId,
-      title: titles[candidate.path]?.trim() || humanizeFilename(candidate.name),
-      language: locale,
-      visibility: defaults.visibility,
-      rights: {
-        rightsHolder: inherited?.rightsHolder ?? currentUser.displayName,
-        license: inherited?.license ?? 'all-rights-reserved',
-        consentStatus: inherited?.consentStatus ?? 'unknown',
-        sensitivity: inherited?.sensitivity ?? 'normal',
-        publicationAllowed: inherited?.publicationAllowed ?? false,
-        machineProcessingAllowed: inherited?.machineProcessingAllowed ?? false,
-        publicLocationPolicy: defaults.publicLocationPolicy,
+    if (activityId && !selectedActivity) throw new Error(translate(locale, 'missingImportActivity'))
+    return audioImportRequest(
+      {
+        sourcePath: candidate.path,
+        workspaceId: workspace.id,
+        projectId,
+        ...(activityId ? { activityId } : {}),
+        ownerUserId: currentUser.id,
+        createdByUserId: currentUser.id,
+        recordistActorId: currentUser.actorId,
+        title: titles[candidate.path]?.trim() || humanizeFilename(candidate.name),
+        language: locale,
+        visibility: defaults.visibility,
       },
-    }
+      currentUser.displayName,
+      defaults.publicLocationPolicy,
+      selectedActivity,
+    )
   }
 
   async function runImport(selected: ImportCandidate[]) {
@@ -214,6 +220,7 @@ export function ImportAudioDrawer({
     <div className="import-drawer-backdrop" role="presentation">
       <aside
         ref={drawerRef}
+        onFocusCapture={draft.rememberField}
         className="import-drawer import-drawer--batch"
         role="dialog"
         aria-modal="true"
@@ -234,7 +241,7 @@ export function ImportAudioDrawer({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={draft.close}
             aria-label={translate(locale, 'closeImport')}
             disabled={busy}
           >
@@ -316,6 +323,11 @@ export function ImportAudioDrawer({
                       </span>
                       <input
                         aria-label={`${translate(locale, 'titleFor')} ${candidate.name}`}
+                        disabled={
+                          busy ||
+                          (completed &&
+                            !failures.some((failure) => failure.candidate.path === candidate.path))
+                        }
                         value={titles[candidate.path] ?? ''}
                         onChange={(event) =>
                           setTitles((current) => ({
@@ -344,6 +356,7 @@ export function ImportAudioDrawer({
                 <span>{translate(locale, 'project')}</span>
                 <select
                   value={projectId}
+                  disabled={busy || (completed && !failures.length)}
                   onChange={(event) => {
                     setSelectedProjectId(event.target.value as StableId)
                     setActivityId('')
@@ -360,6 +373,7 @@ export function ImportAudioDrawer({
                 <span>{translate(locale, 'activityWalk')}</span>
                 <select
                   value={activityId}
+                  disabled={busy || (completed && !failures.length)}
                   onChange={(event) => setActivityId(event.target.value as StableId | '')}
                 >
                   <option value="">{translate(locale, 'none')}</option>
@@ -388,6 +402,7 @@ export function ImportAudioDrawer({
                 ),
               })}
             </small>
+            <small className="field field--wide">{translate(locale, 'importRightsReview')}</small>
             {selectedActivity && (
               <div className="inheritance-summary">
                 <strong>{getLocalizedText(selectedActivity.title, locale)}</strong>
@@ -481,17 +496,32 @@ export function ImportAudioDrawer({
                 <button
                   className="button button--quiet"
                   type="button"
-                  onClick={() => onOpenItem(results[0]!.itemId)}
+                  onClick={() => {
+                    if (draft.canLeave()) onOpenItem(results[0]!.itemId)
+                  }}
+                  disabled={busy}
                 >
                   {translate(locale, 'openItem')}
                 </button>
               )}
               {failures.length > 0 ? (
-                <button className="button button--primary" type="button" onClick={onReviewInbox}>
+                <button
+                  className="button button--primary"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (draft.canLeave()) onReviewInbox()
+                  }}
+                >
                   {translate(locale, 'reviewExceptions')}
                 </button>
               ) : (
-                <button className="button button--primary" type="button" onClick={onClose}>
+                <button
+                  className="button button--primary"
+                  type="button"
+                  disabled={busy}
+                  onClick={draft.close}
+                >
                   {translate(locale, 'close')}
                 </button>
               )}
@@ -501,10 +531,10 @@ export function ImportAudioDrawer({
               <button
                 className="button button--quiet"
                 type="button"
-                onClick={onClose}
+                onClick={draft.close}
                 disabled={busy}
               >
-                {translate(locale, 'cancel')}
+                {translate(locale, prepared ? 'discardDraft' : 'cancel')}
               </button>
               <button
                 className="button button--primary"

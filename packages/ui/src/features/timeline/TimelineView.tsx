@@ -117,7 +117,10 @@ const TimelineEntry = memo(function TimelineEntry({
           {row.uncertain ? ' · ' + translate(locale, 'timelineUnconfirmed') : ''}
         </span>
         <span>
-          {primaryPlace(item)} · {translate(locale, deriveItemKind(item) ?? 'draft')}
+          {row.role
+            ? translate(locale, row.role) + ' · ' + (row.place || translate(locale, 'unknown'))
+            : primaryPlace(item)}{' '}
+          · {translate(locale, deriveItemKind(item) ?? 'draft')}
         </span>
       </button>
       <StatusLabel status={item.status} locale={locale} />
@@ -131,6 +134,7 @@ function timelineRows(item: Item, events: boolean) {
     key: string,
     source: 'captureDate' | 'listeningDate' | 'timelineMetadata' | 'timelineFallback',
     date?: { utc?: string; local?: string; timeZone?: string; confirmed: boolean },
+    locationId?: StableId,
     label?: string,
   ) {
     const time = Date.parse(date?.utc ?? '')
@@ -138,6 +142,15 @@ function timelineRows(item: Item, events: boolean) {
       item,
       key: item.id + '/' + key,
       source,
+      role: events
+        ? source === 'captureDate'
+          ? ('capturePlace' as const)
+          : ('listeningPlace' as const)
+        : undefined,
+      place:
+        events && locationId
+          ? item.locations.find((location) => location.id === locationId)?.label?.trim()
+          : undefined,
       label,
       zone: date?.timeZone,
       local: date?.local,
@@ -146,9 +159,11 @@ function timelineRows(item: Item, events: boolean) {
       time: Number.isFinite(time) ? time : -Infinity,
     }
   }
-  const captures = item.captureEvents.map((e) => row(e.id, 'captureDate', e.startedAt))
+  const captures = item.captureEvents.map((e) =>
+    row(e.id, 'captureDate', e.startedAt, e.locationId),
+  )
   const listenings = currentListeningRecords(item).map((e) =>
-    row(e.id, 'listeningDate', e.listenedAt, e.title),
+    row(e.id, 'listeningDate', e.listenedAt, e.locationId, e.title),
   )
   if (events) return [...captures, ...listenings]
   const metadata = item.audioAssets.map((e) => row(e.id, 'timelineMetadata', e.embeddedCreatedAt))

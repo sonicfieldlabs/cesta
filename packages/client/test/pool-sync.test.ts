@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import 'fake-indexeddb/auto'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStableId, updateItem, type Item, type Location, type StableId } from '@cesta/domain'
 import { serializeItemSidecar } from '@cesta/export'
 import {
@@ -13,10 +14,14 @@ import {
   HttpPoolSyncTransport,
   PoolRequestError,
   InMemoryItemRepository,
+  IndexedDbItemRepository,
+  closePooledDatabase,
   isFullPoolItem,
   isLocalNetworkHost,
   normalizeServerUrl,
   poolPayloadFor,
+  poolConflictValues,
+  withdrawPoolCopy,
   resolvePoolConflict,
   syncItemsWithPool,
   type PoolConnectionConfig,
@@ -24,6 +29,7 @@ import {
   type PoolRemoteRecord,
   type PoolSyncSummary,
   type PoolSyncTransport,
+  type SyncItemsOptions,
   type UpsertPoolItemRequest,
 } from '../src/index.js'
 
@@ -105,7 +111,8 @@ interface Device {
   ledger: PoolLedger
   ownerUserId: StableId
   sync(options?: {
-    includePrivate?: boolean
+    confirmUploads?: SyncItemsOptions['confirmUploads']
+    readLocalItem?: SyncItemsOptions['readLocalItem']
     onReceipt?: (id: StableId, entry: PoolLedger[string]) => void
   }): Promise<PoolSyncSummary>
   items(): Promise<Item[]>
@@ -312,7 +319,7 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
     }
   })
 
-  it('sends only public geometry by default and keeps private visibility when asked to push', async () => {
+  it('sends only generalized geometry by default and never sends private Items', async () => {
     const ana = await joinDevice('Ana')
     const ben = await joinDevice('Ben')
     const hidden = exactLocation({ privacy: 'hidden', label: 'Home' })
@@ -320,7 +327,7 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
     const garden = await addLocalItem(ana, 'Garden', { location: hidden })
     const diary = await addLocalItem(ana, 'Diary', { visibility: 'private' })
 
-    expect(await ana.sync({ includePrivate: true })).toMatchObject({ pushed: 3, errors: [] })
+    expect(await ana.sync()).toMatchObject({ pushed: 2, skippedPrivate: 1, errors: [] })
 
     const stored = await serverItem(bells.id)
     const location = stored.locations[0]!
@@ -331,7 +338,7 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
     expect(location.publicGeometry?.type).toBe('Polygon')
     expect(location.id).toBe((await ana.repository.get(bells.id))!.locations[0]!.id)
     expect((await serverItem(garden.id)).locations).toEqual([])
-    expect((await serverItem(diary.id)).visibility).toBe('private')
+    await expect(serverItem(diary.id)).rejects.toMatchObject({ statusCode: 404 })
 
     await ben.sync()
     const benTitles = (await ben.items()).map((item) => item.title)
@@ -350,7 +357,7 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
       errors: [],
       conflicts: [],
     })
-    expect((await serverItem(diary.id)).locations[0]?.geometry).toBeUndefined()
+    await expect(serverItem(diary.id)).rejects.toMatchObject({ statusCode: 404 })
     const shared = (await serverItem(bells.id)).locations[0]!
     expect(shared.geometry).toEqual({ type: 'Point', coordinates: [-74.0721, 4.711] })
     expect(shared.notes).toBe('Neighbour asked not to be named.')
@@ -491,6 +498,411 @@ describe('Shared Pool sync (decision D4: one id on both sides)', () => {
       coordinates: [-74.0721, 4.711],
     })
     expect(stored.locations[0]!.notes).toBe('Neighbour asked not to be named.')
+  })
+
+  it.each([false, true])(
+    'merges places by id through a sidecar reload and reviews removals (exact %s)',
+    async (shareExactLocations) => {
+      const ana = await joinDevice('Ana', { shareExactLocations })
+      const first = exactLocation({ altitudeM: 91 })
+      const hidden = exactLocation({ privacy: 'hidden', notes: 'Synthetic hidden note' })
+      const item = await addLocalItem(ana, 'Two banks', { location: first })
+      await editLocal(ana, item.id, { locations: [first, hidden] })
+      await ana.sync()
+      const remote = await serverItem(item.id)
+      const extra = exactLocation({ notes: 'Synthetic new place' })
+      const updated = { ...remote.locations[0]!, source: 'manual' as const }
+      const added = await workflow.upsertPoolItem(coordinator, item.id, {
+        projectId: project.id,
+        expectedRevision: remote.revision,
+        ...poolPayloadFor(
+          { ...remote, locations: [extra, updated, ...remote.locations.slice(1)] },
+          { shareExactLocations },
+        ),
+      })
+      expect(await ana.sync()).toMatchObject({ pulled: 1, conflicts: [], errors: [] })
+      const reloaded = await new InMemoryItemRepository([]).importSidecar(
+        serializeItemSidecar((await ana.repository.get(item.id))!),
+      )
+      expect(reloaded.locations.map((place) => place.id)).toEqual([extra.id, first.id, hidden.id])
+      expect(reloaded.locations[1]).toMatchObject({
+        notes: first.notes,
+        geometry: first.geometry,
+        accuracyM: first.accuracyM,
+        altitudeM: first.altitudeM,
+        label: first.label,
+        source: 'manual',
+      })
+      expect(reloaded.locations[2]?.notes).toBe(hidden.notes)
+      expect(await ana.sync()).toMatchObject({ unchanged: 1, errors: [] })
+
+      const attempt = vi.spyOn(transport, 'upsertItem')
+      await editLocal(ana, item.id, { title: 'Two updated banks' })
+      expect(await ana.sync()).toMatchObject({ pushed: 1, errors: [] })
+      expect(attempt.mock.calls[0]![2]).toMatchObject({ locations: [], locationMode: 'preserve' })
+      expect(JSON.stringify(attempt.mock.calls[0]![2])).not.toMatch(
+        /Neighbour|hidden note|-74.0721/,
+      )
+      const latest = await serverItem(item.id)
+      await workflow.upsertPoolItem(coordinator, item.id, {
+        projectId: project.id,
+        expectedRevision: latest.revision,
+        ...poolPayloadFor(
+          { ...latest, locations: added.item.locations.filter((place) => place.id !== first.id) },
+          { shareExactLocations },
+        ),
+      })
+      const { conflicts, errors } = await ana.sync()
+      expect(errors).toEqual([])
+      expect(conflicts[0]?.fields).toEqual(['locations'])
+      expect((await ana.repository.get(item.id))?.locations[1]).toMatchObject({
+        notes: first.notes,
+        geometry: first.geometry,
+      })
+      expect(attempt).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('keeps a local note through a projected pull, an IndexedDB restart and an explicit place removal', async () => {
+    const ana = await joinDevice('Ana')
+    const ben = await joinDevice('Ben')
+    const item = await addLocalItem(ana, 'River')
+    await ana.sync()
+    await ben.sync()
+    const name = 'synthetic-pool-' + crypto.randomUUID()
+    const open = () => new IndexedDbItemRepository(name, name, [])
+    let repository = open()
+    const context = {
+      localProjectId: LOCAL_PROJECT,
+      workspaceId: LOCAL_WORKSPACE,
+      ownerUserId: ben.ownerUserId,
+      actorId: ben.ownerUserId,
+    }
+    const sync = async () => {
+      const result = await syncItemsWithPool({
+        transport,
+        config: ben.config,
+        context,
+        localItems: await repository.list(),
+        ledger: ben.ledger,
+        saveLocalItem: (candidate, revision) => repository.save(candidate, revision!),
+        now: clock,
+      })
+      ben.ledger = result.ledger
+      return result
+    }
+    try {
+      const first = (await ben.repository.get(item.id))!
+      const note = 'Synthetic local note'
+      await repository.importSidecar(
+        serializeItemSidecar({ ...first, locations: [{ ...first.locations[0]!, notes: note }] }),
+      )
+      await editLocal(ana, item.id, { locations: [...item.locations, exactLocation()] })
+      await ana.sync()
+      expect(await sync()).toMatchObject({ pulled: 1, conflicts: [], errors: [] })
+      repository.dispose()
+      await closePooledDatabase()
+      repository = open()
+      const restored = (await repository.get(item.id))!
+      expect(restored.locations).toHaveLength(2)
+      expect(restored.locations[0]?.notes).toBe(note)
+      await editLocal(ana, item.id, { locations: [] })
+      await ana.sync()
+      const attempts = vi.spyOn(transport, 'upsertItem')
+      const result = await sync()
+      expect(result.conflicts[0]?.fields).toEqual(['locations'])
+      expect((await repository.get(item.id))?.revision).toBe(restored.revision)
+      const resolution = resolvePoolConflict({
+        conflict: result.conflicts[0]!,
+        local: restored,
+        config: ben.config,
+        entry: ben.ledger[item.id],
+        choice: 'pool',
+        now: clock(),
+        context,
+      })
+      await repository.save(resolution.item!, restored.revision)
+      ben.ledger[item.id] = resolution.entry
+      expect((await repository.get(item.id))?.locations[0]).toMatchObject({
+        notes: note,
+        privacy: 'hidden',
+      })
+      expect(await sync()).toMatchObject({ unchanged: 1, errors: [] })
+      expect(attempts).not.toHaveBeenCalled()
+    } finally {
+      repository.dispose()
+      await closePooledDatabase()
+    }
+  })
+
+  it('reviews coupled fields, applies a mixed resolution and rejects a stale choice', async () => {
+    const ana = await joinDevice('Ana')
+    const item = await addLocalItem(ana, 'Bridge')
+    await ana.sync()
+    const remote = await serverItem(item.id)
+    await workflow.upsertPoolItem(coordinator, item.id, {
+      projectId: project.id,
+      expectedRevision: remote.revision,
+      ...poolPayloadFor(remote, { shareExactLocations: false }),
+      title: 'Bridge on Pool',
+      tags: ['pool'],
+      summary: 'Remote summary',
+      locations: [],
+      rights: { ...remote.rights, publicationAllowed: true },
+    })
+    await editLocal(ana, item.id, {
+      title: 'Bridge here',
+      tags: ['here'],
+      visibility: 'restricted',
+      rights: { ...item.rights, notes: 'Registry text' },
+    })
+    const { conflicts } = await ana.sync()
+    const conflict = conflicts[0]!
+    expect(conflict.fields.sort()).toEqual(['locations', 'rights', 'tags', 'title', 'visibility'])
+    const local = (await ana.repository.get(item.id))!
+    expect(local.summary).toBe('Remote summary')
+    expect(JSON.stringify(poolConflictValues(local))).not.toMatch(
+      /Registry text|Neighbour|-74.0721|east bank/,
+    )
+    const options = {
+      local,
+      conflict,
+      config: ana.config,
+      entry: ana.ledger[item.id],
+      context: {
+        localProjectId: LOCAL_PROJECT,
+        workspaceId: LOCAL_WORKSPACE,
+        actorId: ana.ownerUserId,
+        ownerUserId: ana.ownerUserId,
+      },
+      now: clock(),
+    }
+    expect(() =>
+      resolvePoolConflict({
+        ...options,
+        local: { ...local, revision: local.revision + 1 },
+        choice: 'pool',
+      }),
+    ).toThrow()
+    expect(() =>
+      resolvePoolConflict({
+        ...options,
+        choice: {
+          title: 'pool',
+          tags: 'local',
+          visibility: 'local',
+          rights: 'pool',
+          locations: 'local',
+        },
+      }),
+    ).toThrow()
+    const resolved = resolvePoolConflict({
+      ...options,
+      choice: {
+        title: 'pool',
+        tags: 'local',
+        visibility: 'local',
+        rights: 'local',
+        locations: 'local',
+      },
+    })
+    const saved = await ana.repository.save(resolved.item!, local.revision)
+    ana.ledger[item.id] = resolved.entry
+    expect(saved).toMatchObject({
+      title: 'Bridge on Pool',
+      tags: ['here'],
+      visibility: 'restricted',
+      rights: { publicationAllowed: false, notes: 'Registry text' },
+    })
+    expect(saved.locations[0]?.notes).toEqual(item.locations[0]!.notes)
+    const attempt = vi.spyOn(transport, 'upsertItem')
+    expect(await ana.sync()).toMatchObject({ pushed: 1, errors: [], conflicts: [] })
+    expect(JSON.stringify(attempt.mock.calls[0]![2])).not.toMatch(
+      /Registry text|Neighbour|-74.0721|east bank/,
+    )
+    expect(await ana.sync()).toMatchObject({ unchanged: 1, errors: [] })
+  })
+
+  it.each([
+    'administrator',
+    'coordinator',
+    'cataloger',
+    'facilitator',
+    'contributor',
+    'viewer',
+    'unknown',
+  ])('gates new and matched writes, even rejected attempts, for %s', async (role) => {
+    const ana = await joinDevice('Ana')
+    const shared = await addLocalItem(ana, 'Shared')
+    const archived = await addLocalItem(ana, 'Archived')
+    const privateItem = await addLocalItem(ana, 'Private')
+    const newItem = await addLocalItem(ana, 'New')
+    const remote = [shared, archived, privateItem].map((item) => ({
+      ...item,
+      ownerUserId: ana.config.userId!,
+      projectId: project.id,
+    }))
+    vi.spyOn(transport, 'listRemoteItems').mockResolvedValue(remote)
+    const writes = vi
+      .spyOn(transport, 'upsertItem')
+      .mockRejectedValue(new PoolRequestError('Rejected', 403))
+    const base = await syncItemsWithPool({
+      transport,
+      config: ana.config,
+      ledger: {},
+      localItems: [shared, archived, privateItem],
+      context: {
+        localProjectId: LOCAL_PROJECT,
+        workspaceId: LOCAL_WORKSPACE,
+        ownerUserId: ana.ownerUserId,
+        actorId: ana.ownerUserId,
+      },
+      saveLocalItem: async (item) => item,
+    })
+    ana.ledger = base.ledger
+    ana.config.role = role
+    await editLocal(ana, shared.id, { title: 'Edited shared' })
+    await editLocal(ana, privateItem.id, { visibility: 'private' })
+    const review = vi.fn<NonNullable<SyncItemsOptions['confirmUploads']>>(async () => true)
+    const items = (await ana.items()).map((item) =>
+      item.id === archived.id ? { ...item, status: 'archived' as const } : item,
+    )
+    vi.spyOn(ana.repository, 'list').mockResolvedValue([
+      ...items,
+      { ...archived, id: createStableId(), status: 'archived' },
+      { ...privateItem, id: createStableId(), visibility: 'private' },
+    ])
+    const summary = await ana.sync({ confirmUploads: review })
+    const mayWrite = !['viewer', 'unknown'].includes(role)
+    expect(writes.mock.calls.map((call) => call[1]).sort()).toEqual(
+      mayWrite ? [shared.id, newItem.id].sort() : [],
+    )
+    expect(review).toHaveBeenCalledTimes(mayWrite ? 1 : 0)
+    expect(summary.errors).toHaveLength(mayWrite ? 2 : 0)
+    if (mayWrite)
+      expect(review.mock.calls[0]![0].map(({ request }) => request)).toEqual(
+        writes.mock.calls.map(([config, , payload, expectedRevision]) => ({
+          projectId: config.projectId,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          ...payload,
+        })),
+      )
+  })
+
+  it('cancels before sending, then rechecks the reviewed local revision', async () => {
+    const ana = await joinDevice('Ana')
+    const item = await addLocalItem(ana, 'Pending')
+    const writes = vi.spyOn(transport, 'upsertItem')
+    expect(await ana.sync({ confirmUploads: async () => false })).toMatchObject({
+      keptLocal: 1,
+      pushed: 0,
+    })
+    expect(
+      await ana.sync({
+        confirmUploads: async () => {
+          await editLocal(ana, item.id, { visibility: 'private' })
+          return true
+        },
+        readLocalItem: (id) => ana.repository.get(id),
+      }),
+    ).toMatchObject({ keptLocal: 1, pushed: 0 })
+    expect(writes).not.toHaveBeenCalled()
+    expect(ana.ledger[item.id]).toBeUndefined()
+  })
+
+  it('does not attempt an upload to a copy withdrawn while the preview was open', async () => {
+    const ana = await joinDevice('Ana')
+    const item = await addLocalItem(ana, 'Before withdrawal')
+    await ana.sync()
+    const attempts = vi.spyOn(transport, 'upsertItem')
+    await editLocal(ana, item.id, { title: 'Pending local edit' })
+    const result = await ana.sync({
+      confirmUploads: async ([upload]) => {
+        await workflow.withdrawPoolItem(
+          coordinator,
+          item.id,
+          project.id,
+          upload!.request.expectedRevision!,
+        )
+        return true
+      },
+    })
+    expect(result).toMatchObject({ keptLocal: 1, pushed: 0 })
+    expect(attempts).not.toHaveBeenCalled()
+    expect(await ana.sync()).toMatchObject({ keptLocal: 1, pushed: 0, conflicts: [] })
+  })
+
+  it('checks viewer denial independently in the hosted workflow', async () => {
+    const ana = await joinDevice('Ana')
+    const principal = await workflow.authenticate('Bearer ' + ana.config.sessionToken)
+    const item = await addLocalItem(ana, 'Read only')
+    store.seedMembership(principal, {
+      userId: principal.userId,
+      role: 'viewer',
+      projectId: project.id,
+      createdAt: clock().toISOString(),
+    })
+    await expect(
+      workflow.upsertPoolItem(principal, item.id, {
+        projectId: project.id,
+        ...poolPayloadFor(item, { shareExactLocations: false }),
+      }),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'item_create_forbidden' })
+  })
+
+  it('reconciles a stale withdrawal and lost response, then leaves the private server copy alone', async () => {
+    const ana = await joinDevice('Ana')
+    const item = await addLocalItem(ana, 'Restricted copy')
+    await ana.sync()
+    const current = await serverItem(item.id)
+    const changed = await workflow.upsertPoolItem(coordinator, item.id, {
+      projectId: project.id,
+      expectedRevision: current.revision,
+      ...poolPayloadFor(current, { shareExactLocations: false }),
+      title: 'Newer server revision',
+    })
+    const withdrawItem = vi.fn<NonNullable<PoolSyncTransport['withdrawItem']>>(
+      async (_config, id, revision) => {
+        if (revision !== changed.item.revision) throw new PoolRequestError('Conflict', 409)
+        await workflow.withdrawPoolItem(coordinator, id, project.id, revision)
+        throw new PoolRequestError('Connection lost', 0, 'network')
+      },
+    )
+    const options = {
+      config: ana.config,
+      id: item.id,
+      entry: ana.ledger[item.id]!,
+      transport: Object.assign(transport, { withdrawItem }),
+      now: clock,
+      saveReceipt: (entry: PoolLedger[string]) => {
+        ana.ledger[item.id] = wire(entry)
+      },
+    }
+    await withdrawPoolCopy(options)
+    const withdrawn = await serverItem(item.id)
+    expect(withdrawn).toMatchObject({
+      status: 'draft',
+      visibility: 'private',
+      rights: { publicationAllowed: false },
+    })
+    await expect(workflow.getPublicItem(item.id)).rejects.toMatchObject({ statusCode: 404 })
+    const entry = ana.ledger[item.id]!
+    expect(entry).toMatchObject({
+      remoteRevision: withdrawn.revision,
+      withdrawal: {
+        requestedRevision: current.revision,
+        appliedRevision: changed.item.revision,
+        receipt: { revision: withdrawn.revision, withdrawnAt: withdrawn.updatedAt },
+      },
+    })
+    expect(JSON.stringify(entry)).not.toMatch(/Restricted copy|Newer server|Neighbour|east bank/)
+    await withdrawPoolCopy({ ...options, entry })
+    expect(withdrawItem).toHaveBeenCalledTimes(2)
+    await editLocal(ana, item.id, { title: 'Edited locally', visibility: 'public' })
+    const attempts = vi.spyOn(transport, 'upsertItem')
+    expect(await ana.sync()).toMatchObject({ pushed: 0, pulled: 0, conflicts: [] })
+    expect(attempts).not.toHaveBeenCalled()
+    expect(await serverItem(item.id)).toEqual(withdrawn)
   })
 
   it('normalizes licences on push and pull (D6)', async () => {
@@ -642,6 +1054,23 @@ describe('Shared Pool transport', () => {
       throw new PoolRequestError('Expired', 401)
     }
     await expect(ana.sync()).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('blocks direct HTTP requests by a viewer and private uploads before fetch', async () => {
+    const ana = await joinDevice('Ana')
+    const item = await addLocalItem(ana, 'Read only')
+    const fetchImpl = vi.fn<typeof fetch>()
+    const http = new HttpPoolSyncTransport(fetchImpl)
+    const payload = poolPayloadFor(item, { shareExactLocations: false })
+    const viewer = { ...ana.config, role: 'viewer' }
+    await expect(http.upsertItem(viewer, item.id, payload)).rejects.toMatchObject({ status: 403 })
+    await expect(http.withdrawItem(viewer, item.id, item.revision)).rejects.toMatchObject({
+      status: 403,
+    })
+    await expect(
+      http.upsertItem(ana.config, item.id, { ...payload, visibility: 'private' }),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('sends the device id, the payload and the expected revision on upsert', async () => {

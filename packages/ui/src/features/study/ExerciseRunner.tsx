@@ -1,6 +1,8 @@
 import { BookOpen, Clock, Pause, Play, RotateCcw, Save, Sparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Item, Locale, Project, StableId } from '@cesta/domain'
+import { CaptureAudienceFields } from '../create/CaptureAudienceFields.js'
+import { reviewedVisibility, type CaptureAudience } from '../create/captureAudience.js'
+import { captureDefaults, type Item, type Locale, type Project, type StableId } from '@cesta/domain'
 import { translate } from '@cesta/i18n'
 import { useModalFocusTrap } from '../../components/useModalFocusTrap.js'
 import { useDraftGuard } from '../../components/draftGuard.js'
@@ -56,6 +58,7 @@ export function ExerciseRunner({
   const [now, setNow] = useState(() => Date.now())
   const [confirmingClose, setConfirmingClose] = useState(false)
 
+  const [audience, setAudience] = useState<CaptureAudience>({})
   const [destination, setDestination] = useState<'new' | 'existing'>('new')
   const [projectId, setProjectId] = useState<StableId>(projects[0]?.id ?? ('' as StableId))
   const [targetItemId, setTargetItemId] = useState<StableId>(items[0]?.id ?? ('' as StableId))
@@ -124,10 +127,15 @@ export function ExerciseRunner({
   const effectiveProjectId =
     destination === 'existing' ? (target?.projectId ?? projectId) : projectId
 
+  const project = projects.find((candidate) => candidate.id === effectiveProjectId)
+  const limit = captureDefaults(project).visibility
+  const itemVisibility =
+    destination === 'existing' ? target?.visibility : reviewedVisibility(limit, audience.visibility)
+
   const canSave =
     Boolean(onSave) &&
     responseBody.trim().length > 0 &&
-    Boolean(effectiveProjectId) &&
+    Boolean(project) &&
     (destination === 'new' ? title.trim().length > 0 : Boolean(target)) &&
     !saving
 
@@ -148,6 +156,13 @@ export function ExerciseRunner({
         exercise,
         title: title.trim() || bilingualText(exercise.title, locale),
         projectId: effectiveProjectId,
+        ...(destination === 'new' && audience.visibility
+          ? { visibility: reviewedVisibility(limit, audience.visibility) }
+          : {}),
+        recordVisibility: reviewedVisibility(
+          itemVisibility ?? 'private',
+          audience.recordVisibility,
+        ),
         ...(destination === 'existing' && targetItemId ? { targetItemId } : {}),
         responseBody: responseBody.trim(),
         method,
@@ -329,7 +344,10 @@ export function ExerciseRunner({
                   name="exercise-destination"
                   value="new"
                   checked={destination === 'new'}
-                  onChange={() => setDestination('new')}
+                  onChange={() => {
+                    setAudience({})
+                    setDestination('new')
+                  }}
                 />
                 <span>{translate(locale, 'createNewListeningItem')}</span>
               </label>
@@ -342,7 +360,10 @@ export function ExerciseRunner({
                   value="existing"
                   disabled={items.length === 0}
                   checked={destination === 'existing'}
-                  onChange={() => setDestination('existing')}
+                  onChange={() => {
+                    setAudience({})
+                    setDestination('existing')
+                  }}
                 />
                 <span>{translate(locale, 'attachToExistingItem')}</span>
               </label>
@@ -354,7 +375,10 @@ export function ExerciseRunner({
                   <span>{translate(locale, 'project')}</span>
                   <select
                     value={projectId}
-                    onChange={(event) => setProjectId(event.target.value as StableId)}
+                    onChange={(event) => {
+                      setAudience({})
+                      setProjectId(event.target.value as StableId)
+                    }}
                   >
                     {projects.map((project) => (
                       <option key={project.id} value={project.id}>
@@ -381,7 +405,10 @@ export function ExerciseRunner({
                 )}
                 <select
                   value={targetItemId}
-                  onChange={(event) => setTargetItemId(event.target.value as StableId)}
+                  onChange={(event) => {
+                    setAudience({})
+                    setTargetItemId(event.target.value as StableId)
+                  }}
                 >
                   {!target && (
                     <option disabled value={targetItemId}>
@@ -429,6 +456,19 @@ export function ExerciseRunner({
                 required
               />
             </label>
+
+            {(destination === 'new' || target) && (
+              <CaptureAudienceFields
+                locale={locale}
+                className="study-field"
+                limit={limit}
+                attachedTo={destination === 'existing' ? target?.visibility : undefined}
+                audience={audience}
+                onChange={setAudience}
+                disabled={saving}
+                hasRecord
+              />
+            )}
 
             {errorMessage && (
               <p className="study-error-banner" role="alert">

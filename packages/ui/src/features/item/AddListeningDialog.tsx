@@ -62,6 +62,7 @@ interface AddListeningDialogProps {
   locale: Locale
   existingRecord?: ListeningRecord
   onClose: () => void
+  onRecoverDraft?: (draft: unknown) => void
   onSubmit: (submission: ListeningRecordSubmission) => Promise<void>
 }
 
@@ -71,6 +72,7 @@ export function AddListeningDialog({
   locale,
   existingRecord,
   onClose,
+  onRecoverDraft,
   onSubmit,
 }: AddListeningDialogProps) {
   const [recordId] = useState(() => existingRecord?.id ?? createStableId())
@@ -127,29 +129,26 @@ export function AddListeningDialog({
   const [initialAnnotations] = useState(annotations)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const close = useDraftDialog(
-    locale,
-    [
-      title,
-      timeZone,
-      authorId,
-      actorKind,
-      targetId,
-      body,
-      date,
-      place,
-      method,
-      context,
-      epistemicSummary,
-      model,
-      modelVersion,
-      runtime,
-      harness,
-      annotations,
-    ],
-    saving,
-    onClose,
-  )
+  const draft = {
+    recordId,
+    title,
+    timeZone,
+    authorId,
+    actorKind,
+    targetId,
+    body,
+    date,
+    place,
+    method,
+    context,
+    epistemicSummary,
+    model,
+    modelVersion,
+    runtime,
+    harness,
+    annotations,
+  }
+  const close = useDraftDialog(locale, draft, saving, onClose)
   const dialogRef = useModalFocusTrap<HTMLElement>(true, close)
 
   const targetAsset = useMemo(
@@ -214,6 +213,7 @@ export function AddListeningDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
+    if (onRecoverDraft) return
     setSaving(true)
     setError('')
 
@@ -678,14 +678,24 @@ export function AddListeningDialog({
               {error}
             </p>
           )}
+          {onRecoverDraft && <p role="alert">{translate(locale, 'itemDraftDescription')}</p>}
           <footer>
+            {onRecoverDraft && (
+              <button
+                className="button button--quiet"
+                type="button"
+                onClick={() => onRecoverDraft(draft)}
+              >
+                {translate(locale, 'downloadItemDraft')}
+              </button>
+            )}
             <button className="button button--quiet" type="button" onClick={close}>
               {translate(locale, 'close')}
             </button>
             <button
               className="button button--primary"
               type="submit"
-              disabled={saving || body.trim().length === 0}
+              disabled={Boolean(onRecoverDraft) || saving || body.trim().length === 0}
             >
               {saving
                 ? translate(locale, 'saving')

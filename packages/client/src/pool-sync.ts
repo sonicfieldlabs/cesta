@@ -1,3 +1,4 @@
+import { reconcilePoolWithdrawal } from './pool-withdrawal.js'
 import type { PoolLocationInput, UpsertPoolItemRequest } from '@cesta/api-contract'
 import {
   assertValidItem,
@@ -18,6 +19,7 @@ import {
 } from '@cesta/geospatial'
 import {
   isFullPoolItem,
+  canWriteToPool,
   PoolRequestError,
   type PoolConnectionConfig,
   type PoolRemoteRecord,
@@ -50,9 +52,19 @@ export type PoolForm = 'full' | 'projection'
  */
 export interface PoolLedgerEntry {
   remoteRevision?: number
+  canWithdraw?: boolean
+  /** Local intent also blocks uploads while the server's answer is unknown. */
+  withdrawal?: PoolWithdrawal
   form: PoolForm
   base: Record<PoolField, string>
   syncedAt: string
+}
+
+export interface PoolWithdrawal {
+  requestedRevision: number
+  appliedRevision: number
+  receipt?: { revision: number; withdrawnAt: string }
+  needsReview?: boolean
 }
 
 export type PoolLedger = Record<string, PoolLedgerEntry>
@@ -74,8 +86,19 @@ export interface PoolSyncContext {
 export interface PoolConflict {
   itemId: StableId
   title: string
+  localRevision: number
+  shareExactLocations: boolean
   fields: PoolField[]
   remote: PoolRemoteRecord
+}
+
+export type PoolChoice = 'local' | 'pool'
+export type PoolResolution = PoolChoice | Partial<Record<PoolField, PoolChoice>>
+
+export interface PoolUpload {
+  id: StableId
+  localRevision: number
+  request: UpsertPoolItemRequest
 }
 
 export interface PoolSyncSummary {
@@ -105,8 +128,10 @@ export interface SyncItemsOptions {
   context: PoolSyncContext
   /** Persist a local Item: create it when `expectedRevision` is null, otherwise save it. */
   saveLocalItem: (item: Item, expectedRevision: number | null) => Promise<Item>
-  /** Push private Items that are not in the pool yet. They keep `private` visibility. */
-  includePrivate?: boolean
+  /** Inspect the exact batch after comparison and successful pulls, before the first PUT. */
+  confirmUploads?: (uploads: readonly PoolUpload[]) => Promise<boolean>
+  /** Re-read after review, immediately before sending each approved revision. */
+  readLocalItem?: (id: StableId) => Promise<Item | null>
   now?: () => Date
 }
 
@@ -246,41 +271,33 @@ function poolLocation(
   })
 }
 
-/** What this device sends to the pool for an Item, under the share policy. */
-export function poolPayloadFor(item: Item, policy: PoolSharePolicy): PoolPayload {
+function poolMetadata(item: PoolRemoteRecord) {
   return {
     title: item.title.trim() || 'Untitled',
-    summary: transferSummary(item).trim(),
+    summary: (isFullPoolItem(item) ? transferSummary(item) : item.summary).trim(),
     visibility: item.visibility,
     language: item.language,
     tags: cleanTags(item.tags),
-    locations: item.locations.flatMap((location) => {
-      const sent = poolLocation(location, item.rights.publicLocationPolicy, policy)
-      return sent ? [sent] : []
-    }),
+  }
+}
+
+function sharedLocations(item: Item, policy: PoolSharePolicy) {
+  return item.locations.flatMap((location) => {
+    const sent = poolLocation(location, item.rights.publicLocationPolicy, policy)
+    return sent ? [sent] : []
+  })
+}
+
+/** What this device sends to the pool for an Item, under the share policy. */
+export function poolPayloadFor(item: Item, policy: PoolSharePolicy): PoolPayload {
+  return {
+    ...poolMetadata(item),
+    locations: sharedLocations(item, policy),
     rights: poolRights(item.rights),
   }
 }
 
 type Comparable = Record<PoolField, unknown>
-
-function fullLocationForm(location: Location | PoolLocationInput): PoolLocationInput {
-  return definedEntries({
-    id: location.id,
-    role: location.role,
-    label: location.label,
-    geometry: location.geometry,
-    publicGeometry: location.publicGeometry,
-    source: location.source,
-    privacy: location.privacy,
-    accuracyM: location.accuracyM,
-    altitudeM: location.altitudeM,
-    municipality: location.municipality,
-    administrativeArea: location.administrativeArea,
-    countryCode: location.countryCode,
-    notes: location.notes,
-  })
-}
 
 type ProjectionLocation = PublicItemProjection['locations'][number]
 
@@ -300,23 +317,14 @@ function projectionLocationForm(location: ProjectionLocation): ProjectionLocatio
 /** A local Item seen the way the pool would show it in the given form. */
 function localComparable(item: Item, form: PoolForm, policy: PoolSharePolicy): Comparable {
   if (form === 'full') {
-    const payload = poolPayloadFor(item, policy)
     return {
-      title: payload.title,
-      summary: payload.summary,
-      visibility: payload.visibility,
-      language: payload.language,
-      tags: payload.tags,
-      rights: payload.rights,
-      locations: payload.locations.map(fullLocationForm),
+      ...poolMetadata(item),
+      rights: poolRights(item.rights),
+      locations: sharedLocations(item, policy),
     }
   }
   return {
-    title: item.title.trim() || 'Untitled',
-    summary: transferSummary(item).trim(),
-    visibility: item.visibility,
-    language: item.language,
-    tags: cleanTags(item.tags),
+    ...poolMetadata(item),
     rights: projectionRights(item.rights),
     locations: item.locations.flatMap((location) => {
       const publicLocation = publicLocationFor(location, item.rights.publicLocationPolicy)
@@ -341,15 +349,8 @@ function localComparable(item: Item, form: PoolForm, policy: PoolSharePolicy): C
 
 function remoteComparable(record: PoolRemoteRecord, policy: PoolSharePolicy): Comparable {
   if (isFullPoolItem(record)) return localComparable(record, 'full', policy)
-  const common = {
-    title: record.title.trim() || 'Untitled',
-    summary: record.summary.trim(),
-    visibility: record.visibility,
-    language: record.language,
-    tags: cleanTags(record.tags),
-  }
   return {
-    ...common,
+    ...poolMetadata(record),
     rights: projectionRights(record.rights),
     locations: record.locations.map(projectionLocationForm),
   }
@@ -365,10 +366,16 @@ function formOf(record: PoolRemoteRecord): PoolForm {
   return isFullPoolItem(record) ? 'full' : 'projection'
 }
 
-/** Mirrors the server's edit rule (`canEditItem`), so the client only pushes what it may. */
+/** Mirrors the server's edit rule and excludes archived and private copies. */
 export function canPushToPool(record: PoolRemoteRecord, config: PoolConnectionConfig): boolean {
   // Without its pool user id this device cannot tell its own Items from others'.
-  if (!isFullPoolItem(record) || !config.userId) return false
+  if (
+    !isFullPoolItem(record) ||
+    !canWriteToPool(config) ||
+    record.status === 'archived' ||
+    record.visibility === 'private'
+  )
+    return false
   switch (config.role) {
     case 'administrator':
     case 'coordinator':
@@ -381,6 +388,16 @@ export function canPushToPool(record: PoolRemoteRecord, config: PoolConnectionCo
     default:
       return false
   }
+}
+
+function canWithdraw(record: PoolRemoteRecord, config: PoolConnectionConfig): boolean {
+  return (
+    isFullPoolItem(record) &&
+    canPushToPool(record, config) &&
+    (record.ownerUserId === config.userId ||
+      config.role === 'administrator' ||
+      config.role === 'coordinator')
+  )
 }
 
 function locationFromProjection(
@@ -452,7 +469,7 @@ export function localItemFromPool(
       createdByUserId: context.ownerUserId,
       createdByActorId: context.actorId,
       title: record.title.trim() || 'Untitled',
-      summary: record.summary,
+      summary: isFullPoolItem(record) ? transferSummary(record) : record.summary,
       visibility: record.visibility,
       language: record.language,
       rights: remoteRights(record),
@@ -475,6 +492,7 @@ export function applyPoolFields(
   fields: readonly PoolField[],
   context: PoolSyncContext,
   now: Date,
+  policy: PoolSharePolicy = { shareExactLocations: false },
 ): Item {
   const changes: Parameters<typeof updateItem>[1] = {}
   for (const field of fields) {
@@ -483,7 +501,7 @@ export function applyPoolFields(
         changes.title = record.title.trim() || 'Untitled'
         break
       case 'summary':
-        changes.summary = record.summary
+        changes.summary = isFullPoolItem(record) ? transferSummary(record) : record.summary
         break
       case 'visibility':
         changes.visibility = record.visibility
@@ -498,7 +516,7 @@ export function applyPoolFields(
         changes.rights = remoteRights(record, local.rights)
         break
       case 'locations':
-        changes.locations = remoteLocations(record, local.locations, now.toISOString())
+        changes.locations = mergeLocations(local, record, policy, now.toISOString()).locations
         break
     }
   }
@@ -506,21 +524,110 @@ export function applyPoolFields(
 }
 
 /**
- * Applying the pool's locations would drop exact geometry this device holds (the pool has none
- * for that location, or removed it). That is never done silently.
+ * The server knows only the places this device shared. Never infer a deletion from
+ * the absence of a hidden place, or replace a private point with its public cell.
+ * Removal of a shared id and replacement of precision require an explicit choice.
  */
-function wouldDropExactGeometry(local: Item, record: PoolRemoteRecord): boolean {
-  const remoteExact = new Map<StableId, string>(
-    isFullPoolItem(record)
-      ? record.locations
-          .filter((location) => location.geometry)
-          .map((location) => [location.id, canonicalJson(location.geometry)])
-      : [],
-  )
-  return local.locations.some(
-    (location) =>
-      location.geometry && remoteExact.get(location.id) !== canonicalJson(location.geometry),
-  )
+function mergeLocations(
+  local: Item,
+  record: PoolRemoteRecord,
+  policy: PoolSharePolicy,
+  now: string,
+) {
+  const full = isFullPoolItem(record)
+  const exact = full && policy.shareExactLocations
+  function visiblePlace(place: Location, privacy: RightsRecord['publicLocationPolicy']) {
+    if (!full) return publicLocationFor(place, privacy)
+    const sent = poolLocation(place, privacy, policy)
+    return sent && { geometry: sent.publicGeometry, privacy: sent.privacy }
+  }
+  const byId = new Map(local.locations.map((location) => [location.id, location]))
+  let needsReview = false
+  const locations = remoteLocations(record, local.locations, now).map((incoming) => {
+    const previous = byId.get(incoming.id)
+    if (!previous) return incoming
+    byId.delete(incoming.id)
+    if (exact) {
+      if (
+        (previous.geometry &&
+          (!incoming.geometry ||
+            canonicalJson(previous.geometry) !== canonicalJson(incoming.geometry))) ||
+        (previous.notes && !incoming.notes) ||
+        (previous.accuracyM !== undefined && incoming.accuracyM === undefined) ||
+        (previous.altitudeM !== undefined && incoming.altitudeM === undefined)
+      )
+        needsReview = true
+      return incoming
+    }
+
+    // Compare only the representation visible to this connection. A distinct
+    // public cell cannot silently move (or become attached to) a private point.
+    const before = visiblePlace(previous, local.rights.publicLocationPolicy)
+    const after = visiblePlace(incoming, record.rights.publicLocationPolicy)
+    if (!before && !after) return previous
+    const representation = visiblePlace(previous, record.rights.publicLocationPolicy)?.geometry
+    const moved =
+      previous.geometry &&
+      after?.geometry &&
+      (!representation || canonicalJson(representation) !== canonicalJson(after.geometry))
+    if (moved || (!before && after)) needsReview = true
+    if (moved) {
+      // Only reached on save after explicit acceptance of the changed place.
+      return { ...incoming, ...(previous.notes !== undefined ? { notes: previous.notes } : {}) }
+    }
+    return {
+      ...incoming,
+      ...previous,
+      role: incoming.role,
+      source: full ? incoming.source : previous.source,
+      // Keep a more precise local privacy setting when the Pool has merely
+      // returned the generalized form this device sent.
+      privacy: before?.privacy === after?.privacy ? previous.privacy : incoming.privacy,
+      ...(!previous.geometry && incoming.publicGeometry
+        ? { publicGeometry: incoming.publicGeometry }
+        : {}),
+      updatedAt: now,
+    }
+  })
+  for (const place of byId.values()) {
+    const shared = visiblePlace(place, local.rights.publicLocationPolicy)
+    if (!shared) locations.push(place)
+    else {
+      needsReview = true
+      // After an explicit removal, retain unshared place data locally, hidden.
+      if (!exact) locations.push({ ...place, privacy: 'hidden', updatedAt: now })
+    }
+  }
+  return { locations, needsReview }
+}
+
+const COUPLED_FIELDS: readonly PoolField[] = ['visibility', 'rights', 'locations']
+
+export function poolConflictGroups(fields: readonly PoolField[]): PoolField[][] {
+  const coupled = fields.filter((field) => COUPLED_FIELDS.includes(field))
+  return [
+    ...fields.filter((field) => !COUPLED_FIELDS.includes(field)).map((field) => [field]),
+    ...(coupled.length ? [coupled] : []),
+  ]
+}
+
+/** Only shareable text and generalized places are rendered, even for staff. */
+export function poolConflictValues(record: PoolRemoteRecord): Comparable {
+  const comparison = remoteComparable(record, { shareExactLocations: false })
+  return {
+    ...comparison,
+    locations: remoteLocations(record, [], record.updatedAt).map((place) => {
+      const safe = poolLocation(place, record.rights.publicLocationPolicy, {
+        shareExactLocations: false,
+      })
+      return {
+        id: place.id,
+        role: place.role,
+        privacy: place.privacy,
+        ...(safe?.publicGeometry ? { publicGeometry: safe.publicGeometry } : {}),
+      }
+    }),
+  }
 }
 
 function errorMessage(caught: unknown, fallback: string): string {
@@ -544,10 +651,13 @@ export async function syncItemsWithPool({
   onReceipt,
   context,
   saveLocalItem,
-  includePrivate = false,
+  confirmUploads,
+  readLocalItem,
   now = () => new Date(),
 }: SyncItemsOptions): Promise<PoolSyncSummary> {
-  const policy: PoolSharePolicy = { shareExactLocations: config.shareExactLocations === true }
+  const policy: PoolSharePolicy = {
+    shareExactLocations: canWriteToPool(config) && config.shareExactLocations === true,
+  }
   const ledger: PoolLedger = { ...previousLedger }
   const summary: PoolSyncSummary = {
     pushed: 0,
@@ -563,14 +673,38 @@ export async function syncItemsWithPool({
     ledger,
   }
 
-  const remoteItems = await transport.listRemoteItems(config, signal)
-  const remoteById = new Map(remoteItems.map((record) => [record.id, record]))
+  const uploads: { upload: PoolUpload; base: PoolLedgerEntry['base'] }[] = []
+  function queue(item: Item, payload: PoolPayload, expectedRevision?: number) {
+    uploads.push({
+      upload: {
+        id: item.id,
+        localRevision: item.revision,
+        request: {
+          projectId: config.projectId,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          ...payload,
+        },
+      },
+      base: fingerprints(localComparable(item, 'full', policy)),
+    })
+  }
+
+  async function readPool() {
+    const records = await transport.listRemoteItems(config, signal)
+    if (
+      (config.localProjectId && config.localProjectId !== context.localProjectId) ||
+      (config.projectId && records.some((record) => record.projectId !== config.projectId))
+    )
+      throw new PoolRequestError('Mismatched Pool project.', 0, 'wrong_destination')
+    return new Map(records.map((record) => [record.id, record]))
+  }
+  const remoteById = await readPool()
   const localById = new Map(localItems.map((item) => [item.id, item]))
   const ids = new Set<StableId>([
     ...localItems
       .filter((item) => item.projectId === context.localProjectId)
       .map((item) => item.id),
-    ...remoteItems.map((record) => record.id),
+    ...remoteById.keys(),
   ])
 
   const checkStopped = () => {
@@ -589,31 +723,31 @@ export async function syncItemsWithPool({
       continue
     }
 
-    if (local?.visibility === 'private' && !includePrivate) {
+    if (entry?.withdrawal) {
+      // A withdrawn copy stays outside two-way sync, including after local edits.
+      if (remote) {
+        ledger[id] = reconcilePoolWithdrawal(entry, remote, syncedAt)
+        onReceipt?.(id, ledger[id])
+      } else summary.missingInPool += 1
+      summary.keptLocal += 1
+      continue
+    }
+    if (local?.visibility === 'private') {
       summary.skippedPrivate += 1
       continue
     }
+    if (
+      local?.status === 'archived' ||
+      remote?.status === 'archived' ||
+      remote?.visibility === 'private'
+    ) {
+      summary.keptLocal += 1
+      continue
+    }
     if (local && !remote) {
-      if (entry) {
-        summary.missingInPool += 1
-        continue
-      }
-      try {
-        const payload = poolPayloadFor(local, policy)
-        const saved = await transport.upsertItem(config, id, payload, undefined, signal)
-        ledger[id] = {
-          form: 'full',
-          remoteRevision: saved.revision,
-          base: fingerprints(localComparable(local, 'full', policy)),
-          syncedAt,
-        }
-        summary.pushed += 1
-      } catch (caught) {
-        if (caught instanceof PoolRequestError && (caught.status === 401 || caught.status === 0))
-          throw caught
-        summary.errors.push(errorMessage(caught, `Failed to push "${local.title}".`))
-      }
-      if (ledger[id]) onReceipt?.(id, ledger[id])
+      if (entry) summary.missingInPool += 1
+      else if (!canWriteToPool(config)) summary.keptLocal += 1
+      else queue(local, poolPayloadFor(local, policy))
       continue
     }
 
@@ -626,6 +760,7 @@ export async function syncItemsWithPool({
         await saveLocalItem(localItemFromPool(remote, context, now()), null)
         ledger[id] = {
           form: formOf(remote),
+          canWithdraw: canWithdraw(remote, config),
           remoteRevision: remote.revision,
           base: fingerprints(remoteComparable(remote, policy)),
           syncedAt,
@@ -641,8 +776,7 @@ export async function syncItemsWithPool({
     if (!local || !remote) continue
 
     const form = formOf(remote)
-    const itemPolicy = policy
-    const localPrints = fingerprints(localComparable(local, form, itemPolicy))
+    const localPrints = fingerprints(localComparable(local, form, policy))
     const remotePrints = fingerprints(remoteComparable(remote, policy))
     const base = entry?.form === form ? entry.base : undefined
     const nextBase = { ...(base ?? {}) } as Record<PoolField, string>
@@ -663,9 +797,25 @@ export async function syncItemsWithPool({
         conflicts.push(field)
       }
     }
-    if (pull.includes('locations') && wouldDropExactGeometry(local, remote)) {
+    if (pull.includes('summary') && transferSummary(local) !== local.summary) {
+      pull.splice(pull.indexOf('summary'), 1)
+      conflicts.push('summary')
+    }
+    if (pull.includes('locations') && mergeLocations(local, remote, policy, syncedAt).needsReview) {
       pull.splice(pull.indexOf('locations'), 1)
       conflicts.push('locations')
+    }
+    // Do not silently combine a change of audience or permissions with a
+    // different side's places. All differing members must be chosen together.
+    const coupled = (fields: PoolField[]) => fields.some((field) => COUPLED_FIELDS.includes(field))
+    if (coupled(conflicts) || (coupled(pull) && coupled(push))) {
+      for (const fields of [pull, push]) {
+        for (const field of COUPLED_FIELDS) {
+          if (!fields.includes(field)) continue
+          fields.splice(fields.indexOf(field), 1)
+          conflicts.push(field)
+        }
+      }
     }
 
     let current = local
@@ -673,7 +823,7 @@ export async function syncItemsWithPool({
     if (pull.length > 0) {
       try {
         current = await saveLocalItem(
-          applyPoolFields(local, remote, pull, context, now()),
+          applyPoolFields(local, remote, pull, context, now(), policy),
           local.revision,
         )
         for (const field of pull) nextBase[field] = remotePrints[field]
@@ -683,54 +833,98 @@ export async function syncItemsWithPool({
         summary.errors.push(errorMessage(caught, `Failed to pull "${remote.title}".`))
       }
     }
-    let remoteRevision = remote.revision
-    let pushed = false
-    if (pull.length && !pullFailed) {
-      ledger[id] = { form, base: { ...nextBase }, syncedAt, remoteRevision }
-      onReceipt?.(id, ledger[id])
+    ledger[id] = {
+      form,
+      base: nextBase,
+      syncedAt,
+      remoteRevision: remote.revision,
+      canWithdraw: canWithdraw(remote, config),
     }
-    checkStopped()
-    if (push.length > 0) {
-      if (current.visibility === 'private' && !includePrivate) {
-        summary.skippedPrivate += 1
-      } else if (conflicts.length > 0 || pullFailed) {
-        // Pushing now would overwrite the pool's side (a conflict waiting for an answer, or
-        // pool changes that did not reach this device). Try again on the next sync.
-      } else if (canPushToPool(remote, config)) {
-        try {
-          const saved = await transport.upsertItem(
-            config,
-            id,
-            {
-              ...poolPayloadFor(current, itemPolicy),
-              ...(!push.includes('locations')
-                ? { locations: [], locationMode: 'preserve' as const }
-                : !policy.shareExactLocations
-                  ? { locationMode: 'generalized' as const }
-                  : {}),
-            },
-            remote.revision,
-            signal,
-          )
-          remoteRevision = saved.revision
-          pushed = true
-          for (const field of push) nextBase[field] = localPrints[field]
-          summary.pushed += 1
-        } catch (caught) {
-          if (caught instanceof PoolRequestError && (caught.status === 401 || caught.status === 0))
-            throw caught
-          summary.errors.push(errorMessage(caught, `Failed to push "${local.title}".`))
-        }
-      } else {
+    if (pull.length && !pullFailed) onReceipt?.(id, ledger[id])
+    if (push.length > 0 && !pullFailed && !conflicts.length) {
+      if (current.visibility === 'private') summary.skippedPrivate += 1
+      else if (current.status === 'archived' || !canPushToPool(remote, config))
         summary.keptLocal += 1
-      }
+      else
+        queue(
+          current,
+          {
+            ...poolPayloadFor(current, policy),
+            ...(!push.includes('locations')
+              ? { locations: [], locationMode: 'preserve' as const }
+              : !policy.shareExactLocations
+                ? { locationMode: 'generalized' as const }
+                : {}),
+          },
+          remote.revision,
+        )
     }
-    if (conflicts.length > 0) {
-      summary.conflicts.push({ itemId: id, title: local.title, fields: conflicts, remote })
+    if (conflicts.length > 0 && !pullFailed) {
+      summary.conflicts.push({
+        itemId: id,
+        title: current.title,
+        localRevision: current.revision,
+        shareExactLocations: policy.shareExactLocations,
+        fields: conflicts,
+        remote,
+      })
     }
     if (pull.length === 0 && push.length === 0 && conflicts.length === 0) summary.unchanged += 1
-    ledger[id] = { form, base: nextBase, syncedAt, remoteRevision }
-    if (pushed) onReceipt?.(id, ledger[id])
+  }
+
+  checkStopped()
+  const approved =
+    !uploads.length ||
+    !confirmUploads ||
+    (await confirmUploads(structuredClone(uploads.map(({ upload }) => upload))))
+  checkStopped()
+  if (!approved) summary.keptLocal += uploads.length
+  else if (uploads.length) {
+    // Approval can take time. Never send to a copy that changed access,
+    // appeared, disappeared or was withdrawn during review.
+    const latest = confirmUploads ? await readPool() : remoteById
+    for (const { upload, base } of uploads) {
+      const { id, localRevision, request } = upload
+      const { projectId, expectedRevision, ...payload } = request
+      const remote = latest.get(id)
+      checkStopped()
+      const current = readLocalItem ? await readLocalItem(id) : undefined
+      checkStopped()
+      if (
+        !canWriteToPool(config) ||
+        projectId !== config.projectId ||
+        remote?.revision !== expectedRevision ||
+        policy.shareExactLocations !== (config.shareExactLocations === true) ||
+        (remote && !canPushToPool(remote, config)) ||
+        (readLocalItem &&
+          (!current ||
+            current.id !== id ||
+            current.revision !== localRevision ||
+            current.projectId !== context.localProjectId ||
+            current.status === 'archived' ||
+            current.visibility === 'private'))
+      ) {
+        summary.keptLocal += 1
+        continue
+      }
+      try {
+        const saved = await transport.upsertItem(config, id, payload, expectedRevision, signal)
+        ledger[id] = {
+          form: 'full',
+          remoteRevision: saved.revision,
+          canWithdraw: canWithdraw(saved, config),
+          base,
+          syncedAt: now().toISOString(),
+        }
+        summary.pushed += 1
+      } catch (caught) {
+        if (caught instanceof PoolRequestError && (caught.status === 401 || caught.status === 0))
+          throw caught
+        summary.errors.push(errorMessage(caught, `Failed to push "${payload.title}".`))
+        continue
+      }
+      onReceipt?.(id, ledger[id]!)
+    }
   }
 
   summary.syncedAt = now().toISOString()
@@ -742,7 +936,7 @@ export interface ResolvePoolConflictOptions {
   local: Item
   entry: PoolLedgerEntry | undefined
   /** `local` keeps this device's values (pushed next sync when allowed); `pool` takes the pool's. */
-  choice: 'local' | 'pool'
+  choice: PoolResolution
   context: PoolSyncContext
   config: PoolConnectionConfig
   now?: Date
@@ -763,13 +957,32 @@ export function resolvePoolConflict({
 }: ResolvePoolConflictOptions): { entry: PoolLedgerEntry; item?: Item } {
   if (
     local.visibility === 'private' ||
+    local.status === 'archived' ||
+    conflict.remote.status === 'archived' ||
+    conflict.remote.visibility === 'private' ||
+    local.revision !== conflict.localRevision ||
+    conflict.shareExactLocations !==
+      (canWriteToPool(config) && config.shareExactLocations === true) ||
+    entry?.withdrawal ||
+    (entry && entry.remoteRevision !== conflict.remote.revision) ||
     local.projectId !== context.localProjectId ||
     local.id !== conflict.itemId ||
     conflict.remote.id !== local.id ||
     conflict.remote.projectId !== config.projectId
   )
     throw new Error('This conflict no longer belongs to the selected sharing scope.')
-  const policy = { shareExactLocations: config.shareExactLocations === true }
+  const selected: PoolField[] = []
+  for (const group of poolConflictGroups(conflict.fields)) {
+    const side = typeof choice === 'string' ? choice : choice[group[0]!]
+    if (
+      (side !== 'pool' && side !== 'local') ||
+      (typeof choice !== 'string' && group.some((field) => choice[field] !== side))
+    ) {
+      throw new Error('Choose one side for each group of related fields.')
+    }
+    if (side === 'pool') selected.push(...group)
+  }
+  const policy = { shareExactLocations: conflict.shareExactLocations }
   const form = formOf(conflict.remote)
   const remotePrints = fingerprints(remoteComparable(conflict.remote, policy))
   const localPrints = fingerprints(localComparable(local, form, policy))
@@ -780,10 +993,11 @@ export function resolvePoolConflict({
     base,
     syncedAt: now.toISOString(),
     remoteRevision: conflict.remote.revision,
+    canWithdraw: canWithdraw(conflict.remote, config),
   }
-  if (choice === 'local') return { entry: next }
+  if (!selected.length) return { entry: next }
   return {
     entry: next,
-    item: applyPoolFields(local, conflict.remote, conflict.fields, context, now),
+    item: applyPoolFields(local, conflict.remote, selected, context, now, policy),
   }
 }

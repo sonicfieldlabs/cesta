@@ -35,6 +35,8 @@ export interface ItemRightsTabProps {
   rightsNotes: string
   onRightsNotesChange: (value: string) => void
   onCopyCredit: () => void
+  privateCredit?: string
+  onCopyPrivateCredit?: () => void
 }
 
 export function ItemRightsTab({
@@ -60,6 +62,8 @@ export function ItemRightsTab({
   rightsNotes,
   onRightsNotesChange,
   onCopyCredit,
+  privateCredit,
+  onCopyPrivateCredit,
 }: ItemRightsTabProps) {
   return (
     <section className="editor-section rights-sheet">
@@ -188,6 +192,16 @@ export function ItemRightsTab({
           <span>{translate(locale, 'machineProcessing')}</span>
         </label>
       </div>
+      {privateCredit && onCopyPrivateCredit && (
+        <details>
+          <summary>{translate(locale, 'privateCreditPreview')}</summary>
+          <p>{translate(locale, 'privateCreditWarning')}</p>
+          <p>{privateCredit}</p>
+          <button type="button" className="button button--quiet" onClick={onCopyPrivateCredit}>
+            <Copy aria-hidden="true" /> {translate(locale, 'copyPrivateCredit')}
+          </button>
+        </details>
+      )}
       <label className="field field--wide">
         <span>{translate(locale, 'rightsNotes')}</span>
         <textarea

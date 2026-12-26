@@ -1041,10 +1041,30 @@ fn a_required_extractor_failure_keeps_the_original_and_can_be_retried_durably() 
     );
 
     require_tool("ffprobe");
+    // Simulate a job created by the old drawer before it rejected inherited grants.
+    let mut legacy = request(&fixture);
+    legacy.rights["publication_allowed"] = json!(true);
+    legacy.rights["machine_processing_allowed"] = json!(true);
+    legacy.rights["consent_status"] = json!("granted");
+    connection
+        .execute(
+            "UPDATE jobs SET request_json = ?1 WHERE id = ?2",
+            [
+                serde_json::to_string(&legacy).unwrap(),
+                failed_jobs[0].id.clone(),
+            ],
+        )
+        .expect("install older request");
     let retried = library
         .retry_ingest_job_with_options(&failed_jobs[0].id, &IngestOptions::default(), &|_| {})
         .expect("retry with available extractor");
     assert_eq!(retried.job.state, "succeeded");
+    let rights = &retried.item_sidecar["rights"];
+    assert_eq!(rights["consent_status"], "pending");
+    assert_eq!(rights["publication_allowed"], false);
+    assert_eq!(rights["machine_processing_allowed"], false);
+    let reopened = CestaLibrary::open(&root).expect("reopen");
+    assert_eq!(&reopened.list_item_sidecars().unwrap()[0]["rights"], rights);
     assert_eq!(
         retried.job.retry_of_job_id.as_deref(),
         Some(failed_jobs[0].id.as_str())
@@ -1199,13 +1219,23 @@ fn ingest_stores_the_licence_as_an_identifier() {
         .expect("initialize library");
     let mut spelled = request(&fixture_path());
     spelled.rights["license"] = json!("CC BY-NC 4.0");
+    spelled.rights["consent_status"] = json!("not_required");
+    spelled.rights["publication_allowed"] = json!(true);
+    spelled.rights["machine_processing_allowed"] = json!(true);
+    spelled.rights["download_policy"] = json!("public_original");
     let result = library
         .ingest_audio_with_options(&spelled, &IngestOptions::default(), &|_| {})
         .expect("import");
     assert_eq!(result.item_sidecar["rights"]["license"], "CC-BY-NC-4.0");
+    let disk: Value = serde_json::from_slice(&fs::read(result.sidecar_path).unwrap()).unwrap();
+    assert_eq!(disk["rights"]["consent_status"], "pending");
+    assert_eq!(disk["rights"]["publication_allowed"], false);
+    assert_eq!(disk["rights"]["machine_processing_allowed"], false);
+    assert_eq!(disk["rights"]["download_policy"], "none");
 
     let mut blank = request(&fixture_path());
     blank.rights["license"] = json!("");
+    blank.rights["consent_status"] = json!("withdrawn");
     let result = library
         .ingest_audio_with_options(&blank, &IngestOptions::default(), &|_| {})
         .expect("import");
@@ -1213,6 +1243,7 @@ fn ingest_stores_the_licence_as_an_identifier() {
         result.item_sidecar["rights"]["license"],
         "all-rights-reserved"
     );
+    assert_eq!(result.item_sidecar["rights"]["consent_status"], "withdrawn");
 }
 
 #[test]

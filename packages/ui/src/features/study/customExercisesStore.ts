@@ -8,7 +8,7 @@ import type {
 import type { Locale } from '@cesta/domain'
 import { createRandomUuid } from '../../utils.js'
 
-const CUSTOM_EXERCISES_STORAGE_KEY = 'cesta.study.customExercises.v1'
+export const CUSTOM_EXERCISES_STORAGE_KEY = 'cesta.study.customExercises.v1'
 
 export interface CustomExerciseInput {
   id?: string
@@ -39,9 +39,11 @@ export function readCustomExercises() {
       const checked = validateExercise(entry)
       return checked.ok ? [checked.exercise] : []
     })
-    return { exercises, available: true }
+    // A partial list can be used for listening and export, but writing it back
+    // would lose the original representation of the unreadable entries.
+    return { exercises, writable: exercises.length === raw.length }
   } catch {
-    return { exercises: [], available: false }
+    return { exercises: [], writable: false }
   }
 }
 export function loadCustomExercises(): ListeningExercise[] {
@@ -49,7 +51,7 @@ export function loadCustomExercises(): ListeningExercise[] {
 }
 function requireExercises() {
   const state = readCustomExercises()
-  if (!state.available) throw new ExerciseStorageError([])
+  if (!state.writable) throw new ExerciseStorageError([])
   return state.exercises
 }
 
@@ -62,11 +64,9 @@ export class ExerciseStorageError extends Error {
 export function saveCustomExercises(exercises: readonly ListeningExercise[]): void {
   try {
     const storage = window.localStorage
-    const stored: unknown = JSON.parse(storage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) ?? '[]')
-    if (!Array.isArray(stored) || exercises.some((entry) => !validateExercise(entry).ok))
+    if (!readCustomExercises().writable || exercises.some((entry) => !validateExercise(entry).ok))
       throw new Error()
-    const unreadable = stored.filter((entry) => !validateExercise(entry).ok)
-    const data = JSON.stringify([...exercises, ...unreadable])
+    const data = JSON.stringify(exercises)
     storage.setItem(CUSTOM_EXERCISES_STORAGE_KEY, data)
     if (storage.getItem(CUSTOM_EXERCISES_STORAGE_KEY) !== data) throw new Error()
   } catch {
@@ -79,7 +79,7 @@ export function upsertCustomExercise(
   backup: ListeningExercise[] = [],
 ): ListeningExercise[] {
   const state = readCustomExercises()
-  const existing = state.available ? state.exercises : backup
+  const existing = state.writable || state.exercises.length ? state.exercises : backup
   const id = input.id?.trim() || `custom-${createRandomUuid()}`
   const previous = existing.find((entry) => entry.id === id)
   const language = input.language
@@ -160,7 +160,7 @@ export function upsertCustomExercise(
     index >= 0
       ? existing.map((entry, i) => (i === index ? exercise : entry))
       : [exercise, ...existing]
-  if (!state.available) throw new ExerciseStorageError(next)
+  if (!state.writable) throw new ExerciseStorageError(next)
   saveCustomExercises(next)
   return next
 }
@@ -307,6 +307,10 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.length <= MAX_TEXT ? value : null
 }
 
+function numericField(value: unknown) {
+  return typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN
+}
+
 /** A bilingual text; a missing language stays empty (shown in the other language), never copied. */
 function bilingual(value: unknown): BilingualString | null {
   if (!value || typeof value !== 'object') return null
@@ -340,7 +344,7 @@ export function validateExercise(value: unknown): Checked {
     return { ok: false, reason: 'unknown category' }
   }
   if (!SETTINGS.has(raw.setting as ExerciseSetting)) return { ok: false, reason: 'unknown setting' }
-  const duration = Number(raw.durationMinutes)
+  const duration = numericField(raw.durationMinutes)
   if (!Number.isFinite(duration) || duration < 1 || duration > 180) {
     return { ok: false, reason: 'duration must be 1 to 180 minutes' }
   }
@@ -373,7 +377,7 @@ export function validateExercise(value: unknown): Checked {
   const workTitle = raw.workTitle === undefined ? '' : text(raw.workTitle)
   const citation = raw.citation === undefined ? '' : text(raw.citation)
   if (workTitle === null || citation === null) return { ok: false, reason: 'invalid citation' }
-  const year = raw.year === undefined ? new Date().getFullYear() : Number(raw.year)
+  const year = raw.year === undefined ? new Date().getFullYear() : numericField(raw.year)
   if (!Number.isInteger(year) || year < 1000 || year > 9999) {
     return { ok: false, reason: 'invalid year' }
   }

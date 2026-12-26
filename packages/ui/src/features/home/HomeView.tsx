@@ -81,9 +81,15 @@ export function HomeView({
           <h1>{translate(locale, 'composeListeningSituations')}</h1>
           <p>{translate(locale, 'cestaBringsSoundPlaceMemoryAnd')}</p>
         </div>
-        <div className="heading-actions" aria-label={translate(locale, 'poolFieldSummary')}>
+        <div
+          className="heading-actions"
+          role="group"
+          aria-label={translate(locale, 'poolFieldSummary')}
+        >
           <span>
-            {number.format(items.length)} {translate(locale, 'settingsItems')} ·{' '}
+            {number.format(items.length)} {translate(locale, 'settingsItems')}
+          </span>
+          <span>
             {number.format(projects.length)} {translate(locale, 'projectsCount')}
           </span>
         </div>

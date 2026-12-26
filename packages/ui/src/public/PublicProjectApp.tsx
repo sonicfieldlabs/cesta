@@ -1,11 +1,13 @@
 import { publicPlaceLabel } from './placeLabel.js'
 import { ChevronLeft, ChevronRight, Download, Search, Volume2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import type { Locale, StableId } from '@cesta/domain'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { parseLocale, type Locale, type StableId } from '@cesta/domain'
 import type { PublicProjectProjection, PublicItemProjection } from '@cesta/export'
 import { PublicPlayer } from './PublicPlayer.js'
 import { PublicProjectMap } from './PublicProjectMap.js'
 import { getLocalizedText, translate } from '@cesta/i18n'
+
+const PAGE_SIZE = 50
 
 interface PublicProjectPage {
   project: PublicProjectProjection
@@ -29,7 +31,9 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
   const [languageChoice, setLanguageChoice] = useState<{ endpoint: string; locale: Locale }>()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
-  const [visibleCount, setVisibleCount] = useState(50)
+  const [requestedCount, setRequestedCount] = useState(PAGE_SIZE)
+  const list = useRef<HTMLDivElement>(null)
+  const focusAfterLoad = useRef<number | null>(null)
   const apiRoot = apiBaseUrl.replace(/\/$/, '')
   const endpoint = `${apiRoot}/public/projects/${encodeURIComponent(projectId)}`
 
@@ -64,7 +68,14 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
   const locale =
     (languageChoice?.endpoint === endpoint ? languageChoice.locale : undefined) ??
     page?.project.defaultLanguage ??
-    (globalThis.navigator?.language?.startsWith('es') ? 'es' : 'en')
+    parseLocale(globalThis.navigator?.language?.split('-')[0])
+  const heading =
+    (page && getLocalizedText(page.project.title, locale)) ||
+    translate(locale, 'publicListeningArchive')
+  useLayoutEffect(() => {
+    document.documentElement.lang = locale
+    document.title = `${heading} · Cesta`
+  }, [heading, locale])
 
   const availableTags = useMemo(() => {
     if (!page) return []
@@ -90,15 +101,37 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
     })
   }, [page, searchQuery, selectedTag, locale])
 
-  const selected = useMemo(
-    () => filteredItems.find((item) => item.id === selectedId) ?? filteredItems[0],
-    [filteredItems, selectedId],
+  const selectedIndex = Math.max(
+    0,
+    filteredItems.findIndex((item) => item.id === selectedId),
   )
-  const selectedIndex = selected ? filteredItems.findIndex((item) => item.id === selected.id) : -1
+  const selected = filteredItems[selectedIndex]
+  const visibleCount = Math.max(
+    requestedCount,
+    (Math.floor(selectedIndex / PAGE_SIZE) + 1) * PAGE_SIZE,
+  )
+
+  useLayoutEffect(() => {
+    // Scroll only the catalogue. The map, search or transport keeps keyboard focus.
+    const container = list.current
+    const row = container?.querySelector('[aria-current="true"]')
+    if (!container || !row) return
+    const bounds = container.getBoundingClientRect()
+    const { top, bottom } = row.getBoundingClientRect()
+    if (top < bounds.top) container.scrollTop += top - bounds.top
+    else if (bottom > bounds.bottom) container.scrollTop += bottom - bounds.bottom
+  }, [selected, selectedIndex, locale])
+
+  useLayoutEffect(() => {
+    if (focusAfterLoad.current === null) return
+    list.current?.querySelectorAll('button')[focusAfterLoad.current]?.focus()
+    focusAfterLoad.current = null
+  }, [requestedCount])
 
   if (error)
     return (
-      <main className="public-project public-project--message">
+      <main className="public-project public-project--message" lang={locale}>
+        <h1>{heading}</h1>
         <p role="alert">{translate(locale, error)}</p>
         {error === 'publicLoadFailure' && (
           <button
@@ -116,18 +149,18 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
     )
   if (!page)
     return (
-      <main className="public-project public-project--message">
-        <p>{translate(locale, 'openingPublicProject')}</p>
+      <main className="public-project public-project--message" lang={locale}>
+        <h1>{heading}</h1>
+        <p role="status">{translate(locale, 'openingPublicProject')}</p>
       </main>
     )
 
-  const title = getLocalizedText(page.project.title, locale) || page.project.slug
   const description = getLocalizedText(page.project.description ?? {}, locale)
   const downloadBase = endpoint
   const isFiltered = Boolean(searchQuery.trim() || selectedTag)
 
   function stepSelection(delta: -1 | 1) {
-    if (filteredItems.length <= 1 || selectedIndex < 0) return
+    if (filteredItems.length <= 1) return
     const nextIndex = (selectedIndex + delta + filteredItems.length) % filteredItems.length
     const nextItem = filteredItems[nextIndex]
     if (nextItem) setSelectedId(nextItem.id)
@@ -139,11 +172,12 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
         <span className="wordmark">Cesta</span>
         <div>
           <span className="public-kicker">{translate(locale, 'publicListeningArchive')}</span>
-          <h1>{title}</h1>
+          <h1>{heading}</h1>
           {description && <p>{description}</p>}
           <div className="public-locale-switch" role="group" aria-label="Language / Idioma">
             <button
               type="button"
+              lang="en"
               aria-pressed={locale === 'en'}
               onClick={() => setLanguageChoice({ endpoint, locale: 'en' })}
             >
@@ -151,6 +185,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
             </button>
             <button
               type="button"
+              lang="es"
               aria-pressed={locale === 'es'}
               onClick={() => setLanguageChoice({ endpoint, locale: 'es' })}
             >
@@ -191,6 +226,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
                     <button
                       key={tag}
                       type="button"
+                      aria-pressed={selectedTag === tag}
                       className={`public-tag-chip ${selectedTag === tag ? 'is-active' : ''}`}
                       onClick={() => setSelectedTag((current) => (current === tag ? null : tag))}
                     >
@@ -207,7 +243,7 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
             </div>
           )}
           <div className="public-project__nav-row">
-            <p className="public-project__count">
+            <p className="public-project__count" role="status">
               {page.items.length === 1
                 ? translate(
                     locale,
@@ -243,12 +279,13 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
               </div>
             )}
           </div>
-          <div className="public-project__list">
+          <div className="public-project__list" ref={list}>
             {filteredItems.slice(0, visibleCount).map((item) => (
               <button
                 key={item.id}
                 type="button"
                 data-selected={item.id === selected?.id}
+                aria-current={item.id === selected?.id ? 'true' : undefined}
                 onClick={() => setSelectedId(item.id)}
               >
                 <Volume2 aria-hidden="true" />
@@ -266,7 +303,10 @@ export function PublicProjectApp({ projectId, apiBaseUrl = '/api/v1' }: PublicPr
               <button
                 type="button"
                 className="button button--quiet"
-                onClick={() => setVisibleCount((count) => count + 50)}
+                onClick={() => {
+                  focusAfterLoad.current = visibleCount
+                  setRequestedCount(visibleCount + PAGE_SIZE)
+                }}
               >
                 {translate(locale, 'showMoreVisibleItemCountOfFilteredItemCount', {
                   visibleItemCount: Math.min(visibleCount, filteredItems.length),

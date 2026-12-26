@@ -14,6 +14,11 @@ exceptions, provenance, and Project Template readiness. Local retry reconstructs
 from its persisted request, while hosted bulk updates and retries remain transactional and
 role-constrained in PostgreSQL.
 
+The desktop import drawer applies Activity restrictions to a fresh draft. New file and folder
+imports and their retries keep publication, downloads and machine processing off. Review
+permissions and consent in the Item editor. Inbox flags earlier Activity imports with a positive
+grant and no attributable approval for that field. Existing records stay unchanged during review.
+
 Cesta provides two outward-facing paths without weakening the archive boundary. Private Project
 bundles preserve the full graph and can include verified managed bytes; public datasets are built
 from a smaller projection that cannot represent originals, exact-only geometry, private listening

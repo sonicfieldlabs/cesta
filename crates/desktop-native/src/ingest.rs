@@ -73,6 +73,19 @@ impl CestaLibrary {
     ) -> Result<IngestResult> {
         let source = validate_source(&request.source_path)?;
         validate_request(request)?;
+        // The folder/file drawer cannot authorize grants. Apply the same floor to
+        // retries of older requests before recording a new attempt. Attaching
+        // audio to an authored sidecar preserves that Item's own rights.
+        let sanitized;
+        let request = if request.target.is_none() {
+            sanitized = IngestRequest {
+                rights: ingest_rights(&request.rights),
+                ..request.clone()
+            };
+            &sanitized
+        } else {
+            request
+        };
         let job_id = new_stable_id();
         let (item_id, asset_id) = if let Some(target) = &request.target {
             let id = target.sidecar["id"].as_str().unwrap_or_default();
@@ -912,7 +925,7 @@ fn build_sidecar(
         }],
         "listening_records": [],
         "locations": [],
-        "rights": ingest_rights(&request.rights),
+        "rights": request.rights,
         "created_at": created_at,
         "updated_at": created_at,
         "revision": 1
@@ -990,6 +1003,15 @@ fn prune_null_object_fields(value: &mut Value) {
 fn ingest_rights(rights: &Value) -> Value {
     let mut rights = rights.clone();
     crate::license::normalize_rights_license(&mut rights, true);
+    rights["publication_allowed"] = json!(false);
+    rights["machine_processing_allowed"] = json!(false);
+    rights["download_policy"] = json!("none");
+    if !matches!(
+        rights["consent_status"].as_str(),
+        Some("unknown" | "pending" | "restricted" | "withdrawn")
+    ) {
+        rights["consent_status"] = json!("pending");
+    }
     rights
 }
 

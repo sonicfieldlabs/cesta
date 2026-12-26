@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import {
   InMemoryItemRepository,
   libraryAttachmentUri,
@@ -20,6 +20,7 @@ import {
 } from '@cesta/testing'
 import { CestaApp } from '../src/CestaApp.js'
 import {
+  parseWorkstationState,
   serializeWorkstationState,
   WORKSTATION_STATE_STORAGE_KEY,
 } from '../src/features/workstation/store.js'
@@ -27,6 +28,13 @@ import {
 class MemoryArchive implements LocalArchiveStateRepository {
   document: RevisionedLocalArchiveState | null = null
   scope: string | null = 'library-a'
+  notify: () => void = () => undefined
+  subscribe(listener: () => void) {
+    this.notify = listener
+    return () => {
+      this.notify = () => undefined
+    }
+  }
   async scopeId() {
     return this.scope
   }
@@ -221,3 +229,103 @@ it('migrates legacy Notes on a copy and retains Projects, templates, and attribu
   )
   expect(storage.getItem(WORKSTATION_STATE_STORAGE_KEY)).toContain(note.id)
 })
+
+it.each([200, 400])(
+  'preserves the Note draft when the other tab commits at %i ms',
+  async (delay) => {
+    const storage = memoryStorage()
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: storage })
+    const archive = new MemoryArchive()
+    const repository = new InMemoryItemRepository(cloneSeedItems())
+    const app = () => (
+      <CestaApp
+        repository={repository}
+        localStateRepository={archive}
+        workspace={seedWorkspace}
+        projects={seedProjects}
+        activities={seedActivities}
+        projectTemplates={seedProjectTemplates}
+        users={seedUsers}
+      />
+    )
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const first = render(app())
+      await screen.findByRole('heading', { name: 'Library' })
+      fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+      const content = await screen.findByLabelText('Note content')
+      vi.useFakeTimers()
+      fireEvent.change(content, { target: { value: 'My draft' } })
+      act(() => vi.advanceTimersByTime(delay))
+      const remote = (await archive.load())!
+      const state = parseWorkstationState(remote.value.workstation)!
+      const note = state.notes[0]!
+      note.body = 'Other tab'
+      note.revision++
+      remote.value.workstation = serializeWorkstationState(state)
+      await archive.save(remote.value, remote.revision)
+      await act(async () => {
+        archive.notify()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await act(async () => vi.advanceTimersByTimeAsync(800))
+      vi.useRealTimers()
+      expect(screen.getByLabelText('Note content')).toHaveValue('My draft')
+      expect(archive.document?.value.workstation).toBe(remote.value.workstation)
+      if (delay === 400) {
+        // Our Note was already staged, so the archive guard owns this conflict.
+        expect(
+          screen.getByText(/Another tab changed this archive\. Your edits/),
+        ).toBeInTheDocument()
+        expect(screen.queryByText('Download my draft')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Library' }))
+        await screen.findByRole('heading', { name: 'Library' })
+        expect(
+          screen.getByText(/Another tab changed this archive\. Your edits/),
+        ).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+        expect(await screen.findByLabelText('Note content')).toHaveValue('My draft')
+        fireEvent.click(screen.getByRole('button', { name: 'Load saved version' }))
+        await waitFor(() => expect(screen.getByLabelText('Note content')).toHaveValue('Other tab'))
+      } else {
+        // The remote Note arrived during the 350 ms edit burst.
+        expect(screen.getByText(/This Note changed in another tab/)).toBeInTheDocument()
+        const unload = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(unload)
+        expect(unload.defaultPrevented).toBe(true)
+        const url = location.href
+        window.history.back()
+        await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(location.href).toBe(url))
+        expect(screen.getByLabelText('Note content')).toHaveValue('My draft')
+        fireEvent.change(screen.getByLabelText('Note content'), {
+          target: { value: 'My next draft' },
+        })
+        confirm.mockReturnValue(true)
+        fireEvent.click(screen.getByRole('button', { name: 'Library' }))
+        await screen.findByRole('heading', { name: 'Library' })
+        expect(confirm).toHaveBeenCalledTimes(2)
+        fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+        expect(await screen.findByLabelText('Note content')).toHaveValue('My next draft')
+        fireEvent(window, new Event('pagehide'))
+        first.unmount()
+        const reload = render(app())
+        expect(await screen.findByLabelText('Note content')).toHaveValue('My next draft')
+        fireEvent.click(screen.getByRole('button', { name: 'Load saved note' }))
+        expect(screen.getByLabelText('Note content')).toHaveValue('Other tab')
+        const resolved = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(resolved)
+        expect(resolved.defaultPrevented).toBe(false)
+        reload.unmount()
+        render(app())
+        expect(await screen.findByLabelText('Note content')).toHaveValue('Other tab')
+        expect(screen.queryByText('Download my draft')).not.toBeInTheDocument()
+        expect(confirm).toHaveBeenCalledTimes(2)
+      }
+      expect(archive.document?.value.workstation).toBe(remote.value.workstation)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  },
+)

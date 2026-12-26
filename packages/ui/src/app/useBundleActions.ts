@@ -23,6 +23,7 @@ import {
 import { collectExistingIds, downloadBytes } from '../cestaAppHelpers.js'
 import { withArchiveLock } from '@cesta/client'
 import { attributionForExport } from '../features/attribution/store.js'
+import { projectForBundle } from '../features/projects/projectSlug.js'
 import { clearPendingArchive } from '../features/workstation/pendingArchive.js'
 import { MiB, PROJECT_BUNDLE_LIMITS, importBundleItems } from './archiveHelpers.js'
 import type { ArchiveCore } from './useArchiveCore.js'
@@ -106,11 +107,12 @@ export function useBundleActions(context: ArchiveCore & LocalArchivePersistence 
     contentMode: 'metadata_only' | 'complete' = 'metadata_only',
   ) {
     try {
-      const project = projects.find((candidate) => candidate.id === projectId)
+      const saved = projects.find((candidate) => candidate.id === projectId)
       const projectTemplate = projectTemplates.find(
         (candidate) => candidate.projectId === projectId,
       )
-      if (!project || !projectTemplate) throw new Error('Project export metadata is incomplete.')
+      if (!saved || !projectTemplate) throw new Error('Project export metadata is incomplete.')
+      const project = projectForBundle(saved, projects)
       const projectItems = items.filter((item) => item.projectId === projectId)
       const payloads: {
         assets?: ProjectBundleAssetInput[]

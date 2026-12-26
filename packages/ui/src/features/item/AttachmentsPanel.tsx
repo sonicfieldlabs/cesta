@@ -43,6 +43,7 @@ export interface AttachmentsPanelProps {
   onRemove: (attachmentId: StableId) => Promise<void>
   onReorder: (orderedIds: StableId[]) => Promise<void>
   compact?: boolean
+  onTextDraft?: (id: StableId, field: 'caption' | 'altText', value: string) => void
 }
 
 export function AttachmentsPanel({
@@ -54,6 +55,7 @@ export function AttachmentsPanel({
   onRemove,
   onReorder,
   compact = false,
+  onTextDraft,
 }: AttachmentsPanelProps) {
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -253,6 +255,7 @@ export function AttachmentsPanel({
                 isVisual={isVisual}
                 locale={locale}
                 compact={compact}
+                onTextDraft={onTextDraft}
                 onOpenLightbox={
                   isVisual && url && imageIndex >= 0
                     ? () => setLightboxIndex(imageIndex)
@@ -360,6 +363,7 @@ function AttachmentCard({
   isVisual,
   locale,
   compact,
+  onTextDraft,
   onOpenLightbox,
   onMoveLeft,
   onMoveRight,
@@ -373,6 +377,7 @@ function AttachmentCard({
   isVisual: boolean
   locale: Locale
   compact: boolean
+  onTextDraft?: AttachmentsPanelProps['onTextDraft']
   onOpenLightbox?: () => void
   onMoveLeft: () => void
   onMoveRight: () => void
@@ -500,9 +505,10 @@ function AttachmentCard({
           <input
             value={captionValue}
             placeholder={translate(locale, 'caption')}
-            onChange={(event) =>
+            onChange={(event) => {
               setCaptionDraft({ base: attachment.caption ?? '', value: event.target.value })
-            }
+              onTextDraft?.(attachment.id, 'caption', event.target.value)
+            }}
             onBlur={() => {
               const trimmed = captionValue.trim()
               if (trimmed !== (attachment.caption ?? '')) {
@@ -520,9 +526,10 @@ function AttachmentCard({
                 <input
                   value={altValue}
                   placeholder={translate(locale, 'altText')}
-                  onChange={(event) =>
+                  onChange={(event) => {
                     setAltDraft({ base: attachment.altText ?? '', value: event.target.value })
-                  }
+                    onTextDraft?.(attachment.id, 'altText', event.target.value)
+                  }}
                   onBlur={() => {
                     const trimmed = altValue.trim()
                     if (trimmed !== (attachment.altText ?? '')) {
