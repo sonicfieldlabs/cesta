@@ -1,0 +1,26 @@
+{
+  "name": "@cesta/auditum",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cesta/domain": "workspace:*",
+    "@cesta/geospatial": "workspace:*"
+  },
+  "devDependencies": {
+    "@cesta/testing": "workspace:*"
+  }
+}

@@ -217,6 +217,19 @@ importers:
         specifier: workspace:*
         version: link:../domain
 
+  packages/auditum:
+    dependencies:
+      '@cesta/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@cesta/geospatial':
+        specifier: workspace:*
+        version: link:../geospatial
+    devDependencies:
+      '@cesta/testing':
+        specifier: workspace:*
+        version: link:../testing
+
   packages/client:
     dependencies:
       '@cesta/api-contract':
