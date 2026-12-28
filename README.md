@@ -244,9 +244,11 @@ runbook.
 - `packages/domain` — entities, stable IDs, invariants, revision behavior, Workstation Notes, and
   Listening Scores.
 - `packages/schemas` — JSON Schema 2020-12 validation.
+- `packages/auditum` — Auditum Record (`org.sonicfieldlabs.cesta/1`) adapter for Item sidecar and
+  embedded bundles, disclosure isolation, and Tier 2 `auditum.collection/1` Listening Scores.
 - `packages/client` — repository and local-library capability interfaces plus browser/native adapters.
 - `packages/export` — sidecars, deterministic project bundles, tabular/geospatial exports, public
-  datasets, checksum validation, and conflict-safe import preflight.
+  datasets, Auditum Record export/import helpers, checksum validation, and conflict-safe import preflight.
 - `packages/integrations` — Acousmata exchange, research MCP, and declarative plugin contracts.
 - `packages/server` — hosted authorization, privacy projection, storage, PostgreSQL, and workflow
   adapters.

@@ -1,3 +1,4 @@
+export * from './auditum.js'
 export * from './canonical.js'
 export * from './project-bundle.js'
 export * from './public-dataset.js'

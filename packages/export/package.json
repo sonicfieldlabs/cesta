@@ -17,6 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@cesta/auditum": "workspace:*",
     "@cesta/domain": "workspace:*",
     "@cesta/geospatial": "workspace:*",
     "@cesta/schemas": "workspace:*",

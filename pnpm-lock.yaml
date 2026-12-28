@@ -259,6 +259,9 @@ importers:
 
   packages/export:
     dependencies:
+      '@cesta/auditum':
+        specifier: workspace:*
+        version: link:../auditum
       '@cesta/domain':
         specifier: workspace:*
         version: link:../domain

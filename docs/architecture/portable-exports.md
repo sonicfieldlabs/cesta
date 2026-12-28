@@ -91,3 +91,28 @@ every digest and re-applies public eligibility/role checks after extraction.
 The unauthenticated API and the reusable React player/map consume this same projection. Public
 responses do not contain original filenames, object keys, raw extraction reports, private notes,
 rights-holder notes, or exact-only geometry.
+
+## Auditum Record (`org.sonicfieldlabs.cesta/1`)
+
+`@cesta/auditum` (wired into and re-exported from `@cesta/export`) provides a zero-dependency,
+`@auditum/core`-compatible adapter for cross-tool exchange under the `org.sonicfieldlabs.cesta/1`
+profile:
+
+- **Item bundles (`cestaItemToAuditumBundleInput` / `auditumToCestaItem`):** export an Item as a
+  lightweight `'thin'` sidecar referencing audio by `cas:sha256:` digest, a `'full'` embedded
+  bundle with verified audio bytes under `media/sha256/<hex>.<ext>`, or an `'absent'` listening-only
+  record. Exact/blurred/hidden GPS geometry, private/restricted listening accounts, and
+  non-allowlisted local equipment or agent metadata are isolated in `disclosures/`
+  (`private_place`, `private_listening`, `owner_local`) rather than written into public layers.
+  Redacted exports must be derived through `@auditum/core`'s `projectAuditum()` so a verifiable
+  `governance/projection_receipt` layer is recorded.
+- **Listening Scores (`cestaScoreToAuditumCollection` / `auditumCollectionToCestaScore`):**
+  export and re-import Scores as Tier 2 `auditum.collection/1` (`listening_score`) documents
+  carrying sound, listening, text, and `coded_silence` tracks, mixer/automation lanes, and honest
+  absent-member records under `missing_member_policy: 'surface_absence'`. `@cesta/export` also
+  exposes `stringifyAuditumCollection()` and `parseAuditumCollection()` for deterministic JSON and
+  RFC 8785 JCS serialization.
+
+Workstation UI controls for `.auditum` archive export and import are not wired yet; ZIP packing
+and cryptographic signature verification use `@auditum/core` directly. See
+[`packages/auditum/README.md`](../../packages/auditum/README.md) for package-level details.
