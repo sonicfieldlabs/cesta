@@ -27,6 +27,7 @@ import {
   sha256Hex,
   stringifyAuditumCollection,
   type AuditumBundleInput,
+  type AuditumCollection,
   type AuditumDisclosure,
   type AuditumLayer,
   type AuditumManifest,
@@ -380,5 +381,239 @@ describe('@cesta/export Auditum Record integration', () => {
     expect(() => parseAuditumCollection(JSON.stringify({ schema: 'other/1' }))).toThrow(
       /Unsupported collection schema/,
     )
+  })
+
+  it('rejects invalid policy_ref, orientation_sha256, null status, unknown properties, child_collections, signatures, and duplicate keys', () => {
+    const validBase = (): AuditumCollection => ({
+      schema: 'auditum.collection/1',
+      collection_id: 'urn:cesta:collection:audit-regression',
+      collection_kind: 'constellation',
+      missing_member_policy: 'surface_absence',
+      title: 'Strict validation fixture',
+      created_at: '2026-08-15T14:30:00Z',
+      members: [
+        {
+          genesis_id: `sha256:${'1'.repeat(64)}`,
+          status: 'present',
+          head_ids: [`sha256:${'2'.repeat(64)}`],
+        },
+      ],
+      ties: [
+        {
+          from_genesis_id: `sha256:${'1'.repeat(64)}`,
+          to_genesis_id: `sha256:${'1'.repeat(64)}`,
+          relation_type: 'references',
+        },
+      ],
+      moves: [
+        {
+          move_id: 'm1',
+          role: 'listening',
+          timestamp: '2026-08-15T14:31:00Z',
+          genesis_id: `sha256:${'1'.repeat(64)}`,
+        },
+      ],
+      score_tracks: [
+        {
+          track_id: 't1',
+          kind: 'sound',
+          cues: [
+            {
+              cue_id: 'c1',
+              start_ms: 0,
+              end_ms: 1000,
+              member_genesis_id: `sha256:${'1'.repeat(64)}`,
+              automation: [{ parameter: 'gain_db', points: [{ at_ms: 0, value: 0 }] }],
+            },
+          ],
+        },
+      ],
+      policy_ref: {
+        policy_id: 'urn:cesta:policy:default',
+        policy_sha256: 'a'.repeat(64),
+        policy_profile_sha256: 'b'.repeat(64),
+        content_included: false,
+      },
+      orientation_sha256: 'c'.repeat(64),
+      child_collections: [
+        {
+          collection_id: 'urn:cesta:collection:child-1',
+          sha256: 'd'.repeat(64),
+          member_count: 1,
+          resolver_uri: `cas:sha256:${'d'.repeat(64)}`,
+        },
+      ],
+    })
+
+    const expectBothReject = (mutate: (doc: Record<string, unknown>) => void, pattern: RegExp) => {
+      const candidate = validBase() as unknown as Record<string, unknown>
+      mutate(candidate)
+      expect(() => stringifyAuditumCollection(candidate as unknown as AuditumCollection)).toThrow(
+        pattern,
+      )
+      expect(() => parseAuditumCollection(JSON.stringify(candidate))).toThrow(pattern)
+    }
+
+    // Valid fixture round-trips cleanly
+    expect(parseAuditumCollection(stringifyAuditumCollection(validBase()))).toEqual(validBase())
+
+    // 1. Invalid policy_ref cases
+    expectBothReject((d) => {
+      d.policy_ref = null
+    }, /policy_ref must be an object/)
+    expectBothReject((d) => {
+      d.policy_ref = {
+        policy_id: '',
+        policy_sha256: 'a'.repeat(64),
+        content_included: false,
+      }
+    }, /policy_ref\.policy_id/)
+    expectBothReject((d) => {
+      d.policy_ref = {
+        policy_id: 'urn:p',
+        policy_sha256: 'A'.repeat(64),
+        content_included: false,
+      }
+    }, /policy_ref\.policy_sha256/)
+    expectBothReject((d) => {
+      d.policy_ref = {
+        policy_id: 'urn:p',
+        policy_sha256: 'a'.repeat(64),
+        policy_profile_sha256: 'not-hex',
+        content_included: false,
+      }
+    }, /policy_ref\.policy_profile_sha256/)
+    expectBothReject((d) => {
+      d.policy_ref = {
+        policy_id: 'urn:p',
+        policy_sha256: 'a'.repeat(64),
+        content_included: true,
+      }
+    }, /content_included must be false/)
+    expectBothReject((d) => {
+      d.policy_ref = {
+        policy_id: 'urn:p',
+        policy_sha256: 'a'.repeat(64),
+        content_included: false,
+        extra_field: 'nope',
+      }
+    }, /Unknown property 'extra_field' on collection policy_ref/)
+
+    // 2. Malformed orientation_sha256
+    for (const badOrient of ['A'.repeat(64), `sha256:${'a'.repeat(64)}`, 'abc123', null, 12345]) {
+      expectBothReject((d) => {
+        d.orientation_sha256 = badOrient
+      }, /orientation_sha256/)
+    }
+
+    // 3. Null or invalid member status (and null missing_member_policy / ties / moves / tracks)
+    expectBothReject((d) => {
+      ;(d.members as Array<Record<string, unknown>>)[0]!.status = null
+    }, /Unsupported member status: null/)
+    expectBothReject((d) => {
+      ;(d.members as Array<Record<string, unknown>>)[0]!.status = 'archived'
+    }, /Unsupported member status: archived/)
+    expectBothReject((d) => {
+      d.missing_member_policy = null
+    }, /Unsupported missing_member_policy/)
+    expectBothReject((d) => {
+      d.ties = null
+    }, /ties must be an array/)
+
+    // 4. Unknown properties on top-level and every nested object shape
+    expectBothReject((d) => {
+      d.unexpected_top = true
+    }, /Unknown property 'unexpected_top' on collection\./)
+    expectBothReject((d) => {
+      ;(d.members as Array<Record<string, unknown>>)[0]!.extra = 1
+    }, /Unknown property 'extra' on collection member/)
+    expectBothReject((d) => {
+      ;(d.ties as Array<Record<string, unknown>>)[0]!.extra = 1
+    }, /Unknown property 'extra' on collection tie/)
+    expectBothReject((d) => {
+      ;(d.moves as Array<Record<string, unknown>>)[0]!.extra = 1
+    }, /Unknown property 'extra' on collection move/)
+    expectBothReject((d) => {
+      ;(d.score_tracks as Array<Record<string, unknown>>)[0]!.extra = 1
+    }, /Unknown property 'extra' on score track/)
+    expectBothReject((d) => {
+      ;(
+        (d.score_tracks as Array<Record<string, unknown>>)[0]!.cues as Array<
+          Record<string, unknown>
+        >
+      )[0]!.extra = 1
+    }, /Unknown property 'extra' on cue in track t1/)
+    expectBothReject((d) => {
+      ;(d.child_collections as Array<Record<string, unknown>>)[0]!.extra = 1
+    }, /Unknown property 'extra' on child_collections entry/)
+
+    // Invalid child_collections[] entries
+    expectBothReject((d) => {
+      d.child_collections = []
+    }, /child_collections must be a non-empty array/)
+    expectBothReject((d) => {
+      d.child_collections = [{ collection_id: 'c', sha256: 'bad' }]
+    }, /Invalid sha256 on child collection/)
+    expectBothReject((d) => {
+      d.child_collections = [
+        {
+          collection_id: 'c',
+          sha256: 'd'.repeat(64),
+          resolver_uri: `cas:sha256:${'e'.repeat(64)}`,
+        },
+      ]
+    }, /Unsafe resolver_uri on child collection/)
+
+    // Invalid signature structure and target_layer_id binding
+    expectBothReject((d) => {
+      d.signature = {
+        schema: 'auditum.signature/1',
+        alg: 'Ed25519',
+        target_layer_id: `sha256:${'f'.repeat(64)}`,
+        public_key: 'A'.repeat(43),
+        key_fingerprint: '0'.repeat(16),
+        signature: 'A'.repeat(86),
+        signed_at: '2026-08-15T14:32:00Z',
+      }
+    }, /fingerprint mismatch/)
+    expectBothReject((d) => {
+      d.signature = {
+        schema: 'auditum.signature/1',
+        alg: 'Ed25519',
+        target_layer_id: `sha256:${'f'.repeat(64)}`,
+        public_key: 'A'.repeat(43),
+        key_fingerprint: 'f40826c2f5df96f7',
+        signature: 'A'.repeat(86),
+        signed_at: '2026-08-15T14:32:00Z',
+        extra_sig: true,
+      }
+    }, /Unknown property 'extra_sig' on collection signature/)
+    // Compute genuine fingerprint for 32 zero bytes to exercise target_layer_id mismatch
+    const zeroPubB64Url = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const zeroSigB64Url = 'A'.repeat(86)
+    expectBothReject((d) => {
+      d.signature = {
+        schema: 'auditum.signature/1',
+        alg: 'Ed25519',
+        target_layer_id: `sha256:${'f'.repeat(64)}`,
+        public_key: zeroPubB64Url,
+        key_fingerprint: '66687aadf862bd77',
+        signature: zeroSigB64Url,
+        signed_at: '2026-08-15T14:32:00Z',
+      }
+    }, /does not match canonical collection digest/)
+
+    // 5. Duplicate JSON keys at top-level, nested member, ext, and Unicode-escaped form
+    const dupTop = `{"schema":"auditum.collection/1","collection_id":"c1","title":"A","title":"B","created_at":"2026-08-15T14:30:00Z","members":[{"genesis_id":"sha256:${'1'.repeat(64)}","head_ids":["sha256:${'2'.repeat(64)}"]}]}`
+    expect(() => parseAuditumCollection(dupTop)).toThrow(/Duplicate JSON object key "title"/)
+
+    const dupEscaped = `{"schema":"auditum.collection/1","collection_id":"c1","title":"A","\\u0074itle":"B","created_at":"2026-08-15T14:30:00Z","members":[{"genesis_id":"sha256:${'1'.repeat(64)}","head_ids":["sha256:${'2'.repeat(64)}"]}]}`
+    expect(() => parseAuditumCollection(dupEscaped)).toThrow(/Duplicate JSON object key "title"/)
+
+    const dupNested = `{"schema":"auditum.collection/1","collection_id":"c1","title":"A","created_at":"2026-08-15T14:30:00Z","members":[{"genesis_id":"sha256:${'1'.repeat(64)}","status":"present","status":"forgotten","head_ids":["sha256:${'2'.repeat(64)}"]}]}`
+    expect(() => parseAuditumCollection(dupNested)).toThrow(/Duplicate JSON object key "status"/)
+
+    const dupDeep = `{"schema":"auditum.collection/1","collection_id":"c1","title":"A","created_at":"2026-08-15T14:30:00Z","members":[{"genesis_id":"sha256:${'1'.repeat(64)}","head_ids":["sha256:${'2'.repeat(64)}"]}],"ext":{"org.sonicfieldlabs.cesta/1":{"nested":{"k":1,"k":2}}}}`
+    expect(() => parseAuditumCollection(dupDeep)).toThrow(/Duplicate JSON object key "k"/)
   })
 })

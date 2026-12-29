@@ -464,6 +464,14 @@ export interface AuditumDisclosure {
 
 export type SignaturePurpose = 'authorship' | 'attestation' | 'governance' | 'custody' | 'other'
 
+export interface SignatureTimestamp {
+  standard: 'rfc3161' | 'sigstore_bundle' | 'opentimestamps' | 'other'
+  digest_alg: 'sha256'
+  target: 'layer' | 'signature'
+  token_b64: string
+  tsa_uri?: string
+}
+
 export interface AuditumSignature {
   schema: 'auditum.signature/1'
   alg: 'Ed25519'
@@ -475,6 +483,7 @@ export interface AuditumSignature {
   signer_label?: string
   signer_uri?: string
   purpose?: SignaturePurpose
+  timestamps?: SignatureTimestamp[]
   ext?: ExtMap
 }
 
@@ -589,6 +598,21 @@ export interface ScoreTrack {
   cues: ScoreCue[]
 }
 
+export interface ChildCollectionRef {
+  collection_id: string
+  sha256?: Sha256Hex
+  member_count?: number
+  resolver_uri?: string
+  relative_path?: string
+}
+
+export interface CollectionPolicyRef {
+  policy_id: string
+  policy_sha256: Sha256Hex
+  policy_profile_sha256?: Sha256Hex
+  content_included: false
+}
+
 export interface AuditumCollection {
   schema: 'auditum.collection/1'
   collection_id: string
@@ -599,9 +623,13 @@ export interface AuditumCollection {
   created_at: Rfc3339Timestamp
   profiles?: ProfileId[]
   logical_ids?: string[]
+  orientation_sha256?: Sha256Hex
+  policy_ref?: CollectionPolicyRef
+  child_collections?: ChildCollectionRef[]
   members: CollectionMember[]
   ties?: CollectionTie[]
   moves?: CollectionMove[]
   score_tracks?: ScoreTrack[]
+  signature?: AuditumSignature
   ext?: ExtMap
 }

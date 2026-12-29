@@ -42,7 +42,13 @@ import type {
   Sha256Ref,
 } from './auditum-types.js'
 import { CESTA_AUDITUM_PROFILE } from './item-adapter.js'
-import { deterministicStableId, sha256Hex, toAuditumRfc3339 } from './jcs.js'
+import {
+  canonicalizeJcsBytes,
+  deterministicStableId,
+  sha256BytesSync,
+  sha256Hex,
+  toAuditumRfc3339,
+} from './jcs.js'
 import {
   containsCoordinates,
   containsSecretMarker,
@@ -53,12 +59,20 @@ import {
 } from './safety.js'
 
 const utf8Encoder = new TextEncoder()
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/u
 const SHA256_REF_RE = /^sha256:[0-9a-f]{64}$/u
 const MEDIA_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const PROFILE_ID_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\/[0-9]+(?:\.[0-9]+)?$/u
 const RFC3339_UTC_RE =
   /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?Z$/u
+const KEY_FINGERPRINT_RE = /^[0-9a-f]{16}$/u
+const SIG_B64URL_RE = /^[A-Za-z0-9_-]{86}$/u
+const PUBKEY_B64URL_RE = /^[A-Za-z0-9_-]{43}$/u
+const DID_KEY_RE = /^did:key:z[1-9A-HJ-NP-Za-km-z]{40,128}$/u
+const TIMESTAMP_TOKEN_RE = /^[A-Za-z0-9+/=_-]{1,65536}$/u
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+const BASE58_MAP = new Map<string, number>([...BASE58_ALPHABET].map((ch, idx) => [ch, idx]))
 
 const COLLECTION_KINDS = new Set<CollectionKind>([
   'corpus',
@@ -76,6 +90,124 @@ const MEMBER_STATUSES = new Set<CollectionMemberStatus>([
 
 const TRACK_KINDS = new Set<ScoreTrackKind>(['sound', 'listening', 'text', 'coded_silence'])
 const MOVE_ROLES = new Set(['listening', 'reasoning', 'sounding', 'decision', 'evaluation'])
+const SIGNATURE_PURPOSES = new Set(['authorship', 'attestation', 'governance', 'custody', 'other'])
+const TIMESTAMP_STANDARDS = new Set(['rfc3161', 'sigstore_bundle', 'opentimestamps', 'other'])
+const TIMESTAMP_TARGETS = new Set(['layer', 'signature'])
+
+const ALLOWED_COLLECTION_KEYS = new Set([
+  'schema',
+  'collection_id',
+  'collection_kind',
+  'missing_member_policy',
+  'title',
+  'description',
+  'created_at',
+  'profiles',
+  'logical_ids',
+  'orientation_sha256',
+  'policy_ref',
+  'child_collections',
+  'members',
+  'ties',
+  'moves',
+  'score_tracks',
+  'signature',
+  'ext',
+])
+const ALLOWED_POLICY_REF_KEYS = new Set([
+  'policy_id',
+  'policy_sha256',
+  'policy_profile_sha256',
+  'content_included',
+])
+const ALLOWED_CHILD_COLLECTION_KEYS = new Set([
+  'collection_id',
+  'sha256',
+  'member_count',
+  'resolver_uri',
+  'relative_path',
+])
+const ALLOWED_MEMBER_KEYS = new Set([
+  'genesis_id',
+  'status',
+  'absence_reason',
+  'head_ids',
+  'logical_ids',
+  'role',
+  'offset_ms',
+  'start_utc',
+  'duration_ms',
+  'resolver_uri',
+  'relative_path',
+])
+const ALLOWED_TIE_KEYS = new Set([
+  'from_genesis_id',
+  'to_genesis_id',
+  'from_layer_id',
+  'to_layer_id',
+  'from_time_range_ms',
+  'to_time_range_ms',
+  'relation_type',
+  'note',
+])
+const ALLOWED_MOVE_KEYS = new Set([
+  'move_id',
+  'role',
+  'timestamp',
+  'genesis_id',
+  'layer_id',
+  'decision_outcome',
+  'summary',
+])
+const ALLOWED_TRACK_KEYS = new Set([
+  'track_id',
+  'kind',
+  'label',
+  'mute',
+  'solo',
+  'gain_db',
+  'pan',
+  'cues',
+])
+const ALLOWED_CUE_KEYS = new Set([
+  'cue_id',
+  'start_ms',
+  'end_ms',
+  'member_genesis_id',
+  'layer_id',
+  'media_id',
+  'source_start_ms',
+  'source_end_ms',
+  'fade_in_ms',
+  'fade_out_ms',
+  'text',
+  'overrides_sound',
+  'absence_reason',
+  'automation',
+])
+const ALLOWED_AUTOMATION_LANE_KEYS = new Set(['parameter', 'points'])
+const ALLOWED_AUTOMATION_POINT_KEYS = new Set(['at_ms', 'value'])
+const ALLOWED_SIGNATURE_KEYS = new Set([
+  'schema',
+  'alg',
+  'target_layer_id',
+  'public_key',
+  'key_fingerprint',
+  'signature',
+  'signed_at',
+  'signer_label',
+  'signer_uri',
+  'purpose',
+  'timestamps',
+  'ext',
+])
+const ALLOWED_SIGNATURE_TIMESTAMP_KEYS = new Set([
+  'standard',
+  'digest_alg',
+  'target',
+  'token_b64',
+  'tsa_uri',
+])
 
 const preservedInactiveSilencesByScore = new WeakMap<
   ListeningScore,
@@ -233,6 +365,220 @@ function assertSafeIdentifier(label: string, value: unknown, maxLength: number):
   return value
 }
 
+function assertNoUnknownKeys(
+  label: string,
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown property '${key}' on ${label}.`)
+    }
+  }
+}
+
+function isValidUri(value: string): boolean {
+  try {
+    new URL(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function encodeBase64UrlStrict(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]!)
+  }
+  return globalThis.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function decodeBase64UrlStrict(label: string, encoded: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) {
+    throw new Error(`${label} contains invalid base64url characters.`)
+  }
+  const padLen = (4 - (encoded.length % 4)) % 4
+  const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen)
+  let binary: string
+  try {
+    binary = globalThis.atob(base64)
+  } catch {
+    throw new Error(`${label} is malformed base64url.`)
+  }
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i)
+  }
+  if (encodeBase64UrlStrict(out) !== encoded) {
+    throw new Error(`${label} uses noncanonical base64url encoding.`)
+  }
+  return out
+}
+
+function decodeBase58BtcStrict(label: string, input: string): Uint8Array {
+  if (input.length === 0) return new Uint8Array(0)
+  const bytes: number[] = [0]
+  for (let i = 0; i < input.length; i += 1) {
+    const val = BASE58_MAP.get(input[i]!)
+    if (val === undefined) {
+      throw new Error(`${label} contains invalid base58btc character '${input[i]}'.`)
+    }
+    let carry = val
+    for (let j = 0; j < bytes.length; j += 1) {
+      carry += bytes[j]! * 58
+      bytes[j] = carry & 0xff
+      carry >>= 8
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff)
+      carry >>= 8
+    }
+  }
+  let leadingZeros = 0
+  for (let i = 0; i < input.length && input[i] === '1'; i += 1) {
+    leadingZeros += 1
+  }
+  const out = new Uint8Array(leadingZeros + bytes.length)
+  for (let i = 0; i < bytes.length; i += 1) {
+    out[leadingZeros + i] = bytes[bytes.length - 1 - i]!
+  }
+  return out
+}
+
+function validateExtMap(label: string, ext: unknown): void {
+  if (!isRecord(ext)) {
+    throw new Error(`${label} must be a plain object.`)
+  }
+  for (const [profileKey, profileVal] of Object.entries(ext)) {
+    if (profileKey.length > 128 || !PROFILE_ID_RE.test(profileKey) || !isRecord(profileVal)) {
+      throw new Error(`Invalid ${label} entry for profile '${profileKey}'.`)
+    }
+  }
+}
+
+function validateCollectionSignature(collection: AuditumCollection): void {
+  const sig = collection.signature as unknown
+  if (!isRecord(sig)) {
+    throw new Error('Collection signature must be an object.')
+  }
+  assertNoUnknownKeys('collection signature', sig, ALLOWED_SIGNATURE_KEYS)
+  if (sig.schema !== 'auditum.signature/1') {
+    throw new Error(`Unsupported signature schema: ${String(sig.schema)}`)
+  }
+  if (sig.alg !== 'Ed25519') {
+    throw new Error(`Unsupported signature algorithm: ${String(sig.alg)}`)
+  }
+  if (typeof sig.target_layer_id !== 'string' || !SHA256_REF_RE.test(sig.target_layer_id)) {
+    throw new Error('Collection signature target_layer_id must be a valid sha256:<64-hex> ref.')
+  }
+  if (typeof sig.public_key !== 'string') {
+    throw new Error('Collection signature public_key must be a string.')
+  }
+  let rawPublicKey: Uint8Array
+  if (DID_KEY_RE.test(sig.public_key)) {
+    const decoded = decodeBase58BtcStrict(
+      'Collection signature public_key',
+      sig.public_key.slice('did:key:z'.length),
+    )
+    if (decoded.byteLength !== 34 || decoded[0] !== 0xed || decoded[1] !== 0x01) {
+      throw new Error(
+        'Collection signature did:key public_key must encode a 32-byte Ed25519 key (0xed01).',
+      )
+    }
+    rawPublicKey = decoded.subarray(2, 34)
+  } else if (PUBKEY_B64URL_RE.test(sig.public_key)) {
+    rawPublicKey = decodeBase64UrlStrict('Collection signature public_key', sig.public_key)
+    if (rawPublicKey.byteLength !== 32) {
+      throw new Error(
+        `Collection signature raw public_key must decode to 32 bytes, got ${rawPublicKey.byteLength}.`,
+      )
+    }
+  } else {
+    throw new Error(
+      'Collection signature public_key must be 43-char base64url or did:key:z... Ed25519 key.',
+    )
+  }
+  if (typeof sig.key_fingerprint !== 'string' || !KEY_FINGERPRINT_RE.test(sig.key_fingerprint)) {
+    throw new Error('Collection signature key_fingerprint must be 16 lowercase hex chars.')
+  }
+  const expectedFingerprint = sha256BytesSync(rawPublicKey).slice(0, 16)
+  if (sig.key_fingerprint !== expectedFingerprint) {
+    throw new Error('Collection signature public key fingerprint mismatch.')
+  }
+  if (typeof sig.signature !== 'string' || !SIG_B64URL_RE.test(sig.signature)) {
+    throw new Error('Collection signature value must be 86-char unpadded base64url.')
+  }
+  const rawSig = decodeBase64UrlStrict('Collection signature value', sig.signature)
+  if (rawSig.byteLength !== 64) {
+    throw new Error(`Collection signature must decode to 64 bytes, got ${rawSig.byteLength}.`)
+  }
+  if (typeof sig.signed_at !== 'string' || !RFC3339_UTC_RE.test(sig.signed_at)) {
+    throw new Error('Collection signature signed_at must be a valid UTC RFC 3339 timestamp.')
+  }
+  if (
+    sig.signer_label !== undefined &&
+    (typeof sig.signer_label !== 'string' || sig.signer_label.length > 256)
+  ) {
+    throw new Error('Collection signature signer_label must be a string up to 256 characters.')
+  }
+  if (
+    sig.signer_uri !== undefined &&
+    (typeof sig.signer_uri !== 'string' ||
+      sig.signer_uri.length > 2048 ||
+      !isValidUri(sig.signer_uri))
+  ) {
+    throw new Error('Collection signature signer_uri must be a valid URI up to 2048 characters.')
+  }
+  if (
+    sig.purpose !== undefined &&
+    (typeof sig.purpose !== 'string' || !SIGNATURE_PURPOSES.has(sig.purpose))
+  ) {
+    throw new Error(`Unsupported collection signature purpose: ${String(sig.purpose)}`)
+  }
+  if (sig.timestamps !== undefined) {
+    if (!Array.isArray(sig.timestamps) || sig.timestamps.length === 0) {
+      throw new Error('Collection signature timestamps must be a non-empty array.')
+    }
+    for (const ts of sig.timestamps) {
+      if (!isRecord(ts)) {
+        throw new Error('Collection signature timestamp entry must be an object.')
+      }
+      assertNoUnknownKeys('collection signature timestamp', ts, ALLOWED_SIGNATURE_TIMESTAMP_KEYS)
+      if (typeof ts.standard !== 'string' || !TIMESTAMP_STANDARDS.has(ts.standard)) {
+        throw new Error(`Unsupported signature timestamp standard: ${String(ts.standard)}`)
+      }
+      if (ts.digest_alg !== 'sha256') {
+        throw new Error(`Unsupported signature timestamp digest_alg: ${String(ts.digest_alg)}`)
+      }
+      if (typeof ts.target !== 'string' || !TIMESTAMP_TARGETS.has(ts.target)) {
+        throw new Error(`Unsupported signature timestamp target: ${String(ts.target)}`)
+      }
+      if (typeof ts.token_b64 !== 'string' || !TIMESTAMP_TOKEN_RE.test(ts.token_b64)) {
+        throw new Error('Collection signature timestamp token_b64 is invalid.')
+      }
+      if (
+        ts.tsa_uri !== undefined &&
+        (typeof ts.tsa_uri !== 'string' || ts.tsa_uri.length > 2048 || !isValidUri(ts.tsa_uri))
+      ) {
+        throw new Error('Collection signature timestamp tsa_uri must be a valid URI.')
+      }
+    }
+  }
+  if (sig.ext !== undefined) {
+    validateExtMap('Collection signature ext', sig.ext)
+  }
+
+  const unsigned: Partial<AuditumCollection> = { ...collection }
+  delete unsigned.signature
+  const expectedTarget: Sha256Ref = `sha256:${sha256BytesSync(canonicalizeJcsBytes(unsigned))}`
+  if (sig.target_layer_id !== expectedTarget) {
+    throw new Error(
+      `Collection signature target_layer_id ${sig.target_layer_id} does not match canonical collection digest ${expectedTarget}.`,
+    )
+  }
+}
+
 /**
  * Enforce full `auditum.collection/1` structural and semantic validation fail-closed.
  */
@@ -240,6 +586,7 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
   if (!isRecord(collection) || collection.schema !== 'auditum.collection/1') {
     throw new Error(`Unsupported collection schema: ${String(collection?.schema)}`)
   }
+  assertNoUnknownKeys('collection', collection, ALLOWED_COLLECTION_KEYS)
   assertSafeIdentifier('Collection collection_id', collection.collection_id, 256)
   if (!nonEmptyString(collection.title) || collection.title.length > 512) {
     throw new Error('Collection title must be a non-empty string up to 512 characters.')
@@ -259,9 +606,17 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
   ) {
     throw new Error(`Unsupported collection_kind: ${String(collection.collection_kind)}`)
   }
-  const policy = collection.missing_member_policy ?? 'surface_absence'
-  if (policy !== 'surface_absence' && policy !== 'fail_closed') {
-    throw new Error(`Unsupported missing_member_policy: ${String(policy)}`)
+  let policy: 'surface_absence' | 'fail_closed' = 'surface_absence'
+  if (collection.missing_member_policy !== undefined) {
+    if (
+      collection.missing_member_policy !== 'surface_absence' &&
+      collection.missing_member_policy !== 'fail_closed'
+    ) {
+      throw new Error(
+        `Unsupported missing_member_policy: ${String(collection.missing_member_policy)}`,
+      )
+    }
+    policy = collection.missing_member_policy
   }
   if (collection.profiles !== undefined) {
     if (!Array.isArray(collection.profiles)) {
@@ -293,7 +648,110 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
       seenLogical.add(checked)
     }
   }
-  if (!Array.isArray(collection.members) || collection.members.length === 0) {
+  if (collection.orientation_sha256 !== undefined) {
+    if (
+      typeof collection.orientation_sha256 !== 'string' ||
+      !SHA256_HEX_RE.test(collection.orientation_sha256)
+    ) {
+      throw new Error(
+        `Invalid collection orientation_sha256: expected 64-character lowercase hex string.`,
+      )
+    }
+  }
+  if (collection.policy_ref !== undefined) {
+    const policyRef = collection.policy_ref as unknown
+    if (!isRecord(policyRef)) {
+      throw new Error('Collection policy_ref must be an object.')
+    }
+    assertNoUnknownKeys('collection policy_ref', policyRef, ALLOWED_POLICY_REF_KEYS)
+    if (
+      typeof policyRef.policy_id !== 'string' ||
+      policyRef.policy_id.trim().length === 0 ||
+      policyRef.policy_id.length > 256
+    ) {
+      throw new Error('Collection policy_ref.policy_id must be a non-empty string up to 256 chars.')
+    }
+    if (
+      typeof policyRef.policy_sha256 !== 'string' ||
+      !SHA256_HEX_RE.test(policyRef.policy_sha256)
+    ) {
+      throw new Error(
+        'Collection policy_ref.policy_sha256 must be a 64-character lowercase hex string.',
+      )
+    }
+    if (
+      policyRef.policy_profile_sha256 !== undefined &&
+      (typeof policyRef.policy_profile_sha256 !== 'string' ||
+        !SHA256_HEX_RE.test(policyRef.policy_profile_sha256))
+    ) {
+      throw new Error(
+        'Collection policy_ref.policy_profile_sha256 must be a 64-character lowercase hex string.',
+      )
+    }
+    if (policyRef.content_included !== false) {
+      throw new Error('Collection policy_ref.content_included must be false.')
+    }
+  }
+  let hasChildCollections = false
+  if (collection.child_collections !== undefined) {
+    if (!Array.isArray(collection.child_collections) || collection.child_collections.length === 0) {
+      throw new Error('Collection child_collections must be a non-empty array.')
+    }
+    hasChildCollections = true
+    const seenChildren = new Set<string>()
+    for (const child of collection.child_collections) {
+      if (!isRecord(child)) {
+        throw new Error('Child collection reference must be an object.')
+      }
+      assertNoUnknownKeys('child_collections entry', child, ALLOWED_CHILD_COLLECTION_KEYS)
+      if (
+        typeof child.collection_id !== 'string' ||
+        child.collection_id.trim().length === 0 ||
+        child.collection_id.length > 256
+      ) {
+        throw new Error('Child collection_id must be a non-empty string up to 256 characters.')
+      }
+      if (seenChildren.has(child.collection_id)) {
+        throw new Error(`Duplicate child collection_id: ${child.collection_id}`)
+      }
+      seenChildren.add(child.collection_id)
+      if (
+        child.sha256 !== undefined &&
+        (typeof child.sha256 !== 'string' || !SHA256_HEX_RE.test(child.sha256))
+      ) {
+        throw new Error(`Invalid sha256 on child collection ${child.collection_id}.`)
+      }
+      if (
+        child.member_count !== undefined &&
+        (typeof child.member_count !== 'number' ||
+          !Number.isSafeInteger(child.member_count) ||
+          child.member_count < 0)
+      ) {
+        throw new Error(`Invalid member_count on child collection ${child.collection_id}.`)
+      }
+      if (
+        child.resolver_uri !== undefined &&
+        (typeof child.resolver_uri !== 'string' ||
+          child.resolver_uri.length > 2048 ||
+          !isSafePublicResolverUri(
+            child.resolver_uri,
+            typeof child.sha256 === 'string' ? child.sha256 : undefined,
+          ))
+      ) {
+        throw new Error(`Unsafe resolver_uri on child collection ${child.collection_id}.`)
+      }
+      if (
+        child.relative_path !== undefined &&
+        (typeof child.relative_path !== 'string' || !isSafeRelativePath(child.relative_path))
+      ) {
+        throw new Error(`Unsafe relative_path on child collection ${child.collection_id}.`)
+      }
+    }
+  }
+  if (
+    !Array.isArray(collection.members) ||
+    (!hasChildCollections && collection.members.length === 0)
+  ) {
     throw new Error('Collection must declare at least one member.')
   }
 
@@ -302,16 +760,19 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
     { status: CollectionMemberStatus; absenceReason?: string }
   >()
   for (const member of collection.members) {
-    if (
-      !isRecord(member) ||
-      typeof member.genesis_id !== 'string' ||
-      !SHA256_REF_RE.test(member.genesis_id)
-    ) {
-      throw new Error(`Invalid collection member genesis_id: ${String(member?.genesis_id)}`)
+    if (!isRecord(member)) {
+      throw new Error('Collection member must be an object.')
     }
-    const status: CollectionMemberStatus = member.status ?? 'present'
-    if (!MEMBER_STATUSES.has(status)) {
-      throw new Error(`Unsupported member status: ${String(status)}`)
+    assertNoUnknownKeys('collection member', member, ALLOWED_MEMBER_KEYS)
+    if (typeof member.genesis_id !== 'string' || !SHA256_REF_RE.test(member.genesis_id)) {
+      throw new Error(`Invalid collection member genesis_id: ${String(member.genesis_id)}`)
+    }
+    let status: CollectionMemberStatus = 'present'
+    if (member.status !== undefined) {
+      if (typeof member.status !== 'string' || !MEMBER_STATUSES.has(member.status)) {
+        throw new Error(`Unsupported member status: ${String(member.status)}`)
+      }
+      status = member.status
     }
     if (policy === 'fail_closed' && status !== 'present') {
       throw new Error(
@@ -424,10 +885,14 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
     }
   }
 
+  if (collection.ties !== undefined && !Array.isArray(collection.ties)) {
+    throw new Error('Collection ties must be an array.')
+  }
   for (const tie of collection.ties ?? []) {
     if (!isRecord(tie)) {
       throw new Error('Collection tie must be an object.')
     }
+    assertNoUnknownKeys('collection tie', tie, ALLOWED_TIE_KEYS)
     if (!seenMembers.has(tie.from_genesis_id) || !seenMembers.has(tie.to_genesis_id)) {
       throw new Error('Collection tie references an undeclared member.')
     }
@@ -491,9 +956,19 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
     }
   }
 
+  if (collection.moves !== undefined && !Array.isArray(collection.moves)) {
+    throw new Error('Collection moves must be an array.')
+  }
   for (const move of collection.moves ?? []) {
     if (!isRecord(move)) {
       throw new Error('Collection move must be an object.')
+    }
+    assertNoUnknownKeys('collection move', move, ALLOWED_MOVE_KEYS)
+    if (
+      move.move_id !== undefined &&
+      (typeof move.move_id !== 'string' || move.move_id.length === 0 || move.move_id.length > 128)
+    ) {
+      throw new Error('Collection move_id must be a non-empty string up to 128 characters.')
     }
     if (typeof move.role !== 'string' || !MOVE_ROLES.has(move.role)) {
       throw new Error(`Unsupported collection move role: ${String(move.role)}`)
@@ -510,13 +985,33 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
     ) {
       throw new Error('Collection move has invalid layer_id.')
     }
+    if (
+      move.decision_outcome !== undefined &&
+      (typeof move.decision_outcome !== 'string' ||
+        move.decision_outcome.length === 0 ||
+        move.decision_outcome.length > 128)
+    ) {
+      throw new Error(
+        'Collection move decision_outcome must be a non-empty string up to 128 characters.',
+      )
+    }
+    if (
+      move.summary !== undefined &&
+      (typeof move.summary !== 'string' || move.summary.length > 2048)
+    ) {
+      throw new Error('Collection move summary must be a string up to 2048 characters.')
+    }
   }
 
+  if (collection.score_tracks !== undefined && !Array.isArray(collection.score_tracks)) {
+    throw new Error('Collection score_tracks must be an array.')
+  }
   const seenTracks = new Set<string>()
   for (const track of collection.score_tracks ?? []) {
     if (!isRecord(track)) {
       throw new Error('Score track must be an object.')
     }
+    assertNoUnknownKeys('score track', track, ALLOWED_TRACK_KEYS)
     if (!nonEmptyString(track.track_id) || track.track_id.length > 128) {
       throw new Error('Score track_id must be a non-empty string up to 128 characters.')
     }
@@ -566,6 +1061,7 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
       if (!isRecord(cue)) {
         throw new Error(`Cue in track ${track.track_id} must be an object.`)
       }
+      assertNoUnknownKeys(`cue in track ${track.track_id}`, cue, ALLOWED_CUE_KEYS)
       if (!nonEmptyString(cue.cue_id) || cue.cue_id.length > 128) {
         throw new Error(`Cue in track ${track.track_id} requires a non-empty cue_id.`)
       }
@@ -657,10 +1153,18 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
           `Score cue ${cue.cue_id} references undeclared member ${cue.member_genesis_id}.`,
         )
       }
+      if (cue.automation !== undefined && !Array.isArray(cue.automation)) {
+        throw new Error(`Score cue ${cue.cue_id} automation must be an array.`)
+      }
       for (const lane of cue.automation ?? []) {
         if (!isRecord(lane) || (lane.parameter !== 'gain_db' && lane.parameter !== 'pan')) {
           throw new Error(`Unsupported automation parameter: ${String(lane?.parameter)}`)
         }
+        assertNoUnknownKeys(
+          `automation lane in cue ${cue.cue_id}`,
+          lane,
+          ALLOWED_AUTOMATION_LANE_KEYS,
+        )
         if (!Array.isArray(lane.points) || lane.points.length === 0) {
           throw new Error(`Automation lane in cue ${cue.cue_id} must contain at least one point.`)
         }
@@ -675,20 +1179,22 @@ export function validateAuditumCollection(collection: AuditumCollection): Auditu
           ) {
             throw new Error(`Invalid automation point in cue ${cue.cue_id}.`)
           }
+          assertNoUnknownKeys(
+            `automation point in cue ${cue.cue_id}`,
+            pt,
+            ALLOWED_AUTOMATION_POINT_KEYS,
+          )
         }
       }
     }
   }
 
+  if (collection.signature !== undefined) {
+    validateCollectionSignature(collection)
+  }
+
   if (collection.ext !== undefined) {
-    if (!isRecord(collection.ext)) {
-      throw new Error('Collection ext must be a plain object.')
-    }
-    for (const [profileKey, profileVal] of Object.entries(collection.ext)) {
-      if (profileKey.length > 128 || !PROFILE_ID_RE.test(profileKey) || !isRecord(profileVal)) {
-        throw new Error(`Invalid collection ext entry for profile '${profileKey}'.`)
-      }
-    }
+    validateExtMap('Collection ext', collection.ext)
   }
 
   return collection
